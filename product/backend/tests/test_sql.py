@@ -137,7 +137,6 @@ def fake(method, path, **kw):
 
 
 m.mb = fake
-actions.BACKUP_DIR = Path(tempfile.mkdtemp())
 
 
 def expect(status, fn, *a, **k):
@@ -175,8 +174,8 @@ def main():
     assert out["status"] == "applied" and tools.native_sql(cards[42]) == new
     assert cards[42]["dataset_query"]["native"]["template-tags"] == TAG          # variables survive
     assert set(cards) == base                                                        # draft deleted
-    files = list(actions.BACKUP_DIR.glob("sql_42_*.json"))
-    assert len(files) == 1 and json.loads(files[0].read_text())["dataset_query"]["native"]["query"] == SQL42
+    (b,) = store.backups_for(p["id"])
+    assert b["name"] == "sql_42" and b["state"]["dataset_query"]["native"]["query"] == SQL42
     print("2 approve: backup saved, live chart has the new SQL, variables kept, draft deleted")
 
     # ---- 3. undo restores; undo refused when someone changed it again

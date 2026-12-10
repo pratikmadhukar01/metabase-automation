@@ -9,6 +9,8 @@ os.environ.setdefault("METABASE_SECRET", "test-secret-test-secret-test-secret-32
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import actions  # noqa: E402
+import db  # noqa: E402
+import store as store_mod  # noqa: E402
 import jwt  # noqa: E402
 import metabase as m  # noqa: E402
 import security  # noqa: E402
@@ -52,7 +54,6 @@ def fake(method, path, **kw):
 
 
 m.mb = fake
-actions.BACKUP_DIR = __import__("pathlib").Path(tempfile.mkdtemp())
 
 
 def expect(status, fn, *a, **k):
@@ -131,7 +132,8 @@ def main():
     saved = store.get_proposal(p3["id"])
     assert cards[41]["display"] == "area" and saved["status"] == "applied" and saved["draft_id"] is None
     assert saved["before_state"]["display"] == "bar" and saved["before_state"]["visualization_settings"] == {"x": 1}
-    assert len(list(actions.BACKUP_DIR.glob("chart_41_*.json"))) == 1
+    (b,) = store.backups_for(p3["id"])
+    assert b["name"] == "chart_41" and b["state"]["display"] == "bar"
     expect(409, svc.approve, alice, p3["id"])
     svc.undo(alice, p3["id"])
     assert cards[41]["display"] == "bar" and store.get_proposal(p3["id"])["status"] == "undone"
@@ -159,7 +161,9 @@ def main():
     cards[41]["name"] = "Monthly Revenue Trend"
     p6 = svc.propose(alice, 4, 41, "display", "line")
     d6 = p6["draft_id"]
-    store.db.execute("UPDATE change_proposals SET created_at = ? WHERE id = ?", (time.time() - 7200, p6["id"])); store.db.commit()
+    with store.engine.begin() as c:                                      # make it look 2 hours old
+        c.execute(db.change_proposals.update().where(db.change_proposals.c.id == p6["id"])
+                  .values(created_at=store_mod._dt(time.time() - 7200)))
     assert svc.cleanup(60) == 1 and d6 not in cards and store.get_proposal(p6["id"])["status"] == "expired"
     assert svc.cleanup(60) == 0
     print("9 abandoned drafts expire and are deleted")

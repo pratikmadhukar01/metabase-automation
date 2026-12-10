@@ -8,11 +8,33 @@ and only after **Approve** is it applied. A backup is saved first and **Undo** r
 
 ## Run it
 1. `python -m pip install -r requirements.txt`
-2. Copy `.env.example` to `.env` and fill in `METABASE_URL`, `METABASE_API_KEY`, `METABASE_SECRET`, `SESSION_SECRET`, `GEMINI_API_KEY`, `GEMINI_MODEL`.
+2. Copy `.env.example` to `.env` and fill in `METABASE_URL`, `METABASE_API_KEY`, `METABASE_SECRET`, `SESSION_SECRET`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `DATABASE_URL`.
    Keep secrets only in `.env` (never in code, chat or git).
-3. `python seed.py` (creates the demo users alice and bob; passwords are shown once)
-4. `uvicorn app:app --reload`, then open http://localhost:8000
-5. Check a SQL chart can be read: `python check_sql_charts.py 4` (read-only)
+3. `python -m alembic upgrade head` (creates or updates the app's tables in Postgres; safe to run again)
+4. `python seed.py` (creates the demo users alice and bob; passwords are shown once)
+5. `uvicorn app:app --reload`, then open http://localhost:8000
+6. Check a SQL chart can be read: `python check_sql_charts.py 4` (read-only)
+
+## Database (Postgres)
+The app's own data lives in the Postgres database `assistant_app` (login `assistant_app`, password only in `.env`),
+in the same Postgres container as the business data but separate from it. Tables are defined in `db.py`.
+| Table | What it holds |
+|---|---|
+| users, user_dashboards | who can sign in (can be disabled), which dashboards they own |
+| change_proposals | every proposed change: request, old/new, status (pending, applied, rejected, undone, ...) |
+| chat_messages | the chat per user and dashboard |
+| backups | what a change replaced, saved **before** it is applied |
+| audit_events | append-only log: logins (ok / failed / locked), proposed, approved, rejected, undone, expired |
+| agent_traces | one row per chat turn: Gemini's tool calls, outcome, model, time taken, error |
+| rate_events | login failures and chat counts, so lockout and chat limit survive a restart |
+
+Changing a table: edit `db.py`, then `python -m alembic revision --autogenerate -m "what changed"` and `python -m alembic upgrade head`.
+Useful look-ups (pgAdmin or psql on database `assistant_app`):
+```
+SELECT created_at, action, user_id, proposal_id FROM audit_events ORDER BY id DESC LIMIT 50;
+SELECT created_at, outcome, latency_ms, message, error FROM agent_traces ORDER BY id DESC LIMIT 50;
+```
+`import_sqlite.py` copied the old `app.db` and `backups/` folder in once (2026-12-10). Both can be deleted when you are happy.
 
 ## Demo script (5 minutes)
 1. Sign in as alice. The page shows only her dashboards, full width. Click **Ask AI** (bottom right) to open the chat drawer.
@@ -46,8 +68,10 @@ Every change goes through: **preview (draft copy) -> approve or reject -> backup
 | SQL checks: one SELECT only, no INSERT/UPDATE/DELETE/DROP/INTO, only tables already on the dashboard, no dangerous functions, `{{variables}}` kept, LIMIT capped | sqlcheck.py |
 | SQL is test-run on the draft copy first; a failing query never reaches the user | actions.py |
 | Stale check: Approve and Undo refuse if someone changed the item meanwhile | actions.py, service.py |
-| Backups saved in `backups/` before every change | actions.py |
-| Passwords hashed (PBKDF2), login lockout, chat rate limit, chart names treated as data | security.py, service.py |
+| A backup is saved in the database before every change; approve refuses to run without one | actions.py, service.py |
+| Passwords hashed (PBKDF2), login lockout and chat rate limit (kept in the database), disabled users cannot sign in, chart names treated as data | security.py, service.py |
+| Every login and every change is in the audit log; every Gemini turn is traced | service.py, store.py |
+| Package versions pinned in requirements.txt | requirements.txt |
 | Gemini never gets delete, run-SQL or settings tools | tools.py |
 
 ## What is remaining (Next)
@@ -64,7 +88,9 @@ Every change goes through: **preview (draft copy) -> approve or reject -> backup
 | Delete a chart or dashboard everywhere | Off on purpose | Only "remove from this dashboard" |
 | Update the architecture docs and manager deck (REST design, filters, layout, copy, SQL) | Parked | |
 | Move the front end to React | Later | Plain HTML/CSS/JS for now |
-| Production: Postgres app database, real login (SSO), 150 dashboards, monitoring | Phase 3 | |
+| Postgres app database with migrations, audit log, agent traces, backups in the database | Done (2026-12-10) | See "Database" |
+| Admin page to read the audit log and traces | Not built | For now use pgAdmin (queries above) |
+| Production: real login (SSO), 150 dashboards, monitoring | Phase 3 | |
 
 ## Run the tests (no Metabase needed)
 ```
@@ -73,6 +99,7 @@ python tests/test_agent.py      # the Gemini loop with a scripted fake model
 python tests/test_filters.py  &  python tests/test_agent_filters.py
 python tests/test_layout.py   &  python tests/test_duplicate.py  &  python tests/test_agent_more.py
 python tests/test_sql.py        # SQL edits, new charts, Dashboard Questions
+python tests/test_store_history.py --pg   # database: migrations, audit, traces, backups, limits (SQLite and Postgres)
 ```
 
 ## Gemini evals (real Gemini, fake Metabase, nothing real changes)
@@ -97,7 +124,10 @@ Results are saved in `evals/results/` (not committed).
 |---|---|
 | app.py | web layer (FastAPI), thin |
 | service.py | all rules: login, ownership, tokens, proposals, approve, undo, cleanup |
-| store.py | the app's own database (users, dashboards, proposals, chat) |
+| db.py | the app database's tables (one place) |
+| store.py | reads and writes the app database (users, proposals, chat, audit, traces, backups, limits) |
+| migrations/, alembic.ini | database migrations (`python -m alembic upgrade head`) |
+| import_sqlite.py | one-time copy of the old app.db into Postgres |
 | tools.py | tools Gemini may use (read or propose only) |
 | sqlcheck.py | safety checks for SQL Gemini writes |
 | actions.py | the steps that change Metabase (preview, approve, undo); never given to Gemini |

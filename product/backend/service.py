@@ -10,6 +10,7 @@ import security
 import tools
 
 CHAT_LIMIT = 30        # chat messages per user per 10 minutes
+LOGIN_LIMIT = 5        # failed logins per username per minute, then locked for that minute
 FIELD_LABEL = {"display": "chart type", "name": "title", "description": "description", "filter": "dashboard filter", "layout": "layout", "duplicate": "copy", "sql": "SQL query"}
 
 
@@ -39,22 +40,21 @@ def public(p):
 
 class Service:
     def __init__(self, store):
-        self.store = store
-        self._fails = {}      # username -> times of recent failed logins
-        self._chats = {}      # user id -> times of recent chat messages
+        self.store = store        # login failures and chat counts live in the database, so limits survive restarts
 
     # ---------- login ----------
     def login(self, username, password):
-        now = time.time()
-        recent = [t for t in self._fails.get(username, []) if now - t < 60]
-        if len(recent) >= 5:
+        if self.store.rate_count("login_fail", username, 60) >= LOGIN_LIMIT:
+            self.store.audit("login_locked", details={"username": username[:100]})
             raise ServiceError(429, "Too many attempts. Please wait a minute.")
         user = self.store.get_user_by_name(username)
         ok = security.verify_password(password, user["password_hash"] if user else security.DUMMY_HASH)
-        if not (user and ok):
-            self._fails[username] = recent + [now]
+        if not (user and ok) or user.get("disabled"):
+            self.store.rate_add("login_fail", username)
+            self.store.audit("login_failed", user_id=user["id"] if user else None, details={"username": username[:100]})
             raise ServiceError(401, "Wrong username or password.")
-        self._fails.pop(username, None)
+        self.store.rate_clear("login_fail", username)
+        self.store.audit("login_ok", user_id=user["id"])
         return user
 
     # ---------- ownership ----------
@@ -163,6 +163,8 @@ class Service:
             print(f"PREVIEW FAILED ({p.get('kind', 'chart')} proposal): {e}")       # full Metabase error, for the developer
             raise ServiceError(502, f"Could not build the preview: {e}")
         self.store.save_proposal(p)
+        self.store.audit("proposed", user_id, dashboard_id, p["id"],
+                         {"kind": p.get("kind") or "chart", "request": (request_text or "")[:500]})
         return p
 
     def _close(self, p, status):
@@ -173,6 +175,7 @@ class Service:
         p["status"] = status
         p["decided_at"] = time.time()
         self.store.update_proposal(p)
+        self.store.audit(status, p["user_id"], p["dashboard_id"], p["id"])
 
     def reject(self, user_id, proposal_id):
         p = self._mine(user_id, proposal_id, {"pending"})
@@ -182,7 +185,7 @@ class Service:
     def approve(self, user_id, proposal_id):
         p = self._mine(user_id, proposal_id, {"pending"})
         try:
-            out = actions.approve(p)
+            out = actions.approve(p, backup=lambda name, state: self.store.save_backup(p["id"], name, state))
         except tools.LayoutValidationError as e:
             raise ServiceError(400, str(e))
         except m.MetabaseError as e:
@@ -194,6 +197,7 @@ class Service:
             self.store.add_dashboard(user_id, p["new_dashboard_id"], p["new_title"])
         p["decided_at"] = time.time()
         self.store.update_proposal(p)
+        self.store.audit("approved", user_id, p["dashboard_id"], p["id"], {"backup_id": out.get("backup_id")})
         return p
 
     def undo(self, user_id, proposal_id):
@@ -224,6 +228,7 @@ class Service:
             self.store.remove_dashboard(user_id, p["new_dashboard_id"])
         p["decided_at"] = time.time()
         self.store.update_proposal(p)
+        self.store.audit("undone", user_id, p["dashboard_id"], p["id"])
         return p
 
     def charts(self, user_id, dashboard_id):
@@ -251,6 +256,7 @@ class Service:
         for p in self.store.pending_older_than(time.time() - ttl_minutes * 60):
             self._close(p, "expired")
             n += 1
+        self.store.rate_prune()
         return n
 
     # ---------- chat ----------
@@ -261,12 +267,16 @@ class Service:
             raise ServiceError(400, "Please type a message.")
         if len(message) > 2000:
             raise ServiceError(400, "That message is too long.")
-        now = time.time()
-        recent = [t for t in self._chats.get(user_id, []) if now - t < 600]
-        if len(recent) >= CHAT_LIMIT:                       # protects the Gemini bill
+        if self.store.rate_count("chat", user_id, 600) >= CHAT_LIMIT:      # protects the Gemini bill
             raise ServiceError(429, "You are sending messages too fast. Please wait a few minutes.")
-        self._chats[user_id] = recent + [now]
+        self.store.rate_add("chat", user_id)
         self.store.add_message(user_id, dashboard_id, "user", message)
+        started = time.time()
         result = agent.handle(self, user_id, dashboard_id, message)
         self.store.add_message(user_id, dashboard_id, "assistant", result["reply"])
+        p = result.get("proposal")
+        self.store.save_trace(user_id, dashboard_id, message, result["reply"], result.get("steps"),
+                              "error" if result.get("error") else "proposal" if p else "answer",
+                              model=result.get("model"), proposal_id=p["id"] if p else None, error=result.get("error"),
+                              latency_ms=int((time.time() - started) * 1000))
         return {"reply": result["reply"], "proposal": public(result["proposal"]) if result.get("proposal") else None}

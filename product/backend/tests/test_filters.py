@@ -53,7 +53,6 @@ def fake(method, path, **kw):
 
 
 m.mb = fake
-actions.BACKUP_DIR = Path(tempfile.mkdtemp())
 
 
 def expect(status, fn, *a, **k):
@@ -119,7 +118,7 @@ def main():
     p3 = svc.propose_filter(alice, 4, "City", "Pune", "Pune please")
     out = svc.approve(alice, p3["id"])
     assert out["status"] == "applied" and default_of(4, "p-city") == ["Pune"] and p3["draft_id"] not in dashboards
-    assert list(actions.BACKUP_DIR.glob("dashboard_4_*.json"))
+    assert [b["name"] for b in store.backups_for(p3["id"])] == ["dashboard_4"]
     assert len(dashboards[4]["parameters"]) == 3                      # other filters kept
     svc.undo(alice, p3["id"])
     assert default_of(4, "p-city") is None

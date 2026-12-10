@@ -3,14 +3,15 @@
 preview -> (reject | approve) -> undo
 Each function works on a proposal dict and updates it in place; the caller saves it to the database.
 """
-import json
-import time
-from pathlib import Path
 
 import metabase as m
 import tools
 
-BACKUP_DIR = Path("backups")
+
+def _no_backup(name, state):
+    raise RuntimeError("approve() needs a backup function: nothing is changed without a saved backup")
+
+
 BACKUP_FIELDS = ("name", "description", "display", "visualization_settings")
 
 
@@ -86,7 +87,7 @@ def preview_layout(p):
     return {"draft_id": draft["id"]}
 
 
-def approve_layout(p):
+def approve_layout(p, backup=_no_backup):
     fresh = m.get_dashboard(p["dashboard_id"])
     if tools.signature(fresh["dashcards"]) != p["old_sig"]:
         return {"status": "stale", "message": "The dashboard layout was changed by someone else since the proposal. Please ask again."}
@@ -100,13 +101,11 @@ def approve_layout(p):
         "tabs": tools.clean_tabs(fresh.get("tabs") or []),
         "after_sig": tools.signature(moved),
     }
-    BACKUP_DIR.mkdir(exist_ok=True)
-    file = BACKUP_DIR / f"layout_{p['dashboard_id']}_{time.strftime('%Y%m%d_%H%M%S')}.json"
-    file.write_text(json.dumps(p["before_state"], indent=2, default=str), encoding="utf-8")
+    backup_id = backup(f"layout_{p['dashboard_id']}", p["before_state"])
     m.update_dashboard(p["dashboard_id"], payload)
     discard_draft(p)
     p["status"] = "applied"
-    return {"status": "applied", "backup_file": str(file)}
+    return {"status": "applied", "backup_id": backup_id}
 
 
 def layout_matches(p):
@@ -219,22 +218,20 @@ def preview_duplicate_chart(p):
     return {"draft_id": p["draft_id"]}
 
 
-def approve_duplicate_chart(p):
+def approve_duplicate_chart(p, backup=_no_backup):
     fresh = m.get_dashboard(p["dashboard_id"])
     if tools.signature(fresh["dashcards"]) != p["old_sig"]:
         return {"status": "stale", "message": "The dashboard was changed by someone else since the proposal. Please ask again."}
     src = _dashcard_for_chart(fresh, p["chart_id"])
     payload = tools.build_dashboard_layout_payload(fresh, tools.add_dashcard(fresh["dashcards"], p["new_card_id"], like=src))
     p["before_state"] = {"dashcards": tools.clean_dashcards(fresh["dashcards"]), "new_card_id": p["new_card_id"]}
-    BACKUP_DIR.mkdir(exist_ok=True)
-    file = BACKUP_DIR / f"duplicate_chart_{p['dashboard_id']}_{time.strftime('%Y%m%d_%H%M%S')}.json"
-    file.write_text(json.dumps(p["before_state"], indent=2, default=str), encoding="utf-8")
+    backup_id = backup(f"duplicate_chart_{p['dashboard_id']}", p["before_state"])
     m.update_dashboard(p["dashboard_id"], payload)
     p["before_state"]["after_sig"] = tools.signature(m.get_dashboard(p["dashboard_id"])["dashcards"])
     _drop_draft_dashboard(p, keep=[p["new_card_id"]])        # the chart copy stays: it is now on the live dashboard
     p["draft_id"] = None
     p["status"] = "applied"
-    return {"status": "applied", "backup_file": str(file)}
+    return {"status": "applied", "backup_id": backup_id}
 
 
 def undo_duplicate_chart(p):
@@ -324,18 +321,16 @@ def sql_warnings(live, ran):
     return out
 
 
-def approve_sql(p):
+def approve_sql(p, backup=_no_backup):
     fresh = m.get_card(p["chart_id"])
     if tools.native_sql(fresh) != p["old"]:
         return {"status": "stale", "message": "This chart's SQL was changed by someone else since the proposal. Please ask again."}
     p["before_state"] = {"dataset_query": fresh["dataset_query"]}
-    BACKUP_DIR.mkdir(exist_ok=True)
-    file = BACKUP_DIR / f"sql_{p['chart_id']}_{time.strftime('%Y%m%d_%H%M%S')}.json"
-    file.write_text(json.dumps({"chart_id": p["chart_id"], **p["before_state"]}, indent=2, default=str), encoding="utf-8")
+    backup_id = backup(f"sql_{p['chart_id']}", {"chart_id": p["chart_id"], **p["before_state"]})
     m.update_card(p["chart_id"], {"dataset_query": tools.with_sql(fresh["dataset_query"], p["new"])})
     discard_draft(p)
     p["status"] = "applied"
-    return {"status": "applied", "backup_file": str(file)}
+    return {"status": "applied", "backup_id": backup_id}
 
 
 def preview(p):
@@ -387,7 +382,7 @@ def discard_draft(p):
         raise errors[0]
 
 
-def approve_filter(p):
+def approve_filter(p, backup=_no_backup):
     fresh = m.get_dashboard(p["dashboard_id"])
     prm = _param(fresh, p["param_id"])
     now = (tools.default_text(prm) if prm else None) or ALL
@@ -395,39 +390,36 @@ def approve_filter(p):
         return {"status": "stale",
                 "message": "This filter was changed by someone else since the proposal. Please ask again."}
     p["before_state"] = {"parameters": fresh["parameters"]}
-    BACKUP_DIR.mkdir(exist_ok=True)
-    file = BACKUP_DIR / f"dashboard_{p['dashboard_id']}_{time.strftime('%Y%m%d_%H%M%S')}.json"
-    file.write_text(json.dumps(p["before_state"], indent=2, default=str), encoding="utf-8")
+    backup_id = backup(f"dashboard_{p['dashboard_id']}", p["before_state"])
     m.update_dashboard(p["dashboard_id"], {"parameters": _with_default(fresh["parameters"], p["param_id"], p["new_default"])})
     discard_draft(p)
     p["status"] = "applied"
-    return {"status": "applied", "backup_file": str(file)}
+    return {"status": "applied", "backup_id": backup_id}
 
 
-def approve(p):
-    """Re-read the real chart, back it up, then apply the change to it."""
+def approve(p, backup=_no_backup):
+    """Re-read the real item, save a backup with backup(name, state), then apply the change.
+    backup is given by the service (it saves to the database); without it nothing is changed."""
     if _is_filter(p):
-        return approve_filter(p)
+        return approve_filter(p, backup)
     if _is_layout(p):
-        return approve_layout(p)
+        return approve_layout(p, backup)
     if p.get("kind") == "duplicate_chart":
-        return approve_duplicate_chart(p)
+        return approve_duplicate_chart(p, backup)
     if p.get("kind") == "duplicate_dashboard":
         return approve_duplicate_dashboard(p)
     if p.get("kind") == "sql":
-        return approve_sql(p)
+        return approve_sql(p, backup)
     fresh = m.get_card(p["chart_id"])
     if fresh.get(p["field"]) != p["old"]:
         return {"status": "stale",
                 "message": f"This chart's {p['field']} was changed by someone else since the proposal. Please ask again."}
     p["before_state"] = {k: fresh.get(k) for k in BACKUP_FIELDS}
-    BACKUP_DIR.mkdir(exist_ok=True)
-    file = BACKUP_DIR / f"chart_{p['chart_id']}_{time.strftime('%Y%m%d_%H%M%S')}.json"
-    file.write_text(json.dumps(p["before_state"], indent=2, default=str), encoding="utf-8")
+    backup_id = backup(f"chart_{p['chart_id']}", p["before_state"])
     m.update_card(p["chart_id"], {p["field"]: p["new"]})
     discard_draft(p)
     p["status"] = "applied"
-    return {"status": "applied", "backup_file": str(file)}
+    return {"status": "applied", "backup_id": backup_id}
 
 
 def undo(p):

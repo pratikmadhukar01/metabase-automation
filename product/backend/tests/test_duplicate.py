@@ -78,7 +78,6 @@ def fake(method, path, **kw):
 
 
 m.mb = fake
-actions.BACKUP_DIR = Path(tempfile.mkdtemp())
 
 
 def expect(status, fn, *a, **k):
@@ -127,7 +126,7 @@ def main():
     assert cards[new_card]["name"] == "Copy of Trend"
     svc.approve(alice, p["id"])
     assert new_card in card_ids(4) and new_card in cards and set(dashboards) == base_dash
-    assert list(actions.BACKUP_DIR.glob("duplicate_chart_4_*.json"))
+    assert [b["name"] for b in store.backups_for(p["id"])] == ["duplicate_chart_4"]
     svc.undo(alice, p["id"])
     assert card_ids(4) == [40, 41] and new_card not in cards
     print("3 approve puts the copy on the live dashboard with a backup; undo removes it and deletes the copy")

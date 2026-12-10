@@ -216,18 +216,21 @@ _agent = None
 
 
 def handle(service, user_id, dashboard_id, message):
+    """Never raises: failures become a friendly reply, with the real error kept for the trace."""
     global _agent
     key, model = os.environ.get("GEMINI_API_KEY"), os.environ.get("GEMINI_MODEL")
     if not key or not model:
         return {"reply": "The assistant is not set up yet: GEMINI_API_KEY and GEMINI_MODEL are missing in .env.",
-                "proposal": None}
+                "proposal": None, "error": "not configured", "model": model}
     try:
         if _agent is None:
             _agent = Agent(GeminiModel(key, model))
-        return _agent.handle(service, user_id, dashboard_id, message)
+        return dict(_agent.handle(service, user_id, dashboard_id, message), model=model)
     except m.MetabaseError as e:
         print("agent: Metabase error:", e)
-        return {"reply": "I could not reach the dashboards just now. Please try again in a moment.", "proposal": None}
+        return {"reply": "I could not reach the dashboards just now. Please try again in a moment.", "proposal": None,
+                "error": f"Metabase: {str(e)[:500]}", "model": model}
     except Exception as e:                                         # model down, quota, bad reply...
         print("agent error:", type(e).__name__, e)
-        return {"reply": "The assistant is temporarily unavailable. Please try again in a moment.", "proposal": None}
+        return {"reply": "The assistant is temporarily unavailable. Please try again in a moment.", "proposal": None,
+                "error": f"{type(e).__name__}: {str(e)[:500]}", "model": model}

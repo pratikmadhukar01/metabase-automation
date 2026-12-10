@@ -26,7 +26,6 @@ sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 os.environ.setdefault("METABASE_SECRET", "eval-secret-eval-secret-eval-secret-32")
 
-import actions  # noqa: E402
 import agent as A  # noqa: E402
 import fake_metabase as F  # noqa: E402
 import security  # noqa: E402
@@ -145,7 +144,6 @@ def main():
         raise SystemExit("GEMINI_API_KEY and GEMINI_MODEL must be set in .env")
     model = A.GeminiModel(key, model_name)
     F.install()
-    actions.BACKUP_DIR = Path(tempfile.mkdtemp())
 
     cases = json.loads((HERE / "cases.json").read_text(encoding="utf-8"))
     prefixes = [x.strip() for x in args.only.split(",") if x.strip()]

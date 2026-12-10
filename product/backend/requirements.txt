@@ -1,8 +1,12 @@
-fastapi
-uvicorn[standard]
-itsdangerous
-requests
-pyjwt
-python-dotenv
-google-genai
-sqlglot
+# Exact versions, so every machine runs the same code. Upgrade on purpose, then run the tests and evals.
+fastapi==0.165.2
+uvicorn[standard]==0.56.0
+itsdangerous==2.2.0
+requests==2.34.2
+PyJWT==2.15.1
+python-dotenv==1.2.4
+google-genai==3.8.0
+sqlglot==30.40.0
+SQLAlchemy==2.1.10
+alembic==1.20.1
+psycopg[binary]==3.3.10

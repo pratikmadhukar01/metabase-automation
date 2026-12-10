@@ -103,7 +103,6 @@ def fake(method, path, **kw):
 
 
 m.mb = fake
-actions.BACKUP_DIR = Path(tempfile.mkdtemp())
 
 
 def expect(status, fn, *a, **k):
@@ -165,7 +164,7 @@ def main():
     # ---- approve applies the same layout, backup saved, draft gone; undo restores
     svc.approve(alice, p["id"])
     assert pos(4, 41) == (0, 0, 24, 4) and no_overlap(4) and p["draft_id"] not in dashboards
-    assert list(actions.BACKUP_DIR.glob("layout_4_*.json"))
+    assert [b["name"] for b in store.backups_for(p["id"])] == ["layout_4"]
     svc.undo(alice, p["id"])
     assert sorted(tools.signature(dashboards[4]["dashcards"])) == sorted(tools.signature(live_before))
     print("3 approve applies with a backup; undo restores every position")

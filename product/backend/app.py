@@ -18,7 +18,7 @@ import metabase as m
 from service import Service, ServiceError, public
 from store import Store
 
-store = Store(config.DB_PATH)
+store = Store(config.DATABASE_URL)
 service = Service(store)
 
 

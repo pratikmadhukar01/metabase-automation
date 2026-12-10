@@ -16,7 +16,7 @@ USERS = {
     "bob": [(6, "Marketing Overview")],
 }
 
-store = Store(config.DB_PATH)
+store = Store(config.DATABASE_URL)
 
 if len(sys.argv) == 3 and sys.argv[1] == "reset":
     user = store.get_user_by_name(sys.argv[2])

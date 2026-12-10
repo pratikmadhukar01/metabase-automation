@@ -2,12 +2,11 @@
 
 from types import SimpleNamespace
 
-import httpx
 import pytest
 from google.genai import errors, types
 
 from app.ai import agent as A
-from app.ai.agent import Agent, GeminiSession, ModelBusy, ModelQuota, ModelTimeout
+from app.ai.agent import Agent, GeminiSession, ModelBusy, ModelQuota, ModelTimeout, timeout_errors
 
 
 def busy():
@@ -56,8 +55,9 @@ def test_busy_gemini_is_retried_then_answers(slept):
     assert slept == [2, 5] and len(client.timeouts) == 3
 
 
-def test_a_slow_answer_is_retried(slept):
-    s, _ = session([httpx.ReadTimeout("slow"), OK])
+@pytest.mark.parametrize("slow", timeout_errors(), ids=lambda c: c.__module__)
+def test_a_slow_answer_is_retried(slept, slow):  # every timeout kind the library may raise (httpx2, httpx, built-in)
+    s, _ = session([slow("slow"), OK])
     s.first()
     assert slept == [2]
 

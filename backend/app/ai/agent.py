@@ -10,6 +10,7 @@ Gemini never writes to Metabase and can only reach the dashboard the user has op
 All Gemini-specific code is in GeminiModel, so the loop can be tested with a fake model.
 """
 
+import importlib
 import logging
 import os
 import re
@@ -51,20 +52,25 @@ class ModelTimeout(ModelUnavailable):
     user_message = "The AI took too long to answer. Please try again."
 
 
+def timeout_errors() -> tuple[type[BaseException], ...]:
+    """The "took too long" errors the Gemini library can raise. It uses httpx2 (newer) or httpx (older)."""
+    found: list[type[BaseException]] = [TimeoutError]
+    for name in ("httpx2", "httpx"):
+        try:
+            found.append(importlib.import_module(name).TimeoutException)
+        except (ImportError, AttributeError):
+            pass
+    return tuple(found)
+
+
 def classify(error: Exception) -> ModelUnavailable | None:
     """Turn a Gemini library error into one of ours, or None if it is something else (a bug, a bad key...)."""
     from google.genai import errors
 
-    try:
-        import httpx
-
-        timeouts: tuple[type[Exception], ...] = (httpx.TimeoutException, TimeoutError)
-    except ImportError:
-        timeouts = (TimeoutError,)
     text = f"{type(error).__name__}: {str(error)[:300]}"
     if isinstance(error, ModelUnavailable):
         return error
-    if isinstance(error, timeouts):
+    if isinstance(error, timeout_errors()):
         return ModelTimeout(text)
     if isinstance(error, errors.ServerError):  # 500, 503 "high demand", ...
         return ModelBusy(text)

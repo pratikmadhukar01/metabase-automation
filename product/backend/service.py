@@ -131,11 +131,11 @@ class Service:
         return self._start_preview(user_id, dashboard_id, ctx.proposals[res["proposal_id"]], request_text)
 
     def propose_duplicate_chart(self, user_id, dashboard_id, chart_id, new_title=None, new_display=None, request_text="",
-                                new_sql=None, explain=None):
+                                new_sql=None, explain=None, is_new_chart=False):
         self.require_dashboard(user_id, dashboard_id)
         ctx = self.context(user_id, [dashboard_id])
         res = tools.run_tool(ctx, "propose_duplicate_chart", {"chart_id": chart_id, "new_title": new_title, "new_display": new_display,
-                                                              "new_sql": new_sql, "explain": explain})
+                                                              "new_sql": new_sql, "explain": explain, "is_new_chart": is_new_chart})
         if "error" in res:
             raise ServiceError(400, res["error"])
         return self._start_preview(user_id, dashboard_id, ctx.proposals[res["proposal_id"]], request_text)

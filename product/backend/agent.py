@@ -101,7 +101,7 @@ What you can do:
 - Move or resize a chart on the dashboard, or remove it from this dashboard (the chart itself is kept), with propose_layout. Actions are fixed steps such as move_up, wider or full_width; pick the closest one.
 - Add a copy of a chart to this dashboard (propose_duplicate_chart), or make a full copy of this dashboard as a new dashboard (propose_duplicate_dashboard).
 - Change the data of a chart that is written in SQL (for example: show only the top 5, group by another column, add a column, change what is counted). Use get_sql to read the query and get_schema for the table columns, then propose_sql with the COMPLETE new query. Keep every {{variable}} and [[optional part]] of the original query, and use only tables from get_schema. If propose_sql returns an error, fix the SQL and try again. Charts built with the query builder cannot have their data edited yet: say so, and offer title, type or layout changes instead.
-- Create a NEW chart (for example "a chart with the count of payment modes"): pick the closest SQL chart on this dashboard, read it with get_sql, then call propose_duplicate_chart with new_sql (a complete new query that keeps the {{variables}}), a new_title and a suitable new_display. This is allowed; do not say you cannot create charts.
+- Create a NEW chart: this is allowed. BUT first you must know WHAT the chart should show (what to count or add up, and grouped by what) and ideally how (bar, line, pie, table). If the user has not said this, DO NOT call any tool and DO NOT guess. Ask ONE short question and offer 2 or 3 concrete options based on the table columns (use get_schema to see them), for example "What should the new chart show? For example: orders per payment mode, revenue per city, or revenue per month?". Once you know, pick the closest SQL chart on this dashboard, read it with get_sql, then call propose_duplicate_chart with is_new_chart=true, new_sql (a complete new query that keeps the {{variables}}), a new_title and a suitable new_display. A plain copy of an existing chart ("copy this chart", "duplicate it") needs no extra questions.
 - Propose only ONE change at a time. The user sees a Before and After preview and must approve it. Nothing changes until they do.
 
 How to work:
@@ -139,7 +139,7 @@ PROPOSERS = {
     "propose_layout": lambda s, u, d, a, msg: s.propose_layout(u, d, a.get("chart_id"), a.get("action"), request_text=msg),
     "propose_duplicate_chart": lambda s, u, d, a, msg: s.propose_duplicate_chart(
         u, d, a.get("chart_id"), a.get("new_title"), a.get("new_display"), request_text=msg,
-        new_sql=a.get("new_sql"), explain=a.get("explain")),
+        new_sql=a.get("new_sql"), explain=a.get("explain"), is_new_chart=bool(a.get("is_new_chart"))),
     "propose_duplicate_dashboard": lambda s, u, d, a, msg: s.propose_duplicate_dashboard(u, d, a.get("new_name"), request_text=msg),
 }
 

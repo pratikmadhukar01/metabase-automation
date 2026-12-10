@@ -283,6 +283,19 @@ def main():
         expect(400, svc.propose_duplicate_chart, alice, 4, 42, "x", None, "", bad_sql, "x")
     expect(400, svc.propose_duplicate_chart, alice, 4, 44, "x", None, "", "SELECT 1", "x")      # query-builder source
     assert set(cards) == base
+    # a "new chart" with no idea what it should show is refused so Gemini asks the user instead of guessing
+    expect(400, svc.propose_duplicate_chart, alice, 4, 42, "Payment Mode Distribution", "pie", "", None, None, True)
+    assert set(cards) == base
+    model = FakeModel([call("propose_duplicate_chart", chart_id=42, new_title="Payment Mode Distribution", new_display="pie", is_new_chart=True),
+                       Turn(text="What should the new chart show? For example: orders per payment mode or revenue per city?")])
+    out = Agent(model).handle(svc, alice, 4, "can we add a new chart")
+    assert out["proposal"] is None and "What should the new chart show" in out["reply"]
+    assert "Do NOT guess" in model.results[0][0]["response"]["error"] and set(cards) == base
+    # a plain copy still works without questions
+    cp = svc.propose_duplicate_chart(alice, 4, 42, "Copy of payments", None, "")
+    svc.reject(alice, cp["id"])
+    assert set(cards) == base
+    print("11b new chart without details: refused, Gemini is sent back to ask the user; a plain copy still works")
     print("11 new chart: copy + new SQL added to the dashboard with the same filter wiring; approve/undo work; bad SQL refused")
 
     # ---- 12. dashboard containing Dashboard Questions: Metabase refuses a shallow draft copy, so a deep one is used and cleaned up

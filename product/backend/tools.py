@@ -97,6 +97,8 @@ TOOL_DECLARATIONS = [
                                                               "chart with different data. Same rules as propose_sql (one SELECT, keep the {{variables}}, "
                                                               "only tables from get_schema).")},
                 "explain": {"type": "string", "description": "One short plain sentence: what the new chart shows."},
+                "is_new_chart": {"type": "boolean", "description": ("Set true when the user wants a NEW chart (not just a copy of an existing one). "
+                                                                   "A new chart must come with new_sql, so first make sure you know what it should show.")},
             },
             "required": ["chart_id"],
         },
@@ -445,7 +447,7 @@ def add_dashcard(dashcards, card_id, like=None):
     return cards
 
 
-def propose_duplicate_chart(ctx, chart_id, new_title=None, new_display=None, new_sql=None, explain=None):
+def propose_duplicate_chart(ctx, chart_id, new_title=None, new_display=None, new_sql=None, explain=None, is_new_chart=False):
     dashboard_id = ctx.dashboard_of(chart_id)
     if dashboard_id is None:
         return {"error": "That chart is not on one of the user's dashboards."}
@@ -456,6 +458,10 @@ def propose_duplicate_chart(ctx, chart_id, new_title=None, new_display=None, new
     title = (new_title or "").strip() or f"Copy of {card.get('name')}"
     display = new_display or card.get("display")
     new_sql = (new_sql or "").strip() or None
+    if is_new_chart and not new_sql:
+        return {"error": ("A new chart needs its own data, and the user has not said what it should show. Do NOT guess. Ask the user ONE short "
+                          "question: what should the chart show (what to count or add up, grouped by what)? Offer 2 or 3 concrete options "
+                          "based on the columns from get_schema. Then call this tool again with new_sql.")}
     if new_sql:
         old = native_sql(card)
         if old is None:

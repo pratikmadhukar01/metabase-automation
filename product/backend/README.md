@@ -15,7 +15,7 @@ and only after **Approve** is it applied. A backup is saved first and **Undo** r
 5. Check a SQL chart can be read: `python check_sql_charts.py 4` (read-only)
 
 ## Demo script (5 minutes)
-1. Sign in as alice. The page shows only her dashboards.
+1. Sign in as alice. The page shows only her dashboards, full width. Click **Ask AI** (bottom right) to open the chat drawer.
 2. Ask: **"Change Monthly Revenue Trend to a line chart"** -> review screen -> Approve -> Undo.
 3. Ask: **"Set the City filter to Mumbai"** -> compare two dashboards -> Reject.
 4. Ask: **"In Sales by Payment Mode show only the top 5"** -> SQL diff (green = added, red = removed) -> Approve.
@@ -33,6 +33,7 @@ and only after **Approve** is it applied. A backup is saved first and **Undo** r
 | Copy a dashboard | Full copy as a new dashboard | "Make a copy of this dashboard" | test_duplicate |
 | Chart data (SQL charts) | Top N, grouping, extra columns, what is counted | "Show only the top 5 payment modes" | test_sql |
 | New chart | Copy of a SQL chart with new SQL and title; wired to the same filters | "Add a chart with count of payment modes" | test_sql |
+| Full-width dashboard UI | Chat is a drawer (Ask AI button), so the dashboard keeps its real layout. Filter, layout and copy previews use a **Now / After** switch at full width | (manual) |
 | Dashboards with Dashboard Questions | Previews use a full draft copy automatically | (no change for the user) | test_sql |
 
 Every change goes through: **preview (draft copy) -> approve or reject -> backup -> undo**. Abandoned drafts are deleted after 60 minutes.

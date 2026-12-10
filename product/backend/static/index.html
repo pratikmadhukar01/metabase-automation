@@ -60,9 +60,29 @@
   .dash-tabs button.active { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
   .who { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13.5px; white-space: nowrap; }
   .avatar { width: 28px; height: 28px; border-radius: 50%; background: var(--purple-soft); color: var(--purple); display: grid; place-items: center; font-weight: 700; text-transform: uppercase; }
-  .layout { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 430px; }
-  .stage { min-width: 0; overflow: auto; padding: 16px 18px 24px; }
-  .panel { min-height: 0; background: var(--card); border-left: 1px solid var(--line); display: flex; flex-direction: column; }
+  .layout { flex: 1; min-height: 0; position: relative; }
+  .stage { height: 100%; min-width: 0; overflow: hidden; padding: 16px 22px 18px; display: flex; flex-direction: column; }
+  .stage > * { flex: none; }
+  .stage > #dashPane { flex: 1 1 auto; min-height: 420px; display: flex; }       /* the dashboard fills exactly the space under the header */
+  .stage.reviewing { overflow: auto; display: block; padding-bottom: 28px; }      /* the review screen scrolls as a page */
+  /* chat lives in a drawer on top of the page, so the dashboard always keeps the full width */
+  .drawer { position: fixed; top: 58px; right: 0; bottom: 0; width: min(440px, 100vw); background: var(--card); border-left: 1px solid var(--line);
+            box-shadow: -10px 0 30px rgba(16,24,40,.16); display: flex; flex-direction: column; transform: translateX(106%); transition: transform .22s ease; z-index: 20; }
+  .drawer.open { transform: none; }
+  .drawer-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px 0; font-weight: 700; }
+  .drawer-head button { border: 0; background: none; font-size: 20px; line-height: 1; padding: 4px 9px; color: var(--muted); }
+  .fab { position: fixed; right: 24px; bottom: 24px; z-index: 15; display: flex; align-items: center; gap: 8px; padding: 13px 20px; border-radius: 30px; border: 0;
+         background: var(--primary); color: #fff; font-weight: 700; box-shadow: 0 8px 24px rgba(47,91,234,.4); }
+  .fab:hover:not(:disabled) { background: var(--primary-dark); }
+  .fab i { width: 10px; height: 10px; border-radius: 50%; background: #ffb020; border: 2px solid #fff; position: absolute; top: -2px; right: -2px; }
+  .seg { display: inline-flex; padding: 3px; gap: 3px; background: #eef1f6; border-radius: 10px; margin-bottom: 12px; }
+  .seg button { border: 0; background: none; padding: 7px 18px; border-radius: 8px; color: var(--muted); font-weight: 600; }
+  .seg button.on[data-v="before"] { background: #fff; color: var(--text); box-shadow: var(--shadow); }
+  .seg button.on[data-v="after"] { background: var(--ok); color: #fff; }
+  .compare.flip { display: block; position: relative; }
+  .compare.flip figure.off { position: absolute; inset: 0; visibility: hidden; pointer-events: none; }
+  .compare.flip metabase-dashboard { height: max(560px, calc(100vh - 330px)); }
+  .compare.flip .slot { min-height: 0; }
 
   /* ---------- progress steps ---------- */
   .steps { list-style: none; display: flex; gap: 8px; margin: 0 0 14px; padding: 0; flex-wrap: wrap; }
@@ -80,8 +100,12 @@
   .banner .actions { display: flex; gap: 6px; flex: 0 0 auto; }
 
   /* ---------- dashboard ---------- */
-  .dash-card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 8px; min-height: 300px; }
-  .dash-card metabase-dashboard { display: block; height: calc(100vh - 190px); min-height: 520px; }
+  .dash-card { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--card); border: 1px solid var(--line);
+               border-radius: var(--radius); box-shadow: var(--shadow); padding: 8px; }
+  #dashHolder { flex: 1; min-height: 0; position: relative; }
+  /* pinned to the holder on all four sides, so it always has a real height and scrolls inside the card */
+  #dashHolder > metabase-dashboard { position: absolute; inset: 0; display: block; width: 100%; height: 100%; overflow: auto; }
+  #dashHolder > .loading, #dashHolder > .empty { position: absolute; inset: 0; }
   .empty, .loading { color: var(--muted); padding: 40px 16px; text-align: center; }
 
   /* ---------- review ---------- */
@@ -115,7 +139,7 @@
   .warnbox { background: var(--warn-soft); border: 1px solid #f1d9a0; color: var(--warn); border-radius: 10px; padding: 10px 14px; margin-bottom: 16px; }
   .warnbox b { display: block; margin-bottom: 4px; } .warnbox ul { margin: 0; padding-left: 20px; }
   .review .buttons { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; position: sticky; bottom: -24px; background: var(--card);
-                     margin: 0 -22px -22px; padding: 14px 22px; border-top: 1px solid var(--line); border-radius: 0 0 var(--radius) var(--radius); z-index: 2; }
+                     margin: 0 -22px -22px; padding: 14px 150px 14px 22px; border-top: 1px solid var(--line); border-radius: 0 0 var(--radius) var(--radius); z-index: 2; }
   .review .buttons .good { padding: 10px 22px; }
   .review .note { margin-left: auto; color: var(--muted); font-size: 13px; }
 
@@ -166,11 +190,8 @@
   #toast.error { background: var(--bad); }
 
   @media (max-width: 980px) {
-    #appView { height: auto; min-height: 100%; }
-    .layout { grid-template-columns: 1fr; }
-    .panel { border-left: 0; border-top: 1px solid var(--line); height: 640px; }
     .compare { grid-template-columns: 1fr; }
-    .dash-card metabase-dashboard { height: 70vh; }
+    .stage { display: block; overflow: auto; } .stage > #dashPane { height: 78vh; }
     .top { gap: 10px; padding: 0 10px; } .brand span { display: none; }
   }
 </style>
@@ -231,6 +252,9 @@
         <p class="sub">Nothing changes on your dashboard until you approve it.</p>
         <table class="change" id="changeBox"></table>
         <div class="warnbox" id="warnBox" hidden></div>
+        <div class="seg" id="seg" hidden role="group" aria-label="Which version to show">
+          <button class="on" data-v="before">Now (live)</button><button data-v="after">After (preview)</button>
+        </div>
         <div class="compare" id="compare">
           <figure><figcaption id="capBefore">Now (live chart)</figcaption><div class="slot" id="beforeHolder"></div></figure>
           <figure class="after"><figcaption id="capAfter">After your change (preview)</figcaption><div class="slot" id="afterHolder"></div></figure>
@@ -244,7 +268,8 @@
       </div>
     </section>
 
-    <aside class="panel">
+    <aside class="drawer" id="drawer" aria-label="Assistant">
+      <div class="drawer-head"><span>Dashboard Assistant</span><button id="drawerClose" title="Close (Esc)" aria-label="Close assistant">&times;</button></div>
       <div class="tabs" role="tablist">
         <button class="active" data-tab="chat" role="tab">Assistant</button>
         <button data-tab="guide" role="tab">What I can do</button>
@@ -284,6 +309,7 @@
   </div>
 </div>
 
+<button class="fab" id="fab" hidden aria-label="Open the assistant"><span>Ask AI</span><i id="fabDot" hidden></i></button>
 <div id="toast" hidden></div>
 
 <script>
@@ -394,7 +420,12 @@ function ideas() {
   Object.keys(out).forEach(k => { if (!out[k].length) delete out[k]; });
   return out;
 }
-function useIdea(t) { const m = $('msg'); m.value = t; showTab('chat'); m.focus(); m.setSelectionRange(t.length, t.length); }
+function openDrawer() { $('drawer').classList.add('open'); $('fab').hidden = true; setTimeout(() => $('msg').focus(), 220); }
+function closeDrawer() { $('drawer').classList.remove('open'); $('fab').hidden = $('appView').hidden; }
+function updateFab() { $('fabDot').hidden = !state.pending; }
+$('fab').onclick = openDrawer; $('drawerClose').onclick = closeDrawer;
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeDrawer(); });
+function useIdea(t) { const m = $('msg'); m.value = t; showTab('chat'); openDrawer(); m.setSelectionRange(t.length, t.length); }
 function renderIdeas() {
   const all = ideas(), names = Object.keys(all);
   if (!names.includes(state.cat)) state.cat = names[0];
@@ -432,7 +463,7 @@ $('chatForm').onsubmit = async ev => {
   try {
     const out = await api('POST', `/api/dashboards/${state.current}/chat`, { message: text });
     t.remove(); bubble('assistant', out.reply);
-    if (out.proposal) { openReview(out.proposal); loadHistory(); }
+    if (out.proposal) { openReview(out.proposal); loadHistory(); toast('Preview ready. Review it, then approve or reject.'); }
   } catch (e) { t.remove(); bubble('error', e.message); }
   setBusy(false); $('msg').focus();
 };
@@ -463,8 +494,14 @@ function sqlDiff(a, b) {
   while (j < m) put(newBox, y[j++], 'add');
   return [oldBox, newBox];
 }
+function setView(v) {
+  document.querySelectorAll('#seg button').forEach(b => b.classList.toggle('on', b.dataset.v === v));
+  const figs = $('compare').querySelectorAll('figure');
+  figs[0].classList.toggle('off', v !== 'before'); figs[1].classList.toggle('off', v !== 'after');
+}
+document.querySelectorAll('#seg button').forEach(b => { b.onclick = () => setView(b.dataset.v); });
 function openReview(p) {
-  state.pending = p; hideBanner(); setStep('review');
+  state.pending = p; hideBanner(); setStep('review'); closeDrawer(); updateFab(); $('stage').classList.add('reviewing');
   const ki = kindInfo(p); const tag = $('kindTag'); tag.textContent = ki.label; tag.className = 'kind ' + ki.cls;
   const box = $('changeBox'); box.innerHTML = '';
   const isDash = DASH_KINDS.includes(p.kind);
@@ -483,7 +520,8 @@ function openReview(p) {
     wb.appendChild(el('b', '', 'Check the preview before approving')); const ul = el('ul');
     p.warnings.forEach(w => ul.appendChild(el('li', '', w))); wb.appendChild(ul); wb.hidden = false;
   } else wb.hidden = true;
-  $('compare').classList.toggle('dash', isDash);
+  $('compare').classList.toggle('dash', isDash); $('compare').classList.toggle('flip', isDash); $('seg').hidden = !isDash;
+  if (isDash) setView('after'); else $('compare').querySelectorAll('figure').forEach(f => f.classList.remove('off'));
   $('capBefore').textContent = isDash ? 'Now (live dashboard)' : 'Now (live chart)';
   $('capAfter').textContent = p.kind === 'duplicate_dashboard' ? 'The new dashboard (preview)' : isDash ? 'After your change (preview dashboard)' : 'After your change (preview)';
   if (isDash) {
@@ -497,7 +535,7 @@ function openReview(p) {
   $('dashPane').hidden = true; $('reviewPane').hidden = false; $('stage').scrollTop = 0;
   $('approveBtn').disabled = $('rejectBtn').disabled = false;
 }
-function closeReview() { $('stage').scrollTop = 0; $('reviewPane').hidden = true; $('dashPane').hidden = false; $('beforeHolder').innerHTML = ''; $('afterHolder').innerHTML = ''; setStep('ask'); }
+function closeReview() { updateFab(); $('stage').classList.remove('reviewing'); $('stage').scrollTop = 0; $('reviewPane').hidden = true; $('dashPane').hidden = false; $('beforeHolder').innerHTML = ''; $('afterHolder').innerHTML = ''; setStep('ask'); }
 function pendingBanner() {
   if (!state.pending) return;
   banner('warn', 'A change is waiting for your review: ' + state.pending.summary, [{ label: 'Review', primary: true, fn: () => openReview(state.pending) }]);
@@ -551,7 +589,7 @@ async function loadHistory() {
     if (r.status === 'pending') { const a = el('div', 'row-actions'); const b = el('button', '', 'Review'); b.onclick = () => { state.pending = r; openReview(r); showTab('chat'); }; a.appendChild(b); d.appendChild(a); }
     box.appendChild(d);
   });
-  const pending = rows.find(r => r.status === 'pending');
+  const pending = rows.find(r => r.status === 'pending'); updateFab();
   if (pending && $('reviewPane').hidden) { state.pending = pending; if ($('banner').hidden || $('banner').classList.contains('warn')) pendingBanner(); }
   if (!pending && state.pending && $('reviewPane').hidden) { state.pending = null; if ($('banner').classList.contains('warn')) hideBanner(); }
 }
@@ -587,7 +625,7 @@ async function selectDashboard(id) {
 /* ---------------------------------------------------------------- sign in / out */
 async function start() {
   const me = await api('GET', '/api/me');
-  $('loginView').hidden = true; $('appView').hidden = false; $('who').textContent = me.username; $('avatar').textContent = me.username.slice(0, 1);
+  $('loginView').hidden = true; $('appView').hidden = false; $('fab').hidden = false; $('who').textContent = me.username; $('avatar').textContent = me.username.slice(0, 1);
   state.dashboards = me.dashboards;
   try { const cfg = await api('GET', '/api/config'); $('devBox').hidden = !cfg.devMode; } catch (e) { /* shown later */ }
   if (!state.dashboards.length) { renderTabs(); showDashboard(); $('chatLog').replaceChildren(); bubble('note', 'No dashboards are assigned to you yet.'); return; }

@@ -62,7 +62,9 @@ change_proposals = Table(
     Column("user_id", Id, ForeignKey("users.id"), nullable=False),
     Column("metabase_dashboard_id", Integer, nullable=False),
     Column("chart_id", Integer, nullable=False),
-    Column("kind", String(40), nullable=False),  # chart, sql, filter, layout, duplicate_chart, duplicate_dashboard
+    Column(
+        "kind", String(40), nullable=False
+    ),  # chart, sql, query, filter, layout, duplicate_chart, duplicate_dashboard
     Column("field", String(40), nullable=False),
     Column("request_text", Text),
     Column("details", Json, nullable=False),  # old / new values and everything needed to apply it

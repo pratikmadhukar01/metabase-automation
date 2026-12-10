@@ -214,6 +214,9 @@ PROPOSERS = {
     "propose_sql": lambda s, u, d, a, msg: s.propose_sql(
         u, d, a.get("chart_id"), a.get("new_sql"), a.get("explain"), request_text=msg
     ),
+    "propose_query": lambda s, u, d, a, msg: s.propose_query(
+        u, d, a.get("chart_id"), a.get("query"), a.get("explain"), request_text=msg
+    ),
     "propose_filter": lambda s, u, d, a, msg: s.propose_filter(
         u, d, a.get("filter_name"), a.get("new_value"), request_text=msg
     ),

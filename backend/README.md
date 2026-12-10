@@ -29,8 +29,9 @@ and only after **Approve** is it applied. A backup is saved first and **Undo** r
 - **Copy a whole dashboard** (the copy becomes theirs).
 - **Add a new chart** based on an existing SQL chart. Example: "Add a chart with count of payment modes".
 
-**Data (SQL charts)**
+**Data**
 - **Change what a chart shows**: top 5, group by, add a column, count something else.
+- Works for SQL charts and for charts built with Metabase's query builder (group by, filter, sum/average/count, top N).
 
 **Every change is safe**
 - See **Before / After** first.
@@ -45,7 +46,7 @@ and only after **Approve** is it applied. A backup is saved first and **Undo** r
 - Delete a chart completely
 - Add a new filter
 - Filters with several values (Mumbai and Pune)
-- Change the data of non-SQL (query-builder) charts
+- Query-builder charts with joins or custom columns (their title, type and layout still work)
 - Build a chart from tables not already on the dashboard
 
 **More documentation** (in the `docs/` folder):
@@ -107,6 +108,7 @@ SELECT created_at, outcome, latency_ms, message, error FROM agent_traces ORDER B
 | Copy a chart | Add a copy to the dashboard (new title or type) | "Copy the pie as a bar chart" | test_duplicate |
 | Copy a dashboard | Full copy as a new dashboard | "Make a copy of this dashboard" | test_duplicate |
 | Chart data (SQL charts) | Top N, grouping, extra columns, what is counted | "Show only the top 5 payment modes" | test_sql |
+| Chart data (query-builder charts) | Metric (count, sum, average, min, max, distinct), group by (dates by day to year), filters, sort, top N | "Show total amount per city, top 2 only" | test_query |
 | New chart | Copy of a SQL chart with new SQL and title; wired to the same filters | "Add a chart with count of payment modes" | test_sql |
 | Dashboard-first UI | One slim top bar; the dashboard fills the rest. The assistant, History and Help open in a side panel beside it. Review is a full-screen view with Approve / Reject always visible; dashboard previews use a **Now / After** switch | (manual) |
 | Dashboards with Dashboard Questions | Previews use a full draft copy automatically | (no change for the user) | test_sql |
@@ -120,6 +122,8 @@ Every change goes through: **preview (draft copy) -> approve or reject -> backup
 | Ownership checked on every request (a user reaches only their own dashboards and charts) | app/services/service.py, app/ai/tools/ |
 | SQL checks: one SELECT only, no INSERT/UPDATE/DELETE/DROP/INTO, only tables already on the dashboard, no dangerous functions, `{{variables}}` kept, LIMIT capped | app/safety/sqlcheck.py |
 | SQL is test-run on the draft copy first; a failing query never reaches the user | app/changes/sql.py |
+| Metabase reads the business data (`analytics_db`) as `metabase_reader`, a login that can only read: no insert, update, delete, drop or create, every transaction read-only, queries stopped after 60 s, no access to the app's own database | Postgres role; password in `.env` (`METABASE_READER_PASSWORD`) |
+| Gemini never writes Metabase's query format: it sends a simple description (metric, group by, filters) that is checked against the table's columns, then the backend builds the query | app/integrations/mbql.py |
 | Stale check: Approve and Undo refuse if someone changed the item meanwhile | app/changes/, app/services/service.py |
 | A backup is saved in the database before every change; approve refuses to run without one | app/changes/, app/services/service.py |
 | Passwords hashed (PBKDF2), login lockout and chat rate limit (kept in the database), disabled users cannot sign in, chart names treated as data | app/core/security.py, app/services/service.py |
@@ -132,9 +136,9 @@ Every change goes through: **preview (draft copy) -> approve or reject -> backup
 |---|---|---|
 | Test SQL edits and new charts on the real Metabase | Done (2026-12-10) | Preview, approve and undo work on dashboard 4, also through Gemini. Fixed: Gemini guessed the dashboard id (now always the open one). `sqlglot` must be installed (`pip install -r requirements.txt`), or SQL editing is off |
 | Connect the City filter to the charts on dashboard 4 (in Metabase) | **Do first** | No chart on dashboard 4 is linked to the City filter, so filter changes have no effect and new charts have no filter link to copy |
-| Read-only database user for Metabase | Not done | Second lock behind the SQL checks. Do before real users |
+| Read-only database user for Metabase | Done (2026-12-11) | `metabase_reader`; Metabase's "Analytics DB" connection uses it. If you add tables as another user than `admin`, grant SELECT to `metabase_reader` |
 | Rotate secrets that were pasted in chat (embedding secret, API key); reset alice and bob passwords | Not done | |
-| Edit the data of query-builder charts (group by, filter, metric) | Next part | Today they say "cannot edit data yet"; title, type, layout work |
+| Edit the data of query-builder charts (group by, filter, metric) | Done (2026-12-11) | Tested on the real chart "new query builder title". Not for charts with joins, custom columns or several steps |
 | Add a brand new filter to a dashboard | Not built | |
 | Multi-value filters (City = Mumbai and Pune) | Not built | |
 | New chart or dashboard from scratch on tables not yet on the dashboard | Not built | New charts only work as a copy of a SQL chart |
@@ -222,7 +226,7 @@ Gemini calls and the tokens used, so versions can be compared on real traffic to
 | Version | What Gemini gets | Size per call |
 |---|---|---|
 | v1 | Long rules + chart names, 11 tools, last 10 raw messages. Gemini fetches SQL, columns, filters with extra calls | ~2,500 tokens, 3-5 calls for SQL / new charts |
-| v2 | Short fixed rules (cacheable), a DATA block (charts with SQL/query-builder kind, columns, linked filters, position; filters with values; tables; SQL), RECENT CHANGES with their result (approved / rejected / undone), last 6 short messages, 7 tools | ~1,850 tokens, aims at 1 call |
+| v2 | Short fixed rules (cacheable), a DATA block (charts with SQL/query-builder kind, columns, linked filters, position; filters with values; tables; SQL), RECENT CHANGES with their result (approved / rejected / undone), last 6 short messages, 9 tools | ~1,850 tokens, aims at 1 call |
 
 Compare: `python evals/run_evals.py --context v1` and `--context v2` (the report shows calls, tokens and seconds per category).
 Switch only if v2 scores at least as well. Status 2026-12-10: v2 built and unit-tested; the Gemini key ran out of quota during the

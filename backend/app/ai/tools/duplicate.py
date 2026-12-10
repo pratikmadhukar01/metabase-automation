@@ -3,7 +3,7 @@
 import uuid
 
 from app.ai.tools.context import Context
-from app.ai.tools.sql import QB_MESSAGE, dashboard_tables, engine_of
+from app.ai.tools.sql import QB_NEW_CHART, dashboard_tables, engine_of
 from app.changes.charts import ALLOWED_DISPLAY, display_warnings
 from app.changes.layout import signature
 from app.core.types import ToolResult
@@ -45,7 +45,7 @@ def propose_duplicate_chart(
     if new_sql:
         old = native_sql(card)
         if old is None:
-            return {"error": QB_MESSAGE}
+            return {"error": QB_NEW_CHART}
         db = database_of(card)
         allowed = dashboard_tables(ctx, dashboard_id).get(db, set()) if db is not None else set()
         err = sqlcheck.check(new_sql, old, allowed, engine_of(db))

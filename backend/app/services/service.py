@@ -10,9 +10,11 @@ from typing import Any, Protocol
 
 from app import changes
 from app.ai import tools
+from app.changes import query as query_changes
 from app.core import security
 from app.core.types import JsonDict, Proposal
 from app.db.store import Store
+from app.integrations import mbql
 from app.integrations import metabase as m
 from app.integrations import shapes
 
@@ -28,6 +30,7 @@ FIELD_LABEL = {
     "layout": "layout",
     "duplicate": "copy",
     "sql": "SQL query",
+    "query": "chart data",
 }
 
 
@@ -71,7 +74,7 @@ def public(p: Proposal) -> JsonDict:
             if p.get("kind") == "sql"
             else (
                 f'{p.get("chart_name")}: {p["new"]}'
-                if p.get("kind") in ("duplicate_chart", "duplicate_dashboard")
+                if p.get("kind") in ("duplicate_chart", "duplicate_dashboard", "query")
                 else (
                     f'{p.get("chart_name")}: "{p["old"]}" -> "{p["new"]}"'
                     if p.get("kind") in ("filter", "layout")
@@ -196,6 +199,23 @@ class Service:
             raise ServiceError(400, res["error"])
         return self._start_preview(user_id, dashboard_id, ctx.proposals[res["proposal_id"]], request_text)
 
+    def propose_query(
+        self,
+        user_id: int,
+        dashboard_id: int,
+        chart_id: int,
+        query: JsonDict,
+        explain: str | None = None,
+        request_text: str = "",
+    ) -> Proposal:
+        """Change the data of a query-builder chart (query = the simple description in app/integrations/mbql.py)."""
+        self.require_dashboard(user_id, dashboard_id)
+        ctx = self.context(user_id, [dashboard_id])
+        res = tools.run_tool(ctx, "propose_query", {"chart_id": chart_id, "query": query, "explain": explain})
+        if "error" in res:
+            raise ServiceError(400, res["error"])
+        return self._start_preview(user_id, dashboard_id, ctx.proposals[res["proposal_id"]], request_text)
+
     def propose_duplicate_chart(
         self,
         user_id: int,
@@ -246,7 +266,9 @@ class Service:
         except changes.LayoutValidationError as e:
             raise ServiceError(400, str(e))
         except m.QueryFailed as e:
-            raise ServiceError(400, f"The new SQL does not run: {e}")
+            raise ServiceError(400, f"The new {'SQL' if p.get('kind') == 'sql' else 'query'} does not run: {e}")
+        except mbql.QueryError as e:
+            raise ServiceError(400, str(e))
         except m.MetabaseError as e:
             log.error("preview failed (%s proposal): %s", p.get("kind") or "chart", e)  # full error, for the developer
             raise ServiceError(502, f"Could not build the preview: {e}")
@@ -327,6 +349,8 @@ class Service:
                 current = changes.current_filter_text(p)
             elif p.get("kind") == "sql":
                 current = shapes.native_sql(m.get_card(p["chart_id"]))
+            elif p.get("kind") == "query":
+                current = query_changes.current_text(m.get_card(p["chart_id"]))
             else:
                 current = m.get_card(p["chart_id"]).get(p["field"])
             if current != p["new"]:

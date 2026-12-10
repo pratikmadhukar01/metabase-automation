@@ -44,6 +44,8 @@ PROPOSAL_FIELDS = (
     "explain",
     "new_sql",
     "draft_deep",
+    "old_query",
+    "new_query",
 )
 
 
@@ -234,7 +236,7 @@ class Store:
 
     def pending_drafts(self, user_id: int) -> set[tuple[str, int]]:
         """{(kind, id)} of every draft a user may view: kind is 'chart' (a draft chart) or a dashboard-draft kind."""
-        kinds = {"sql": "chart"}  # a SQL change previews as a draft chart
+        kinds = {"sql": "chart", "query": "chart"}  # data changes preview as a draft chart
         return {
             (kinds.get(r.kind, r.kind), r.draft_id)
             for r in self._all(

@@ -1,0 +1,229 @@
+"""Editing the data of query-builder charts: the simple description <-> Metabase query, preview, approve, undo,
+and the Gemini loop. Real Metabase was used once to confirm every built query runs; here it is the fake."""
+
+import copy
+
+import pytest
+
+from app.ai import tools
+from app.ai.agent import Turn
+from app.integrations import mbql
+from app.services.service import public
+from tests import fakes
+from tests.helpers import call, expect, run_agent
+
+FIELDS = [
+    {"id": 72, "name": "id", "base_type": "type/Integer"},
+    {"id": 73, "name": "city", "base_type": "type/Text"},
+    {"id": 74, "name": "payment_mode", "base_type": "type/Text"},
+    {"id": 75, "name": "amount", "base_type": "type/Decimal"},
+    {"id": 76, "name": "created_at", "base_type": "type/Date"},
+]
+
+
+def ref(fid, **extra):
+    return ["field", {"lib/uuid": f"u{fid}", "base-type": "type/Text", **extra}, fid]
+
+
+# chart 128 as the real Metabase saved it: average amount by city, four cities
+LIVE_QUERY = {
+    "lib/type": "mbql/query",
+    "database": 2,
+    "stages": [
+        {
+            "lib/type": "mbql.stage/mbql",
+            "source-table": 9,
+            "aggregation": [["avg", {"lib/uuid": "a1"}, ref(75)]],
+            "breakout": [ref(73)],
+            "filters": [["in", {"lib/uuid": "f1"}, ref(73), "Bengaluru", "Delhi", "Mumbai", "Pune"]],
+        }
+    ],
+}
+OLD_TEXT = "Average of amount by city, where city is Bengaluru, Delhi, Mumbai or Pune"
+TOP2 = {
+    "metric": "sum",
+    "column": "amount",
+    "group_by": ["city"],
+    "sort": {"by": "metric", "direction": "desc"},
+    "limit": 2,
+}
+BASE = {50, 51, 52}
+SQL_QUERY = {"type": "native", "database": 2, "native": {"query": "SELECT city FROM orders"}}
+
+
+@pytest.fixture
+def mb(monkeypatch):
+    card = fakes.card
+    cards = {
+        50: card(50, "Avg by city", "row", dataset_query=copy.deepcopy(LIVE_QUERY),
+                 visualization_settings={"graph.dimensions": ["city"], "graph.metrics": ["avg"]},
+                 result_metadata=[{"name": "city"}, {"name": "avg"}]),
+        51: card(51, "SQL chart", "bar", dataset_query=SQL_QUERY),
+        52: card(52, "Joined", "bar", dataset_query={"lib/type": "mbql/query", "database": 2, "stages": [
+            {"lib/type": "mbql.stage/mbql", "source-table": 9, "joins": [{"x": 1}]}]}),
+    }  # fmt: skip
+    dashboards = {
+        4: {"id": 4, "name": "Sales", "parameters": [],
+            "dashcards": [fakes.dashcard(i, cid, row=i) for i, cid in ((1, 50), (2, 51), (3, 52))]},
+        6: {"id": 6, "name": "Other", "parameters": [], "dashcards": []},
+    }  # fmt: skip
+    metadata = {"tables": [{"id": 9, "name": "orders", "fields": FIELDS}]}
+    return fakes.use(monkeypatch, fakes.FakeMetabase(cards, dashboards, metadata=metadata))
+
+
+# ---------------------------------------------------------------- the translator
+def test_reads_a_real_saved_chart_into_plain_terms():
+    spec = mbql.read(LIVE_QUERY, FIELDS)
+    assert spec == {
+        "metric": "avg",
+        "column": "amount",
+        "group_by": [{"column": "city"}],
+        "filters": [{"column": "city", "op": "=", "values": ["Bengaluru", "Delhi", "Mumbai", "Pune"]}],
+        "sort": None,
+        "limit": None,
+    }
+    assert mbql.describe(spec) == OLD_TEXT
+
+
+ROUND_TRIPS = {
+    "top 2 by sum": TOP2,
+    "count by month": {"metric": "count", "group_by": [{"column": "created_at", "unit": "month"}]},
+    "last 30 days": {"metric": "count", "filters": [{"column": "created_at", "op": "last", "values": [30], "unit": "day"}]},
+    "this year": {"metric": "count", "filters": [{"column": "created_at", "op": "this", "unit": "year"}]},
+    "between": {"metric": "avg", "column": "amount", "filters": [{"column": "amount", "op": "between", "values": [1, 9]}]},
+    "not two cities": {"metric": "max", "column": "amount", "group_by": ["city"],
+                       "filters": [{"column": "city", "op": "!=", "values": ["Delhi", "Pune"]}]},
+    "rows contains": {"metric": "rows", "filters": [{"column": "city", "op": "contains", "values": ["mum"]}], "limit": 3},
+    "sort by group": {"metric": "distinct", "column": "payment_mode", "group_by": ["city"],
+                      "sort": {"by": "city", "direction": "asc"}},
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("name", ROUND_TRIPS)
+def test_built_query_reads_back_the_same(name):
+    spec = mbql.check(ROUND_TRIPS[name], FIELDS)
+    built = mbql.build(spec, 9, 2, FIELDS)
+    assert built["stages"][0]["source-table"] == 9 and built["database"] == 2
+    assert mbql.read(built, FIELDS) == spec
+
+
+BAD = {
+    "unknown column": ({"metric": "sum", "column": "price"}, "Unknown column 'price'"),
+    "sum of text": ({"metric": "sum", "column": "city"}, "not a number"),
+    "unknown metric": ({"metric": "median", "column": "amount"}, "Unknown metric"),
+    "three groups": ({"metric": "count", "group_by": ["city", "payment_mode", "id"]}, "at most 2"),
+    "rows grouped": ({"metric": "rows", "group_by": ["city"]}, "needs a metric"),
+    "text number filter": (
+        {"metric": "count", "filters": [{"column": "amount", "op": ">", "values": ["lots"]}]}, "must be numbers"
+    ),
+    "last on text": ({"metric": "count", "filters": [{"column": "city", "op": "last", "values": [3]}]}, "only works on date"),
+    "between one value": ({"metric": "count", "filters": [{"column": "amount", "op": "between", "values": [1]}]}, "exactly two"),
+    "huge limit": ({"metric": "count", "group_by": ["city"], "limit": 10**6}, "limit must be between"),
+    "sort other column": ({"metric": "count", "group_by": ["city"], "sort": {"by": "amount"}}, "group-by"),
+    "not an object": ("top 5 please", "must be an object"),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("name", BAD)
+def test_mistakes_are_explained(name):
+    spec, words = BAD[name]
+    with pytest.raises(mbql.QueryError, match=words):
+        mbql.check(spec, FIELDS)
+
+
+def test_advanced_queries_are_not_read():
+    joined = copy.deepcopy(LIVE_QUERY)
+    joined["stages"][0]["joins"] = [{}]
+    two_steps = copy.deepcopy(LIVE_QUERY)
+    two_steps["stages"].append({"lib/type": "mbql.stage/mbql"})
+    custom = copy.deepcopy(LIVE_QUERY)
+    custom["stages"][0]["aggregation"] = [["sum", {"lib/uuid": "x"}, ["+", {}, ref(75), 1]]]
+    for q in (joined, two_steps, custom):
+        assert mbql.read(q, FIELDS) is None
+
+
+# ---------------------------------------------------------------- preview / approve / undo
+def test_preview_runs_a_draft_and_keeps_the_live_chart(svc, mb, alice, bob):
+    p = svc.propose_query(alice, 4, 50, TOP2, "Top 2 cities by total amount", "top 2 cities")
+    assert p["kind"] == "query" and p["status"] == "pending" and p["draft_id"] in mb.cards
+    assert mb.cards[50]["dataset_query"] == LIVE_QUERY  # live chart untouched
+    draft = mb.cards[p["draft_id"]]
+    assert mbql.describe(mbql.read(draft["dataset_query"], FIELDS)) == "Sum of amount by city, top 2"
+    assert draft["visualization_settings"] == {"graph.dimensions": ["city"], "graph.metrics": ["sum"]}
+    assert ("POST", f"/api/card/{p['draft_id']}/query") in mb.log
+    pub = public(p)
+    assert pub["old"] == OLD_TEXT and pub["new"] == "Sum of amount by city, top 2" and "top 2" in pub["summary"]
+    assert svc.embed_token(alice, "question", p["draft_id"])
+    expect(403, svc.embed_token, bob, "question", p["draft_id"])
+
+
+def test_approve_backs_up_then_undo_restores(svc, store, mb, alice):
+    p = svc.propose_query(alice, 4, 50, TOP2, "top 2")
+    assert svc.approve(alice, p["id"])["status"] == "applied"
+    assert mbql.read(mb.cards[50]["dataset_query"], FIELDS)["limit"] == 2
+    assert mb.cards[50]["visualization_settings"]["graph.metrics"] == ["sum"]
+    assert set(mb.cards) == BASE  # draft deleted
+    (b,) = store.backups_for(p["id"])
+    assert b["name"] == "query_50" and b["state"]["dataset_query"] == LIVE_QUERY
+    svc.undo(alice, p["id"])
+    assert mb.cards[50]["dataset_query"] == LIVE_QUERY
+    assert mb.cards[50]["visualization_settings"]["graph.metrics"] == ["avg"]
+
+
+def test_stale_chart_blocks_approve_and_undo(svc, mb, alice):
+    p = svc.propose_query(alice, 4, 50, TOP2, "top 2")
+    mb.cards[50]["dataset_query"]["stages"][0]["filters"][0].append("Chennai")  # someone edits it meanwhile
+    expect(409, svc.approve, alice, p["id"])
+    assert set(mb.cards) == BASE
+    mb.cards[50]["dataset_query"] = copy.deepcopy(LIVE_QUERY)
+    p2 = svc.propose_query(alice, 4, 50, TOP2, "top 2")
+    svc.approve(alice, p2["id"])
+    mb.cards[50]["dataset_query"]["stages"][0]["limit"] = 9
+    expect(409, svc.undo, alice, p2["id"])
+
+
+def test_reject_deletes_the_draft(svc, mb, alice):
+    p = svc.propose_query(alice, 4, 50, TOP2, "top 2")
+    svc.reject(alice, p["id"])
+    assert set(mb.cards) == BASE and mb.cards[50]["dataset_query"] == LIVE_QUERY
+
+
+def test_warning_when_the_new_query_returns_nothing(svc, mb, alice):
+    mb.rows = 0
+    p = svc.propose_query(alice, 4, 50, TOP2, "top 2")
+    assert any("no rows" in w for w in p["warnings"])
+
+
+def test_refusals_create_nothing(svc, mb, alice):
+    assert "price" in expect(400, svc.propose_query, alice, 4, 50, {"metric": "sum", "column": "price"})
+    assert "same query" in expect(400, svc.propose_query, alice, 4, 50, mbql.read(LIVE_QUERY, FIELDS))
+    assert "SQL" in expect(400, svc.propose_query, alice, 4, 51, TOP2)
+    assert "advanced" in expect(400, svc.propose_query, alice, 4, 52, TOP2)
+    expect(403, svc.propose_query, alice, 6, 50, TOP2)  # not her dashboard
+    assert set(mb.cards) == BASE and not mb.writes
+
+
+# ---------------------------------------------------------------- through the Gemini loop
+def test_gemini_reads_then_proposes(svc, store, mb, alice):
+    script = [
+        call("get_query", chart_id=50),
+        call("propose_query", chart_id=50, query=TOP2, explain="Only the top 2 cities"),
+        Turn(text="Here is the change: only the top 2 cities. Approve it to apply."),
+    ]
+    out, model = run_agent(svc, store, alice, 4, script, "show only top 2 cities by total amount", version="v1")
+    read = model.results[0][0]["response"]
+    assert read["in_words"] == OLD_TEXT and {"name": "amount", "kind": "number"} in read["columns"]
+    assert "data" not in read and set(read) == {"id", "name", "query", "in_words", "columns"}  # no data rows
+    assert out["proposal"]["kind"] == "query" and out["proposal"]["new"] == "Sum of amount by city, top 2"
+    assert {"get_query", "propose_query"} <= {d["name"] for d in model.declarations}
+
+
+def test_v2_prompt_offers_the_tools(svc, store, mb, alice):
+    _, model = run_agent(svc, store, alice, 4, [Turn(text="ok")], "hi", version="v2")
+    assert {"get_query", "propose_query"} <= {d["name"] for d in model.declarations}
+    assert "query-builder" in model.system and "propose_query" in model.system
+
+
+def test_tool_refuses_charts_of_other_dashboards(svc, mb, alice):
+    ctx = svc.context(alice, [4])
+    assert "not on one of the user's dashboards" in tools.run_tool(ctx, "get_query", {"chart_id": 999})["error"]

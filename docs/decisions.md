@@ -29,8 +29,8 @@ dashboard id, so the backend always fills in the id of the open dashboard instea
 ### 5. SQL from Gemini is parsed and checked (sqlglot), not just pattern-matched
 **Why:** text patterns are easy to get around. Parsing tells us for sure that it is one SELECT, which tables it reads
 (only those already on the dashboard) and which functions it calls.
-**Cost:** needs the `sqlglot` package; without it, SQL editing switches itself off. Planned extra lock: a
-read-only database user for Metabase.
+**Cost:** needs the `sqlglot` package; without it, SQL editing switches itself off. Second lock (done): Metabase
+reads the business data as `metabase_reader`, a database login that can only read.
 
 ### 6. Our own data in Postgres, through SQLAlchemy Core and Alembic
 **Why:** many users at once, a real audit log, and table changes that are tracked (migrations). SQLAlchemy *Core*
@@ -91,3 +91,11 @@ forever, and the server could not even shut down. Now one message waits at most 
 busy or slow answers are retried twice within that time, quota errors are not retried, and the user gets a
 plain message saying which one happened.
 **Cost:** on a bad day a user waits up to 45 seconds before being told to try again. Next step: a fallback model.
+
+### 17. Query-builder charts: Gemini edits a simple description, never Metabase's query format
+**Why:** Metabase saves query-builder charts in its own format (MBQL) full of ids and uuids. Letting Gemini write it
+would fail often and could not be checked. Instead `app/integrations/mbql.py` turns a chart's query into plain terms
+(metric, column, group by, filters, sort, limit), Gemini changes those, the backend checks every column name and type
+against the table, builds the real query, and test-runs it on a draft copy like SQL changes.
+**Cost:** only what the description can say: no joins, custom columns, several steps or more than one metric. Those
+charts say so, and their title, type and layout can still be changed.

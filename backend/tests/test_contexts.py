@@ -31,10 +31,10 @@ def build(svc, user, version="v2"):
     return contexts.build(version, svc, user, 4, svc.context(user, [4]))
 
 
-def test_v1_is_the_original_and_v2_has_its_own_rules_and_7_tools(svc, store, alice):
+def test_v1_is_the_original_and_v2_has_its_own_rules_and_9_tools(svc, store, alice):
     store.add_message(alice, 4, "user", "hi")
     v1, v2 = build(svc, alice, "v1"), build(svc, alice, "v2")
-    assert v1.version == "v1" and len(v1.declarations) == 11 and "Charts on this dashboard" in v1.system
+    assert v1.version == "v1" and len(v1.declarations) == 13 and "Charts on this dashboard" in v1.system
     assert v2.version == "v2" and {d["name"] for d in v2.declarations} == set(contexts.V2_TOOL_NAMES)
 
 
@@ -43,7 +43,7 @@ def test_snapshot_has_chart_kinds_columns_filters_tables_and_sql(svc, store, ali
     s = build(svc, alice).system
     order = [s.index(x) for x in ("WHAT YOU CAN PROPOSE", "\nDATA START\n", "\nDATA END\n", "\nRECENT CHANGES (")]
     assert order == sorted(order)
-    assert "44 | Revenue by Product Category | bar | query-builder (data not editable)" in s
+    assert "44 | Revenue by Product Category | bar | query-builder |" in s
     assert (
         "42 | Sales by Payment Mode | pie | SQL | cols: payment_mode(text), orders_count(number), revenue(number)" in s
     )
@@ -117,7 +117,7 @@ def test_agent_uses_the_chosen_version_and_counts_tokens(svc, store, alice):
     store.add_message(alice, 4, "user", "hi")
     model = FakeModel([Turn(text="Hello", usage={"input": 100, "output": 5, "cached": 60})])
     out = Agent(model, "v2").handle(svc, alice, 4, "hi")
-    assert "DATA START" in model.system and len(model.declarations) == 7
+    assert "DATA START" in model.system and len(model.declarations) == 9
     assert out["usage"] == {
         "context_version": "v2",
         "model_calls": 1,

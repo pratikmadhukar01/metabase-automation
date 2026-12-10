@@ -45,7 +45,7 @@ So the web code never talks to Metabase directly, and Gemini's tools cannot reac
 | `app/services/` | Every product rule in plain Python: who owns what, limits, proposal life cycle | Know about HTTP |
 | `app/ai/` | Ask Gemini, run the tools it picks, clean its reply | Write to Metabase |
 | `app/changes/` | For each feature: build the preview, apply on Approve (after a backup), Undo | Talk to Gemini |
-| `app/integrations/` | `metabase.py`: every Metabase API call. `shapes.py`: reading Metabase's JSON | Contain product rules |
+| `app/integrations/` | `metabase.py`: every Metabase API call. `shapes.py`: reading Metabase's JSON. `mbql.py`: query-builder queries to and from plain terms | Contain product rules |
 | `app/safety/` | `sqlcheck.py`: is SQL from Gemini safe to run | Call Metabase |
 | `app/db/` | `tables.py`: what our tables look like. `store.py`: all reads and writes | Contain product rules |
 | `app/core/` | Settings (`config.py`), passwords (`security.py`), logging (`logs.py`), type names (`types.py`) | Import other app code |
@@ -100,6 +100,7 @@ Each feature has two files with the same name: the **tool** Gemini calls to prop
 | copy a chart, new chart (`duplicate_chart`) | `duplicate.py` | `duplicate.py` | a draft copy of the dashboard with the new chart |
 | copy a dashboard (`duplicate_dashboard`) | `duplicate.py` | `duplicate.py` | the copy itself (on Approve it becomes the user's) |
 | SQL of a SQL chart (`sql`) | `sql.py` | `sql.py` (undo uses `charts.py`) | a draft chart with the new SQL, test-run first |
+| data of a query-builder chart (`query`) | `query.py` | `query.py` (undo uses `charts.py`) | a draft chart with the new query, test-run first |
 
 `changes/__init__.py` sends each proposal to its feature, and `changes/drafts.py` deletes draft copies.
 
@@ -110,6 +111,8 @@ Each feature has two files with the same name: the **tool** Gemini calls to prop
    Gemini is only ever shown the dashboard that is open.
 3. **SQL checks** (`safety/sqlcheck.py`): one SELECT only, only tables already used on the dashboard, no dangerous
    functions, `{{variables}}` kept, LIMIT capped. Then the SQL is **test-run on the draft** before the user sees it.
+   Query-builder changes are checked column by column (`integrations/mbql.py`) and test-run the same way.
+   Behind that, Metabase reads the business data as `metabase_reader`, a database login that can only read.
 4. **The human approves.** Nothing live changes without a click on Approve.
 5. **Backup and stale checks** make Approve and Undo safe even if someone else edited the dashboard meanwhile.
 6. **Limits and records:** login lockout, chat limit, an audit log of every change, a trace of every Gemini turn,

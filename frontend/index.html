@@ -268,7 +268,7 @@
         <select id="devField">
           <option value="display">chart type</option><option value="name">title</option><option value="description">description</option>
           <option value="filter">filter (City=Mumbai)</option><option value="layout">layout (full_width, move_up, remove...)</option>
-          <option value="sql">SQL (value = new SQL)</option><option value="new_chart">new chart (value = Title ||| SQL)</option>
+          <option value="sql">SQL (value = new SQL)</option><option value="query">query-builder data (value = JSON)</option><option value="new_chart">new chart (value = Title ||| SQL)</option>
           <option value="duplicate_chart">duplicate chart (value = new title)</option><option value="duplicate_dashboard">duplicate dashboard (value = name)</option>
         </select>
         <input id="devValue" placeholder="new value" style="width:200px">
@@ -335,7 +335,7 @@ function ago(epoch) {
 }
 function kindLabel(p) {
   const k = p.kind || 'chart';
-  return { sql: 'Data (SQL)', filter: 'Filter', layout: 'Layout', duplicate_dashboard: 'New dashboard' }[k]
+  return { sql: 'Data (SQL)', query: 'Data', filter: 'Filter', layout: 'Layout', duplicate_dashboard: 'New dashboard' }[k]
       || (k === 'duplicate_chart' ? (p.new_sql ? 'New chart' : 'Chart copy') : 'Chart');
 }
 const DASH_KINDS = ['filter', 'layout', 'duplicate_chart', 'duplicate_dashboard'];       // these preview as a whole dashboard
@@ -446,7 +446,7 @@ function renderGuide() {
   const all = ideas(), g = $('guide'); g.innerHTML = '';
   const info = {
     'Charts': 'Change the chart type (bar, line, area, pie, table and more), the title or the description.',
-    'Data': 'SQL charts: change what a chart shows, or add a new chart based on an existing one. Only tables already on this dashboard are used.',
+    'Data': 'Change what a chart shows: top 5, group by, totals or averages, filters. Or add a new chart based on an existing SQL chart. Only tables already on this dashboard are used.',
     'Filters': 'Set or clear the default value of a filter.',
     'Layout': 'Move or resize a chart, make it full width, or remove it from this dashboard (the chart itself is kept).',
     'Copies': 'Copy a chart onto this dashboard, or copy the whole dashboard.',
@@ -457,7 +457,7 @@ function renderGuide() {
     g.appendChild(card);
   });
   const soon = el('div', 'item soon'); soon.append(el('h4', '', 'Not possible yet'),
-    el('p', '', 'Deleting a chart completely, adding a new filter, filters with several values, and changing the data of non-SQL charts.'));
+    el('p', '', 'Deleting a chart completely, adding a new filter, filters with several values, and charts that use joins or custom columns.'));
   g.appendChild(soon);
 }
 function setBusy(on) { state.busy = on; $('sendBtn').disabled = on; $('msg').disabled = on; }
@@ -522,7 +522,7 @@ function openReview(p) {
   const box = $('changeBox'); box.innerHTML = '';
   const isDash = DASH_KINDS.includes(p.kind);
   const what = {filter: 'Default value', layout: 'Size and position', duplicate_chart: p.new_sql ? 'A new chart with its own data' : 'A new copy on this dashboard',
-                duplicate_dashboard: 'A new dashboard'}[p.kind] || p.field_label || p.field;
+                duplicate_dashboard: 'A new dashboard', query: p.explain || 'What the chart shows'}[p.kind] || p.field_label || p.field;
   if (p.kind === 'sql') {
     const [oldBox, newBox] = sqlDiff(p.old || '', p.new || '');
     box.append(row('What changes', p.explain || 'The SQL query'), rowNode('Now', oldBox), rowNode('After', newBox));

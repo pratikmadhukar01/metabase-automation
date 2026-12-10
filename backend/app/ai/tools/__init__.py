@@ -2,12 +2,12 @@
 
 Gemini sees TOOL_DECLARATIONS. When it asks for a tool, the backend calls run_tool(ctx, name, args).
 Ownership is enforced in every tool: a user can only reach charts on dashboards they own.
-One file per feature: charts, filters, layout, duplicate, sql.
+One file per feature: charts, filters, layout, duplicate, sql, query.
 """
 
 from collections.abc import Callable
 
-from app.ai.tools import charts, duplicate, filters, layout, sql
+from app.ai.tools import charts, duplicate, filters, layout, query, sql
 from app.ai.tools.context import Context
 from app.core.types import JsonDict, ToolResult
 from app.integrations import metabase as m
@@ -21,6 +21,8 @@ TOOLS: dict[str, Callable[..., ToolResult]] = {
     "get_sql": sql.get_sql,
     "get_schema": sql.get_schema,
     "propose_sql": sql.propose_sql,
+    "get_query": query.get_query,
+    "propose_query": query.propose_query,
     "list_filters": filters.list_filters,
     "propose_filter": filters.propose_filter,
     "propose_layout": layout.propose_layout,
@@ -28,8 +30,8 @@ TOOLS: dict[str, Callable[..., ToolResult]] = {
     "propose_duplicate_dashboard": duplicate.propose_duplicate_dashboard,
 }
 
-_BY_NAME = {d["name"]: d for mod in (charts, filters, layout, duplicate, sql) for d in mod.DECLARATIONS}
-# the order Gemini has always seen them in (changing it changes the prompt)
+_BY_NAME = {d["name"]: d for mod in (charts, filters, layout, duplicate, sql, query) for d in mod.DECLARATIONS}
+# the order Gemini has always seen them in (changing it changes the prompt); new tools go at the end
 TOOL_DECLARATIONS = [
     _BY_NAME[name]
     for name in (
@@ -44,6 +46,8 @@ TOOL_DECLARATIONS = [
         "get_schema",
         "propose_sql",
         "propose_change",
+        "get_query",
+        "propose_query",
     )
 ]
 

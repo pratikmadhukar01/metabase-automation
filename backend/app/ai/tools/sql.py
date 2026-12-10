@@ -8,9 +8,10 @@ from app.integrations import metabase as m
 from app.integrations.shapes import database_of, native_sql
 from app.safety import sqlcheck
 
-QB_MESSAGE = (
-    "This chart is built with the query builder, so its data cannot be edited yet. "
-    "Its title, chart type and position can still be changed."
+QB_MESSAGE = "This chart is built with the query builder, not SQL: use get_query and propose_query to change its data."
+QB_NEW_CHART = (
+    "This chart is built with the query builder, so a new chart with its own SQL cannot be based on it. "
+    "Pick a SQL chart instead, or change this chart's data with propose_query."
 )
 
 

@@ -5,6 +5,7 @@ then open http://localhost:8000
 """
 
 import asyncio
+import json
 import logging
 import time
 import uuid
@@ -215,6 +216,14 @@ def dev_propose(body: DevProposeBody, user: JsonDict = Depends(current_user)) ->
     elif body.field == "sql":
         p = service.propose_sql(
             user["id"], body.dashboard_id, body.chart_id, body.new_value, "SQL changed (dev test)", "dev test"
+        )
+    elif body.field == "query":
+        try:
+            spec = json.loads(body.new_value)
+        except ValueError:
+            raise HTTPException(400, "value must be the query as JSON")
+        p = service.propose_query(
+            user["id"], body.dashboard_id, body.chart_id, spec, "Data changed (dev test)", "dev test"
         )
     elif body.field == "new_chart":
         title, _, sql = body.new_value.partition("|||")

@@ -2,10 +2,10 @@
 
 preview -> (reject | approve) -> undo
 Each function works on a proposal dict and updates it in place; the caller saves it to the database.
-One file per feature (charts, filters, layout, duplicate, sql); this file sends each proposal to its feature.
+One file per feature (charts, filters, layout, duplicate, sql, query); this file sends each proposal to its feature.
 """
 
-from app.changes import charts, duplicate, filters, layout, sql
+from app.changes import charts, duplicate, filters, layout, query, sql
 from app.changes.drafts import DASH_KINDS, discard_draft, no_backup
 from app.changes.filters import current_filter_text
 from app.changes.layout import LayoutValidationError, layout_matches
@@ -24,6 +24,7 @@ __all__ = [
 
 _PREVIEW = {
     "sql": sql.preview_sql,
+    "query": query.preview_query,
     "filter": filters.preview_filter,
     "layout": layout.preview_layout,
     "duplicate_chart": duplicate.preview_duplicate_chart,
@@ -34,6 +35,7 @@ _APPROVE = {
     "layout": layout.approve_layout,
     "duplicate_chart": duplicate.approve_duplicate_chart,
     "sql": sql.approve_sql,
+    "query": query.approve_query,
 }
 _UNDO = {
     "duplicate_chart": duplicate.undo_duplicate_chart,
@@ -57,5 +59,5 @@ def approve(p: Proposal, backup: BackupFn = no_backup) -> JsonDict:
 
 
 def undo(p: Proposal) -> JsonDict:
-    """Put back what approve changed (SQL changes use the chart undo)."""
+    """Put back what approve changed (SQL and query-builder changes use the chart undo)."""
     return _UNDO.get(p.get("kind") or "chart", charts.undo_chart)(p)

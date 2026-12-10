@@ -1,15 +1,14 @@
 """Tests for the dashboard-filter change (draft dashboard preview, approve, stale check, undo), using a fake Metabase.
 Run:  python tests/test_filters.py"""
+
 import copy
 import os
 import sys
 import tempfile
-from pathlib import Path
 
 os.environ.setdefault("METABASE_SECRET", "test-secret-test-secret-test-secret-32")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-import actions  # noqa: E402
 import metabase as m  # noqa: E402
 import security  # noqa: E402
 import tools  # noqa: E402
@@ -17,11 +16,22 @@ from service import Service, ServiceError  # noqa: E402
 from store import Store  # noqa: E402
 
 dashboards = {
-    4: {"id": 4, "name": "Sales Overview", "dashcards": [{"card": {"id": 40, "name": "Revenue", "display": "bar", "description": None}}],
-        "parameters": [{"id": "p-city", "name": "City", "slug": "city", "type": "string/=", "default": None},
-                       {"id": "p-date", "name": "Date", "slug": "date", "type": "date/all-options"},
-                       {"id": "p-qty", "name": "Min Qty", "slug": "qty", "type": "number/>="}]},
-    6: {"id": 6, "name": "Marketing", "dashcards": [], "parameters": [{"id": "p-ch", "name": "Channel", "slug": "ch", "type": "string/="}]},
+    4: {
+        "id": 4,
+        "name": "Sales Overview",
+        "dashcards": [{"card": {"id": 40, "name": "Revenue", "display": "bar", "description": None}}],
+        "parameters": [
+            {"id": "p-city", "name": "City", "slug": "city", "type": "string/=", "default": None},
+            {"id": "p-date", "name": "Date", "slug": "date", "type": "date/all-options"},
+            {"id": "p-qty", "name": "Min Qty", "slug": "qty", "type": "number/>="},
+        ],
+    },
+    6: {
+        "id": 6,
+        "name": "Marketing",
+        "dashcards": [],
+        "parameters": [{"id": "p-ch", "name": "Channel", "slug": "ch", "type": "string/="}],
+    },
 }
 VALUES = {"p-city": [["Mumbai"], ["Delhi"], ["Pune"]]}
 calls = []
@@ -41,10 +51,15 @@ def fake(method, path, **kw):
     if method == "GET":
         return copy.deepcopy(dashboards[did])
     if method == "PUT":
-        dashboards[did].update({k: v for k, v in kw["json"].items() if k not in ("enable_embedding", "embedding_params")})
+        dashboards[did].update(
+            {k: v for k, v in kw["json"].items() if k not in ("enable_embedding", "embedding_params")}
+        )
         return {}
     if method == "POST" and p[-1] == "copy":
-        d = copy.deepcopy(dashboards[did]); d["id"] = nxt[0]; d["name"] = kw["json"]["name"]; nxt[0] += 1
+        d = copy.deepcopy(dashboards[did])
+        d["id"] = nxt[0]
+        d["name"] = kw["json"]["name"]
+        nxt[0] += 1
         dashboards[d["id"]] = d
         return d
     if method == "DELETE":
@@ -80,16 +95,41 @@ def main():
     ctx = svc.context(alice, [4])
     names = [f["name"] for f in tools.run_tool(ctx, "list_filters", {"dashboard_id": 4})["filters"]]
     assert names == ["City", "Date", "Min Qty"]
-    assert tools.run_tool(ctx, "list_filters", {"dashboard_id": 6})["error"]            # not alice's
-    assert "no filter called" in tools.run_tool(ctx, "propose_filter", {"dashboard_id": 4, "filter_name": "Region", "new_value": "x"})["error"]
-    assert "not a value" in tools.run_tool(ctx, "propose_filter", {"dashboard_id": 4, "filter_name": "City", "new_value": "Atlantis"})["error"]
-    assert "already" in tools.run_tool(ctx, "propose_filter", {"dashboard_id": 4, "filter_name": "City", "new_value": "all"})["error"]
-    assert "use one of" in tools.run_tool(ctx, "propose_filter", {"dashboard_id": 4, "filter_name": "Date", "new_value": "someday"})["error"]
-    assert "not a number" in tools.run_tool(ctx, "propose_filter", {"dashboard_id": 4, "filter_name": "Min Qty", "new_value": "lots"})["error"]
+    assert tools.run_tool(ctx, "list_filters", {"dashboard_id": 6})["error"]  # not alice's
+    assert (
+        "no filter called"
+        in tools.run_tool(ctx, "propose_filter", {"dashboard_id": 4, "filter_name": "Region", "new_value": "x"})[
+            "error"
+        ]
+    )
+    assert (
+        "not a value"
+        in tools.run_tool(ctx, "propose_filter", {"dashboard_id": 4, "filter_name": "City", "new_value": "Atlantis"})[
+            "error"
+        ]
+    )
+    assert (
+        "already"
+        in tools.run_tool(ctx, "propose_filter", {"dashboard_id": 4, "filter_name": "City", "new_value": "all"})[
+            "error"
+        ]
+    )
+    assert (
+        "use one of"
+        in tools.run_tool(ctx, "propose_filter", {"dashboard_id": 4, "filter_name": "Date", "new_value": "someday"})[
+            "error"
+        ]
+    )
+    assert (
+        "not a number"
+        in tools.run_tool(ctx, "propose_filter", {"dashboard_id": 4, "filter_name": "Min Qty", "new_value": "lots"})[
+            "error"
+        ]
+    )
     print("1 filters listed; unknown filter, bad value, no-op, foreign dashboard refused")
 
     # preview builds a DRAFT dashboard, live one untouched
-    p = svc.propose_filter(alice, 4, "city", "mumbai", "show only Mumbai")      # name and case are forgiving
+    p = svc.propose_filter(alice, 4, "city", "mumbai", "show only Mumbai")  # name and case are forgiving
     assert p["kind"] == "filter" and p["new"] == "Mumbai" and p["old"] == "All values"
     assert p["draft_id"] in dashboards and p["draft_id"] != 4
     assert default_of(p["draft_id"], "p-city") == ["Mumbai"] and default_of(4, "p-city") is None
@@ -99,7 +139,7 @@ def main():
     # embed access: the owner may view the draft dashboard, others may not
     assert svc.embed_token(alice, "dashboard", p["draft_id"])
     expect(403, svc.embed_token, bob, "dashboard", p["draft_id"])
-    expect(403, svc.embed_token, alice, "question", p["draft_id"])       # a dashboard draft is not a chart draft
+    expect(403, svc.embed_token, alice, "question", p["draft_id"])  # a dashboard draft is not a chart draft
     print("3 only the owner can view the draft dashboard")
 
     # a newer proposal replaces the old draft
@@ -119,14 +159,14 @@ def main():
     out = svc.approve(alice, p3["id"])
     assert out["status"] == "applied" and default_of(4, "p-city") == ["Pune"] and p3["draft_id"] not in dashboards
     assert [b["name"] for b in store.backups_for(p3["id"])] == ["dashboard_4"]
-    assert len(dashboards[4]["parameters"]) == 3                      # other filters kept
+    assert len(dashboards[4]["parameters"]) == 3  # other filters kept
     svc.undo(alice, p3["id"])
     assert default_of(4, "p-city") is None
     print("6 approve applies with a backup; undo restores the old filter list")
 
     # stale check on approve
     p4 = svc.propose_filter(alice, 4, "City", "Mumbai", "x")
-    dashboards[4]["parameters"][0]["default"] = ["Delhi"]               # someone else changed it
+    dashboards[4]["parameters"][0]["default"] = ["Delhi"]  # someone else changed it
     expect(409, svc.approve, alice, p4["id"])
     assert store.get_proposal(p4["id"])["status"] == "stale" and default_of(4, "p-city") == ["Delhi"]
     print("7 stale filter blocks approve")
@@ -156,10 +196,12 @@ def main():
     # failed preview leaves no stray draft
     before = set(dashboards)
     real = m.update_dashboard
+
     def boom(did, fields):
         if did not in (4, 6):
             raise m.MetabaseError("boom")
         return real(did, fields)
+
     m.update_dashboard = boom
     expect(502, svc.propose_filter, alice, 4, "City", "Delhi", "x")
     m.update_dashboard = real

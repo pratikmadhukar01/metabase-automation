@@ -1,4 +1,5 @@
 """Password hashing with the standard library (PBKDF2). No plain passwords are ever stored."""
+
 import hashlib
 import hmac
 import secrets
@@ -21,4 +22,4 @@ def verify_password(password, stored):
         return False
 
 
-DUMMY_HASH = hash_password("not-a-real-password")   # used so unknown users take the same time to check
+DUMMY_HASH = hash_password("not-a-real-password")  # used so unknown users take the same time to check

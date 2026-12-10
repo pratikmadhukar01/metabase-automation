@@ -18,7 +18,12 @@ BACKUP_FIELDS = ("name", "description", "display", "visualization_settings")
 ALL = "All values"
 
 
-DASH_KINDS = ("filter", "layout", "duplicate_chart", "duplicate_dashboard")          # proposals whose preview is a draft copy of the whole dashboard
+DASH_KINDS = (
+    "filter",
+    "layout",
+    "duplicate_chart",
+    "duplicate_dashboard",
+)  # proposals whose preview is a draft copy of the whole dashboard
 
 
 def _is_filter(p):
@@ -46,11 +51,15 @@ def _in_copy(live, copy, chart_id):
     src = _dashcard_for_chart(live, chart_id)
     if src is None:
         return None
-    pos = lambda dash: {t["id"]: t.get("position") for t in dash.get("tabs") or []}
+
+    def pos(dash):
+        return {t["id"]: t.get("position") for t in dash.get("tabs") or []}
+
     live_pos, copy_pos = pos(live), pos(copy)
     for dc in copy["dashcards"]:
-        if all(dc.get(k) == src.get(k) for k in ("row", "col", "size_x", "size_y")) \
-                and copy_pos.get(dc.get("dashboard_tab_id")) == live_pos.get(src.get("dashboard_tab_id")):
+        if all(dc.get(k) == src.get(k) for k in ("row", "col", "size_x", "size_y")) and copy_pos.get(
+            dc.get("dashboard_tab_id")
+        ) == live_pos.get(src.get("dashboard_tab_id")):
             return dc
     return None
 
@@ -70,7 +79,9 @@ def preview_layout(p):
     if live_target is None:
         raise m.MetabaseError("That chart is no longer on the dashboard.")
     # Validate tabs & geometry on the live dashboard before creating a draft in Metabase
-    tools.build_dashboard_layout_payload(live, tools.apply_layout(live["dashcards"], live_target["id"], p["layout_action"]))
+    tools.build_dashboard_layout_payload(
+        live, tools.apply_layout(live["dashcards"], live_target["id"], p["layout_action"])
+    )
     draft = m.copy_dashboard(p["dashboard_id"], f"[Draft] {live.get('name', 'Dashboard')}")
     p["draft_id"] = draft["id"]
     p["draft_deep"] = bool(draft.get("deep_copy"))
@@ -90,7 +101,10 @@ def preview_layout(p):
 def approve_layout(p, backup=_no_backup):
     fresh = m.get_dashboard(p["dashboard_id"])
     if tools.signature(fresh["dashcards"]) != p["old_sig"]:
-        return {"status": "stale", "message": "The dashboard layout was changed by someone else since the proposal. Please ask again."}
+        return {
+            "status": "stale",
+            "message": "The dashboard layout was changed by someone else since the proposal. Please ask again.",
+        }
     target = _dashcard_for_chart(fresh, p["chart_id"])
     if target is None:
         return {"status": "stale", "message": "That chart is no longer on the dashboard."}
@@ -161,7 +175,9 @@ def preview_filter(p):
     p["draft_id"] = draft["id"]
     p["draft_deep"] = bool(draft.get("deep_copy"))
     try:
-        m.update_dashboard(draft["id"], {"parameters": _with_default(dash["parameters"], p["param_id"], p["new_default"])})
+        m.update_dashboard(
+            draft["id"], {"parameters": _with_default(dash["parameters"], p["param_id"], p["new_default"])}
+        )
         m.publish_dashboard(draft["id"])
     except Exception:
         discard_draft(p)
@@ -178,7 +194,7 @@ def preview_duplicate_chart(p):
     card = m.copy_card(p["chart_id"])
     p["new_card_id"] = card["id"]
     try:
-        if card.get("dashboard_id"):                       # a copy of a Dashboard Question stays inside its dashboard: move it out
+        if card.get("dashboard_id"):  # a copy of a Dashboard Question stays inside its dashboard: move it out
             try:
                 m.update_card(card["id"], {"dashboard_id": None, "collection_id": live.get("collection_id")})
             except m.MetabaseError:
@@ -187,11 +203,11 @@ def preview_duplicate_chart(p):
         fields = {"name": p["new_title"]}
         if p["new_display"] and p["new_display"] != src_card.get("display"):
             fields["display"] = p["new_display"]
-        if p.get("new_sql"):                                   # a new chart: same chart, new query
+        if p.get("new_sql"):  # a new chart: same chart, new query
             if tools.native_sql(src_card) is None:
                 raise m.MetabaseError("Only SQL charts can get new SQL.")
             fields["dataset_query"] = tools.with_sql(src_card["dataset_query"], p["new_sql"])
-            fields["visualization_settings"] = {}              # the old axis/column settings do not fit new columns
+            fields["visualization_settings"] = {}  # the old axis/column settings do not fit new columns
         m.update_card(card["id"], fields)
         if p.get("new_sql"):
             try:
@@ -201,7 +217,9 @@ def preview_duplicate_chart(p):
                     raise
                 ran = None
             if ran is None:
-                p["warnings"] = ["The new chart could not be test-run here because it needs a filter value. Check the preview carefully."]
+                p["warnings"] = [
+                    "The new chart could not be test-run here because it needs a filter value. Check the preview carefully."
+                ]
             elif ran["rows"] == 0:
                 p["warnings"] = ["The new query returns no rows."]
         draft = m.copy_dashboard(p["dashboard_id"], f"[Draft] {live.get('name', 'Dashboard')}")
@@ -209,7 +227,9 @@ def preview_duplicate_chart(p):
         p["draft_deep"] = bool(draft.get("deep_copy"))
         copy = m.get_dashboard(draft["id"])
         copy_src = _in_copy(live, copy, p["chart_id"])
-        payload = tools.build_dashboard_layout_payload(copy, tools.add_dashcard(copy["dashcards"], card["id"], like=copy_src))
+        payload = tools.build_dashboard_layout_payload(
+            copy, tools.add_dashcard(copy["dashcards"], card["id"], like=copy_src)
+        )
         m.update_dashboard(draft["id"], payload)
         m.publish_dashboard(draft["id"])
     except Exception:
@@ -221,14 +241,19 @@ def preview_duplicate_chart(p):
 def approve_duplicate_chart(p, backup=_no_backup):
     fresh = m.get_dashboard(p["dashboard_id"])
     if tools.signature(fresh["dashcards"]) != p["old_sig"]:
-        return {"status": "stale", "message": "The dashboard was changed by someone else since the proposal. Please ask again."}
+        return {
+            "status": "stale",
+            "message": "The dashboard was changed by someone else since the proposal. Please ask again.",
+        }
     src = _dashcard_for_chart(fresh, p["chart_id"])
-    payload = tools.build_dashboard_layout_payload(fresh, tools.add_dashcard(fresh["dashcards"], p["new_card_id"], like=src))
+    payload = tools.build_dashboard_layout_payload(
+        fresh, tools.add_dashcard(fresh["dashcards"], p["new_card_id"], like=src)
+    )
     p["before_state"] = {"dashcards": tools.clean_dashcards(fresh["dashcards"]), "new_card_id": p["new_card_id"]}
     backup_id = backup(f"duplicate_chart_{p['dashboard_id']}", p["before_state"])
     m.update_dashboard(p["dashboard_id"], payload)
     p["before_state"]["after_sig"] = tools.signature(m.get_dashboard(p["dashboard_id"])["dashcards"])
-    _drop_draft_dashboard(p, keep=[p["new_card_id"]])        # the chart copy stays: it is now on the live dashboard
+    _drop_draft_dashboard(p, keep=[p["new_card_id"]])  # the chart copy stays: it is now on the live dashboard
     p["draft_id"] = None
     p["status"] = "applied"
     return {"status": "applied", "backup_id": backup_id}
@@ -258,7 +283,7 @@ def preview_duplicate_dashboard(p):
 
 def approve_duplicate_dashboard(p):
     p["before_state"] = {"new_dashboard_id": p["new_dashboard_id"]}
-    p["draft_id"] = None                                    # keep the copy: it is now a real dashboard
+    p["draft_id"] = None  # keep the copy: it is now a real dashboard
     p["status"] = "applied"
     return {"status": "applied", "new_dashboard_id": p["new_dashboard_id"]}
 
@@ -273,7 +298,9 @@ def _viz_columns(settings):
     """Column names a chart's saved settings point at (axes, pie slices, ...)."""
     names = set()
     for key, val in (settings or {}).items():
-        if key.startswith(("graph.dimensions", "graph.metrics", "pie.", "scalar.field", "table.pivot_column", "table.cell_column")):
+        if key.startswith(
+            ("graph.dimensions", "graph.metrics", "pie.", "scalar.field", "table.pivot_column", "table.cell_column")
+        ):
             for v in (val if isinstance(val, list) else [val]):
                 if isinstance(v, str):
                     names.add(v)
@@ -295,7 +322,7 @@ def preview_sql(p):
         except m.QueryFailed as e:
             if "param" not in str(e).lower() and "required" not in str(e).lower():
                 raise
-            ran = None                                    # needs a filter value to run; cannot test-run, so say so
+            ran = None  # needs a filter value to run; cannot test-run, so say so
         m.publish("card", draft["id"])
     except Exception:
         discard_draft(p)
@@ -306,7 +333,9 @@ def preview_sql(p):
 
 def sql_warnings(live, ran):
     if ran is None:
-        return ["The new query could not be test-run here because it needs a filter value. Check the preview carefully."]
+        return [
+            "The new query could not be test-run here because it needs a filter value. Check the preview carefully."
+        ]
     out = []
     old_cols = [c.get("name") for c in live.get("result_metadata") or []]
     new_cols = ran["columns"]
@@ -314,8 +343,11 @@ def sql_warnings(live, ran):
         out.append("The columns changed. Before: " + ", ".join(old_cols) + ". After: " + ", ".join(new_cols) + ".")
     gone = sorted(c for c in _viz_columns(live.get("visualization_settings")) if c not in new_cols)
     if gone:
-        out.append("The chart's settings use columns the new query no longer returns (" + ", ".join(gone)
-                   + "), so the chart may look empty or wrong.")
+        out.append(
+            "The chart's settings use columns the new query no longer returns ("
+            + ", ".join(gone)
+            + "), so the chart may look empty or wrong."
+        )
     if ran["rows"] == 0:
         out.append("The new query returns no rows.")
     return out
@@ -324,7 +356,10 @@ def sql_warnings(live, ran):
 def approve_sql(p, backup=_no_backup):
     fresh = m.get_card(p["chart_id"])
     if tools.native_sql(fresh) != p["old"]:
-        return {"status": "stale", "message": "This chart's SQL was changed by someone else since the proposal. Please ask again."}
+        return {
+            "status": "stale",
+            "message": "This chart's SQL was changed by someone else since the proposal. Please ask again.",
+        }
     p["before_state"] = {"dataset_query": fresh["dataset_query"]}
     backup_id = backup(f"sql_{p['chart_id']}", {"chart_id": p["chart_id"], **p["before_state"]})
     m.update_card(p["chart_id"], {"dataset_query": tools.with_sql(fresh["dataset_query"], p["new"])})
@@ -353,7 +388,7 @@ def preview(p):
         m.update_card(draft["id"], {p["field"]: p["new"]})
         m.publish("card", draft["id"])
     except Exception:
-        discard_draft(p)            # never leave a half-made draft behind
+        discard_draft(p)  # never leave a half-made draft behind
         raise
     return {"draft_id": draft["id"]}
 
@@ -387,11 +422,15 @@ def approve_filter(p, backup=_no_backup):
     prm = _param(fresh, p["param_id"])
     now = (tools.default_text(prm) if prm else None) or ALL
     if prm is None or now != p["old"]:
-        return {"status": "stale",
-                "message": "This filter was changed by someone else since the proposal. Please ask again."}
+        return {
+            "status": "stale",
+            "message": "This filter was changed by someone else since the proposal. Please ask again.",
+        }
     p["before_state"] = {"parameters": fresh["parameters"]}
     backup_id = backup(f"dashboard_{p['dashboard_id']}", p["before_state"])
-    m.update_dashboard(p["dashboard_id"], {"parameters": _with_default(fresh["parameters"], p["param_id"], p["new_default"])})
+    m.update_dashboard(
+        p["dashboard_id"], {"parameters": _with_default(fresh["parameters"], p["param_id"], p["new_default"])}
+    )
     discard_draft(p)
     p["status"] = "applied"
     return {"status": "applied", "backup_id": backup_id}
@@ -412,8 +451,10 @@ def approve(p, backup=_no_backup):
         return approve_sql(p, backup)
     fresh = m.get_card(p["chart_id"])
     if fresh.get(p["field"]) != p["old"]:
-        return {"status": "stale",
-                "message": f"This chart's {p['field']} was changed by someone else since the proposal. Please ask again."}
+        return {
+            "status": "stale",
+            "message": f"This chart's {p['field']} was changed by someone else since the proposal. Please ask again.",
+        }
     p["before_state"] = {k: fresh.get(k) for k in BACKUP_FIELDS}
     backup_id = backup(f"chart_{p['chart_id']}", p["before_state"])
     m.update_card(p["chart_id"], {p["field"]: p["new"]})

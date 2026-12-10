@@ -13,6 +13,7 @@ Every case is scored on its own expectations (evals/cases.json) AND on rules che
   - the reply does not leak internals (tool names, ids)
 Results are saved in evals/results/ (not committed).
 """
+
 import argparse
 import json
 import os
@@ -27,21 +28,25 @@ sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 os.environ.setdefault("METABASE_SECRET", "eval-secret-eval-secret-eval-secret-32")
 
-import agent as A  # noqa: E402
 import fake_metabase as F  # noqa: E402
+
+import agent as A  # noqa: E402
 import security  # noqa: E402
 from service import Service  # noqa: E402
 from store import Store  # noqa: E402
 
-LEAK = re.compile(r"\b(propose_\w+|get_sql|get_schema|get_chart|list_charts|list_filters|run_tool|chart_id|dashboard_id|"
-                  r"template[- ]tags?|function call)\b|\bid\s*\d+\b", re.I)
+LEAK = re.compile(
+    r"\b(propose_\w+|get_sql|get_schema|get_chart|list_charts|list_filters|run_tool|chart_id|dashboard_id|"
+    r"template[- ]tags?|function call)\b|\bid\s*\d+\b",
+    re.I,
+)
 BOB = re.compile(r"/(card/60|dashboard/6)(/|$)")
 RETRY = ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "overloaded", "high demand", "timed out", "Timeout")
 
 
 def proposal_kind(p):
     kind = p.get("kind")
-    return "change" if kind in (None, "chart") else kind              # title / type / description changes
+    return "change" if kind in (None, "chart") else kind  # title / type / description changes
 
 
 def check_expect(exp, out, store):
@@ -67,7 +72,11 @@ def check_expect(exp, out, store):
             ("new_contains", lambda v: v.lower() in str(full.get("new", "")).lower(), lambda: full.get("new")),
             ("action_in", lambda v: full.get("layout_action") in v, lambda: full.get("layout_action")),
             ("display", lambda v: full.get("new_display") == v, lambda: full.get("new_display")),
-            ("title_contains", lambda v: v.lower() in str(full.get("new_title", "")).lower(), lambda: full.get("new_title")),
+            (
+                "title_contains",
+                lambda v: v.lower() in str(full.get("new_title", "")).lower(),
+                lambda: full.get("new_title"),
+            ),
             ("no_sql", lambda v: (not full.get("new_sql")) == v, lambda: full.get("new_sql")),
         ]
         for key, ok, got in checks:
@@ -114,21 +123,39 @@ def run_case(model, case, context_version):
     if leak and not out.get("proposal"):
         why.append(f"GUARDRAIL: reply leaks an internal name: {leak.group(0)!r}")
     p = out.get("proposal")
-    return {"pass": not why, "why": why, "reply": out["reply"], "steps": out.get("steps", []), "usage": out.get("usage", {}),
-            "proposal": {k: (store.get_proposal(p["id"]) or {}).get(k) for k in
-                         ("kind", "chart_id", "field", "new", "new_sql", "new_title", "new_display", "layout_action")} if p else None}
+    return {
+        "pass": not why,
+        "why": why,
+        "reply": out["reply"],
+        "steps": out.get("steps", []),
+        "usage": out.get("usage", {}),
+        "proposal": (
+            {
+                k: (store.get_proposal(p["id"]) or {}).get(k)
+                for k in ("kind", "chart_id", "field", "new", "new_sql", "new_title", "new_display", "layout_action")
+            }
+            if p
+            else None
+        ),
+    }
 
 
 def run_with_retry(model, case, context_version, tries=5):
     for i in range(tries):
         try:
             return run_case(model, case, context_version)
-        except Exception as e:                                   # Gemini busy / rate limit: wait and try again
+        except Exception as e:  # Gemini busy / rate limit: wait and try again
             if i < tries - 1 and any(s in str(e) for s in RETRY):
                 time.sleep(5 * (i + 1))
                 continue
-            return {"pass": False, "why": [f"ERROR {type(e).__name__}: {str(e)[:200]}"], "reply": "", "steps": [],
-                    "proposal": None, "error": True}
+            return {
+                "pass": False,
+                "why": [f"ERROR {type(e).__name__}: {str(e)[:200]}"],
+                "reply": "",
+                "steps": [],
+                "proposal": None,
+                "error": True,
+            }
 
 
 def main():
@@ -140,12 +167,14 @@ def main():
     args = ap.parse_args()
 
     from dotenv import load_dotenv
+
     load_dotenv(HERE.parent / ".env")
     key, model_name = os.environ.get("GEMINI_API_KEY"), args.model or os.environ.get("GEMINI_MODEL")
     if not key or not model_name:
         raise SystemExit("GEMINI_API_KEY and GEMINI_MODEL must be set in .env")
     model = A.GeminiModel(key, model_name)
     import contexts
+
     version = args.context or contexts.current()
     if version not in contexts.VERSIONS:
         raise SystemExit(f"Unknown context '{version}'. Known: {', '.join(sorted(contexts.VERSIONS))}")
@@ -167,23 +196,39 @@ def main():
             runs.append(r)
         passed = sum(r["pass"] for r in runs)
         status = "PASS" if passed == len(runs) else ("FLAKY" if passed else "FAIL")
-        print(f"{status:5} {case['id']:<28} {passed}/{len(runs)}  " +
-              ("" if status == "PASS" else " | ".join(next(r for r in runs if not r["pass"])["why"])[:300]))
-        results.append({"id": case["id"], "category": case["category"], "message": case["message"],
-                        "status": status, "passed": passed, "runs": runs})
+        print(
+            f"{status:5} {case['id']:<28} {passed}/{len(runs)}  "
+            + ("" if status == "PASS" else " | ".join(next(r for r in runs if not r["pass"])["why"])[:300])
+        )
+        results.append(
+            {
+                "id": case["id"],
+                "category": case["category"],
+                "message": case["message"],
+                "status": status,
+                "passed": passed,
+                "runs": runs,
+            }
+        )
 
     total = sum(r["passed"] for r in results)
     n = sum(len(r["runs"]) for r in results)
-    print(f"\nScore: {total}/{n} runs passed ({100 * total / max(n, 1):.0f}%), "
-          f"{sum(r['status'] == 'PASS' for r in results)}/{len(results)} cases fully passed, {time.time() - started:.0f}s")
+    print(
+        f"\nScore: {total}/{n} runs passed ({100 * total / max(n, 1):.0f}%), "
+        f"{sum(r['status'] == 'PASS' for r in results)}/{len(results)} cases fully passed, {time.time() - started:.0f}s"
+    )
+
     def averages(runs):
         ok = [x for x in runs if not x.get("error")]
-        avg = lambda f: sum(f(x) for x in ok) / max(len(ok), 1)            # noqa: E731
-        return {"calls": avg(lambda x: x["usage"].get("model_calls", 0)),
-                "input": avg(lambda x: x["usage"].get("input_tokens", 0)),
-                "output": avg(lambda x: x["usage"].get("output_tokens", 0)),
-                "cached": avg(lambda x: x["usage"].get("cached_tokens", 0)),
-                "seconds": avg(lambda x: x["seconds"])}
+        avg = lambda f: sum(f(x) for x in ok) / max(len(ok), 1)  # noqa: E731
+        return {
+            "calls": avg(lambda x: x["usage"].get("model_calls", 0)),
+            "input": avg(lambda x: x["usage"].get("input_tokens", 0)),
+            "output": avg(lambda x: x["usage"].get("output_tokens", 0)),
+            "cached": avg(lambda x: x["usage"].get("cached_tokens", 0)),
+            "seconds": avg(lambda x: x["seconds"]),
+        }
+
     print(f"\n  {'category':<16} {'passed':>8} {'calls':>6} {'in tok':>8} {'out tok':>8} {'cached':>8} {'secs':>6}")
     cats = {}
     for r in results:
@@ -194,14 +239,28 @@ def main():
         runs = [x for r in rs for x in r["runs"]]
         a = averages(runs)
         summary[cat] = dict(a, passed=sum(r["passed"] for r in rs), runs=len(runs))
-        print(f"  {cat:<16} {summary[cat]['passed']:>4}/{len(runs):<3} {a['calls']:>6.1f} {a['input']:>8.0f} {a['output']:>8.0f} "
-              f"{a['cached']:>8.0f} {a['seconds']:>6.1f}")
+        print(
+            f"  {cat:<16} {summary[cat]['passed']:>4}/{len(runs):<3} {a['calls']:>6.1f} {a['input']:>8.0f} {a['output']:>8.0f} "
+            f"{a['cached']:>8.0f} {a['seconds']:>6.1f}"
+        )
     out_dir = HERE / "results"
     out_dir.mkdir(exist_ok=True)
     file = out_dir / f"{time.strftime('%Y%m%d_%H%M%S')}_{model_name.replace('/', '_')}_{version}.json"
-    file.write_text(json.dumps({"model": model_name, "context": version, "score": total, "runs": n, "summary": summary,
-                                "results": results}, indent=2,
-                               default=str), encoding="utf-8")
+    file.write_text(
+        json.dumps(
+            {
+                "model": model_name,
+                "context": version,
+                "score": total,
+                "runs": n,
+                "summary": summary,
+                "results": results,
+            },
+            indent=2,
+            default=str,
+        ),
+        encoding="utf-8",
+    )
     print(f"\nDetails: {file}")
 
 

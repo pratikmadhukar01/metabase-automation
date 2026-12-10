@@ -1,5 +1,6 @@
 """Tests for the product rules, using a fake Metabase. Run:  python tests/test_flow.py
 No web server, no real Metabase and no Gemini needed."""
+
 import os
 import sys
 import tempfile
@@ -8,20 +9,32 @@ import time
 os.environ.setdefault("METABASE_SECRET", "test-secret-test-secret-test-secret-32")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-import actions  # noqa: E402
-import db  # noqa: E402
-import store as store_mod  # noqa: E402
 import jwt  # noqa: E402
+
+import db  # noqa: E402
 import metabase as m  # noqa: E402
 import security  # noqa: E402
+import store as store_mod  # noqa: E402
 from service import Service, ServiceError  # noqa: E402
 from store import Store  # noqa: E402
 
 # ---------------- fake Metabase ----------------
 cards = {
     40: {"id": 40, "name": "Total Revenue", "display": "scalar", "description": None, "visualization_settings": {}},
-    41: {"id": 41, "name": "Monthly Revenue Trend", "display": "bar", "description": None, "visualization_settings": {"x": 1}},
-    42: {"id": 42, "name": "Sales by Payment Mode", "display": "pie", "description": None, "visualization_settings": {}},
+    41: {
+        "id": 41,
+        "name": "Monthly Revenue Trend",
+        "display": "bar",
+        "description": None,
+        "visualization_settings": {"x": 1},
+    },
+    42: {
+        "id": 42,
+        "name": "Sales by Payment Mode",
+        "display": "pie",
+        "description": None,
+        "visualization_settings": {},
+    },
     60: {"id": 60, "name": "Marketing Spend", "display": "bar", "description": None, "visualization_settings": {}},
 }
 dash_cards = {4: [40, 41, 42], 6: [60]}
@@ -34,8 +47,11 @@ def fake(method, path, **kw):
     if p[1] == "dashboard":
         did = int(p[2])
         if method == "GET":
-            return {"id": did, "parameters": [{"slug": "city"}],
-                    "dashcards": [{"card": dict(cards[c])} for c in dash_cards[did]] + [{"card": None}]}
+            return {
+                "id": did,
+                "parameters": [{"slug": "city"}],
+                "dashcards": [{"card": dict(cards[c])} for c in dash_cards[did]] + [{"card": None}],
+            }
         embedding_calls.append(("dashboard", did, kw["json"]))
         return {}
     cid = int(p[2]) if len(p) > 2 else None
@@ -46,7 +62,10 @@ def fake(method, path, **kw):
         cards[cid].update({k: v for k, v in kw["json"].items() if k not in ("enable_embedding", "embedding_params")})
         return {}
     if method == "POST":
-        c = dict(cards[cid]); c["id"] = nxt[0]; nxt[0] += 1; cards[c["id"]] = c
+        c = dict(cards[cid])
+        c["id"] = nxt[0]
+        nxt[0] += 1
+        cards[c["id"]] = c
         return c
     if method == "DELETE":
         del cards[cid]
@@ -80,13 +99,15 @@ def main():
     for _ in range(5):
         expect(401, svc.login, "bob", "bad")
     expect(429, svc.login, "bob", "bob-pw")
-    assert "pbkdf2" in store.get_user(alice)["password_hash"] and "alice-pw" not in store.get_user(alice)["password_hash"]
+    assert (
+        "pbkdf2" in store.get_user(alice)["password_hash"] and "alice-pw" not in store.get_user(alice)["password_hash"]
+    )
     print("1 login, wrong password, lockout, hashed passwords ok")
 
     # ownership + embed tokens
     assert [d["id"] for d in svc.dashboards(alice)] == [4]
     expect(403, svc.embed_token, alice, "dashboard", 6)
-    expect(403, svc.embed_token, alice, "question", 60)           # bob's chart
+    expect(403, svc.embed_token, alice, "question", 60)  # bob's chart
     expect(400, svc.embed_token, alice, "dashboard", "4")
     expect(400, svc.embed_token, alice, "video", 4)
     tok = svc.embed_token(alice, "dashboard", 4)
@@ -97,11 +118,11 @@ def main():
     print("2 ownership rules and signed tokens ok (filters published from the dashboard's own parameters)")
 
     # propose: validation
-    expect(403, svc.propose, alice, 6, 60, "display", "line")             # not her dashboard
-    expect(400, svc.propose, alice, 4, 60, "display", "line")             # chart not on that dashboard
+    expect(403, svc.propose, alice, 6, 60, "display", "line")  # not her dashboard
+    expect(400, svc.propose, alice, 4, 60, "display", "line")  # chart not on that dashboard
     expect(400, svc.propose, alice, 4, 41, "query", "x")
     expect(400, svc.propose, alice, 4, 41, "display", "banana")
-    expect(400, svc.propose, alice, 4, 41, "display", "bar")              # already bar
+    expect(400, svc.propose, alice, 4, 41, "display", "bar")  # already bar
     assert cards[41]["display"] == "bar"
     print("3 invalid proposals refused, live chart untouched")
 
@@ -109,7 +130,7 @@ def main():
     p1 = svc.propose(alice, 4, 41, "display", "area", "make it area")
     assert cards[41]["display"] == "bar" and cards[p1["draft_id"]]["display"] == "area"
     assert p1["draft_id"] in store.pending_draft_ids(alice) and svc.embed_token(alice, "question", p1["draft_id"])
-    expect(403, svc.embed_token, bob, "question", p1["draft_id"])          # other users cannot see her draft
+    expect(403, svc.embed_token, bob, "question", p1["draft_id"])  # other users cannot see her draft
     d1 = p1["draft_id"]
     p2 = svc.propose(alice, 4, 41, "name", "Revenue by month")
     assert d1 not in cards and store.get_proposal(p1["id"])["status"] == "superseded"
@@ -128,7 +149,7 @@ def main():
     # approve -> backup -> applied -> undo
     p3 = svc.propose(alice, 4, 41, "display", "area")
     expect(404, svc.approve, bob, p3["id"])
-    done = svc.approve(alice, p3["id"])
+    svc.approve(alice, p3["id"])
     saved = store.get_proposal(p3["id"])
     assert cards[41]["display"] == "area" and saved["status"] == "applied" and saved["draft_id"] is None
     assert saved["before_state"]["display"] == "bar" and saved["before_state"]["visualization_settings"] == {"x": 1}
@@ -143,7 +164,7 @@ def main():
     # stale: chart changed by someone else between proposal and approval
     p4 = svc.propose(alice, 4, 41, "name", "Revenue by month")
     cards[41]["name"] = "Edited by a colleague"
-    e = expect(409, svc.approve, alice, p4["id"])
+    expect(409, svc.approve, alice, p4["id"])
     assert cards[41]["name"] == "Edited by a colleague" and store.get_proposal(p4["id"])["status"] == "stale"
     assert store.get_proposal(p4["id"])["draft_id"] is None and p4["draft_id"] not in cards
     print("7 stale chart: nothing overwritten, draft removed")
@@ -161,9 +182,12 @@ def main():
     cards[41]["name"] = "Monthly Revenue Trend"
     p6 = svc.propose(alice, 4, 41, "display", "line")
     d6 = p6["draft_id"]
-    with store.engine.begin() as c:                                      # make it look 2 hours old
-        c.execute(db.change_proposals.update().where(db.change_proposals.c.id == p6["id"])
-                  .values(created_at=store_mod._dt(time.time() - 7200)))
+    with store.engine.begin() as c:  # make it look 2 hours old
+        c.execute(
+            db.change_proposals.update()
+            .where(db.change_proposals.c.id == p6["id"])
+            .values(created_at=store_mod._dt(time.time() - 7200))
+        )
     assert svc.cleanup(60) == 1 and d6 not in cards and store.get_proposal(p6["id"])["status"] == "expired"
     assert svc.cleanup(60) == 0
     print("9 abandoned drafts expire and are deleted")
@@ -171,10 +195,12 @@ def main():
     # preview failure leaves no draft and no proposal
     before = set(cards)
     real = m.update_card
+
     def boom(cid, fields):
         if fields.get("display") == "funnel":
             raise m.MetabaseError("boom")
         return real(cid, fields)
+
     m.update_card = boom
     expect(502, svc.propose, alice, 4, 41, "display", "funnel")
     m.update_card = real
@@ -183,6 +209,7 @@ def main():
 
     # chat + history
     import agent
+
     out = svc.chat(alice, 4, "hello", agent)
     assert out["proposal"] is None and [x["role"] for x in store.messages(alice, 4)] == ["user", "assistant"]
     expect(400, svc.chat, alice, 4, "   ", agent)

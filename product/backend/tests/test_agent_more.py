@@ -1,12 +1,15 @@
 """Gemini loop for layout and duplicates (scripted model, fake Metabase). Run: python tests/test_agent_more.py"""
+
 import os
 import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(__file__))
-from test_agent import FakeModel, call  # noqa: E402
 import test_duplicate as D  # noqa: E402
+from test_agent import FakeModel, call  # noqa: E402
+
 import metabase as m  # noqa: E402
+
 m.mb = D.fake
 import security  # noqa: E402
 from agent import Agent, Turn  # noqa: E402
@@ -27,12 +30,19 @@ def run(script, message):
 
 out, _ = run([call("propose_layout", chart_id=41, action="full_width")], "make the trend full width")
 assert out["proposal"]["kind"] == "layout" and "24 of 24" in out["proposal"]["new"]
-out, _ = run([call("propose_duplicate_chart", chart_id=41, new_title="Trend line", new_display="line")], "copy trend as a line")
+out, _ = run(
+    [call("propose_duplicate_chart", chart_id=41, new_title="Trend line", new_display="line")], "copy trend as a line"
+)
 assert out["proposal"]["kind"] == "duplicate_chart" and out["proposal"]["draft_id"] in D.dashboards
 out, _ = run([call("propose_duplicate_dashboard", new_name="My copy")], "copy this dashboard")
-assert out["proposal"]["kind"] == "duplicate_dashboard" and D.dashboards[out["proposal"]["draft_id"]]["name"] == "My copy"
+assert (
+    out["proposal"]["kind"] == "duplicate_dashboard" and D.dashboards[out["proposal"]["draft_id"]]["name"] == "My copy"
+)
 # Gemini cannot aim at another dashboard: the open dashboard always wins, bad ids are refused
-out, model = run([call("propose_layout", chart_id=60, action="remove"), Turn(text="That chart is not on this dashboard.")], "remove other chart")
+out, model = run(
+    [call("propose_layout", chart_id=60, action="remove"), Turn(text="That chart is not on this dashboard.")],
+    "remove other chart",
+)
 assert out["proposal"] is None and "not on one of the user" in model.results[0][0]["response"]["error"]
 out, model = run([call("propose_layout", chart_id=41, action="explode"), Turn(text="I cannot do that.")], "explode")
 assert out["proposal"] is None and "Unknown layout action" in model.results[0][0]["response"]["error"]

@@ -1,0 +1,15 @@
+# flake8 (code checks) cannot read pyproject.toml, so its settings live here.
+[flake8]
+max-line-length = 130
+# E203/E701/E704: black formats these differently on purpose. W503: line break before an operator is the modern style.
+extend-ignore = E203, E701, E704, W503
+# FastAPI's Depends(...) in route arguments is the framework's normal style, not a bug
+extend-immutable-calls = Depends, fastapi.Depends
+exclude = .git, __pycache__, venv, .venv, migrations/versions
+per-file-ignores =
+    # prompt text for Gemini: long lines keep the exact wording (v1 must stay identical); moves to prompt files later
+    contexts.py: E501
+    # test files set up a fake Metabase before importing the app
+    tests/*.py: E402
+    evals/*.py: E402
+    migrations/env.py: E402

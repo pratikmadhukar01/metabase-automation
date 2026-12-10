@@ -1,4 +1,5 @@
 """Thin Metabase REST client. Every call to Metabase goes through here."""
+
 import os
 import time
 
@@ -10,7 +11,7 @@ load_dotenv()
 URL = os.environ.get("METABASE_URL", "http://localhost:3000").rstrip("/")
 API_KEY = os.environ.get("METABASE_API_KEY", "")
 SECRET = os.environ.get("METABASE_SECRET", "")
-EMBED_TTL = int(os.environ.get("EMBED_TTL", "600"))     # guest-embed token lifetime, seconds
+EMBED_TTL = int(os.environ.get("EMBED_TTL", "600"))  # guest-embed token lifetime, seconds
 
 
 class MetabaseError(Exception):
@@ -93,6 +94,7 @@ def update_dashboard(dashboard_id, fields):
 def create_dashboard_tab(dashboard_id, name, position=None):
     """Create a new tab on a Metabase dashboard first and return the created tab with its real ID."""
     import tools
+
     dash = get_dashboard(dashboard_id)
     existing_tabs = tools.clean_tabs(dash.get("tabs") or [])
     new_pos = len(existing_tabs) if position is None else position
@@ -147,7 +149,7 @@ def delete_dashboard_with_cards(dashboard_id, keep=()):
         try:
             delete_card(cid)
         except MetabaseError:
-            pass                                   # already gone
+            pass  # already gone
 
 
 def param_values(dashboard_id, param_id):
@@ -162,8 +164,11 @@ def param_values(dashboard_id, param_id):
 
 def publish(kind, item_id, filters=()):
     """kind: 'dashboard' or 'card'. Turns embedding on."""
-    mb("PUT", f"/api/{kind}/{item_id}",
-       json={"enable_embedding": True, "embedding_params": {f: "enabled" for f in filters}})
+    mb(
+        "PUT",
+        f"/api/{kind}/{item_id}",
+        json={"enable_embedding": True, "embedding_params": {f: "enabled" for f in filters}},
+    )
 
 
 _published_dashboards = set()

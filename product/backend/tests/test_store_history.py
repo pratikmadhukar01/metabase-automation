@@ -1,9 +1,10 @@
 """The app database: migrations, audit events, agent traces, backups, limits that survive a restart, disabled users.
 
-    python tests/test_store_history.py          on SQLite (no setup needed)
-    python tests/test_store_history.py --pg     also on Postgres: the empty database assistant_app_test
-                                                (same login as DATABASE_URL in .env; its tables are dropped afterwards)
+python tests/test_store_history.py          on SQLite (no setup needed)
+python tests/test_store_history.py --pg     also on Postgres: the empty database assistant_app_test
+                                            (same login as DATABASE_URL in .env; its tables are dropped afterwards)
 """
+
 import os
 import sys
 import tempfile
@@ -13,19 +14,19 @@ os.environ.setdefault("METABASE_SECRET", "test-secret-test-secret-test-secret-32
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
 
+import test_flow  # noqa: F401  (importing it installs the fake Metabase)
 from alembic import command  # noqa: E402
+from alembic.autogenerate import compare_metadata  # noqa: E402
 from alembic.config import Config  # noqa: E402
 from alembic.migration import MigrationContext  # noqa: E402
-from alembic.autogenerate import compare_metadata  # noqa: E402
+from test_agent import FakeModel, call  # noqa: E402
 
 import db  # noqa: E402
 import security  # noqa: E402
-import test_flow as T  # noqa: E402  (fake Metabase)
-from agent import Agent, Turn  # noqa: E402
 import service as S  # noqa: E402
+from agent import Agent, Turn  # noqa: E402
 from service import Service, ServiceError  # noqa: E402
 from store import Store, make_engine  # noqa: E402
-from test_agent import FakeModel, call  # noqa: E402
 
 BACKEND = os.path.join(os.path.dirname(__file__), "..")
 
@@ -35,7 +36,7 @@ def migrate(url):
     cfg.set_main_option("script_location", os.path.join(BACKEND, "migrations"))
     cfg.attributes["url"] = url
     command.upgrade(cfg, "head")
-    with make_engine(url).connect() as c:                     # the migrations build exactly what db.py describes
+    with make_engine(url).connect() as c:  # the migrations build exactly what db.py describes
         diff = compare_metadata(MigrationContext.configure(c), db.metadata)
     assert not diff, f"migrations and db.py differ: {diff}"
 
@@ -56,7 +57,7 @@ def check(url, label):
     alice = store.create_user("alice", security.hash_password("pw-a"))
     bob = store.create_user("bob", security.hash_password("pw-b"))
     store.add_dashboard(alice, 4, "Sales Overview")
-    store.add_dashboard(alice, 4, "Sales Overview (renamed)")                  # adding again updates the name
+    store.add_dashboard(alice, 4, "Sales Overview (renamed)")  # adding again updates the name
     store.add_dashboard(bob, 6, "Marketing Overview")
     assert store.user_dashboards(alice) == [{"id": 4, "name": "Sales Overview (renamed)"}]
     print(f"[{label}] 1 migrations build exactly the tables in db.py; users and dashboards work")
@@ -65,7 +66,7 @@ def check(url, label):
     svc.login("alice", "pw-a")
     for _ in range(S.LOGIN_LIMIT):
         expect(401, svc.login, "bob", "wrong")
-    expect(429, Service(store).login, "bob", "pw-b")                          # new Service = app restarted
+    expect(429, Service(store).login, "bob", "pw-b")  # new Service = app restarted
     actions = [e["action"] for e in store.audit_events()]
     assert actions[0] == "login_locked" and actions.count("login_failed") == S.LOGIN_LIMIT and "login_ok" in actions
     store.rate_clear("login_fail", "bob")
@@ -85,25 +86,46 @@ def check(url, label):
     svc.undo(alice, p["id"])
     p2 = svc.propose(alice, 4, 41, "name", "Trend")
     svc.reject(alice, p2["id"])
-    trail = [(e["action"], e["proposal_id"]) for e in reversed(store.audit_events(alice))
-             if e["proposal_id"] in (p["id"], p2["id"])]
-    assert trail == [("proposed", p["id"]), ("approved", p["id"]), ("undone", p["id"]),
-                     ("proposed", p2["id"]), ("rejected", p2["id"])], trail
+    trail = [
+        (e["action"], e["proposal_id"])
+        for e in reversed(store.audit_events(alice))
+        if e["proposal_id"] in (p["id"], p2["id"])
+    ]
+    assert trail == [
+        ("proposed", p["id"]),
+        ("approved", p["id"]),
+        ("undone", p["id"]),
+        ("proposed", p2["id"]),
+        ("rejected", p2["id"]),
+    ], trail
     saved = store.get_proposal(p["id"])
-    assert saved["status"] == "undone" and saved["before_state"]["display"] == "bar" and saved["decided_at"] >= saved["created_at"]
+    assert (
+        saved["status"] == "undone"
+        and saved["before_state"]["display"] == "bar"
+        and saved["decided_at"] >= saved["created_at"]
+    )
     print(f"[{label}] 4 proposed / approved / undone / rejected are audited; backup saved in the database")
 
     # chat: a trace per turn, the chat limit survives a restart
     import agent as A
-    A._agent = Agent(FakeModel([call("get_chart", chart_id=41), call("propose_change", chart_id=41, field="description",
-                                                                     new_value="Monthly revenue")]))
+
+    A._agent = Agent(
+        FakeModel(
+            [
+                call("get_chart", chart_id=41),
+                call("propose_change", chart_id=41, field="description", new_value="Monthly revenue"),
+            ]
+        )
+    )
     os.environ["GEMINI_API_KEY"], os.environ["GEMINI_MODEL"] = "k", "test-model"
     svc.chat(alice, 4, "add a description", A)
     A._agent = Agent(FakeModel([Turn(text="Which chart?")]))
     svc.chat(alice, 4, "change it", A)
 
     class Boom:
-        def start(self, *a): raise RuntimeError("quota exceeded")
+        def start(self, *a):
+            raise RuntimeError("quota exceeded")
+
     A._agent = Agent(Boom())
     svc.chat(alice, 4, "hello", A)
     t_err, t_answer, t_prop = store.traces(3)
@@ -138,6 +160,7 @@ def main():
     check("sqlite:///" + os.path.join(tempfile.mkdtemp(), "h.db").replace("\\", "/"), "sqlite")
     if "--pg" in sys.argv:
         from dotenv import load_dotenv
+
         load_dotenv(os.path.join(BACKEND, ".env"))
         base = os.environ.get("DATABASE_URL", "")
         if not base.startswith("postgresql"):

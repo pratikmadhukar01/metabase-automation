@@ -5,6 +5,7 @@ Store("postgresql+psycopg://...")  real use: the tables come from migrations (al
 Store("some/file.db")              tests and quick local runs: SQLite, tables created on the spot
 Times go in and out as Unix seconds (time.time()), like the rest of the app.
 """
+
 import time
 from datetime import datetime, timezone
 
@@ -13,8 +14,23 @@ from sqlalchemy import and_, create_engine, delete, event, func, insert, inspect
 import db
 from db import agent_traces, audit_events, backups, change_proposals, chat_messages, rate_events, user_dashboards, users
 
-PROPOSAL_FIELDS = ("old", "new", "chart_name", "param_id", "new_default", "warnings", "layout_action", "old_sig",
-                   "new_title", "new_display", "new_card_id", "new_dashboard_id", "explain", "new_sql", "draft_deep")
+PROPOSAL_FIELDS = (
+    "old",
+    "new",
+    "chart_name",
+    "param_id",
+    "new_default",
+    "warnings",
+    "layout_action",
+    "old_sig",
+    "new_title",
+    "new_display",
+    "new_card_id",
+    "new_dashboard_id",
+    "explain",
+    "new_sql",
+    "draft_deep",
+)
 
 
 def _dt(seconds=None):
@@ -24,7 +40,7 @@ def _dt(seconds=None):
 def _secs(value):
     if value is None:
         return None
-    if value.tzinfo is None:                                   # SQLite gives back times without a zone; they are UTC
+    if value.tzinfo is None:  # SQLite gives back times without a zone; they are UTC
         value = value.replace(tzinfo=timezone.utc)
     return value.timestamp()
 
@@ -33,10 +49,20 @@ def _to_proposal(row):
     if row is None:
         return None
     d = row.details or {}
-    p = {"id": row.id, "user_id": row.user_id, "dashboard_id": row.metabase_dashboard_id, "chart_id": row.chart_id,
-         "request_text": row.request_text, "kind": row.kind, "field": row.field,
-         "before_state": row.before_state, "draft_id": row.draft_id, "status": row.status,
-         "created_at": _secs(row.created_at), "decided_at": _secs(row.decided_at)}
+    p = {
+        "id": row.id,
+        "user_id": row.user_id,
+        "dashboard_id": row.metabase_dashboard_id,
+        "chart_id": row.chart_id,
+        "request_text": row.request_text,
+        "kind": row.kind,
+        "field": row.field,
+        "before_state": row.before_state,
+        "draft_id": row.draft_id,
+        "status": row.status,
+        "created_at": _secs(row.created_at),
+        "decided_at": _secs(row.decided_at),
+    }
     p.update({k: d.get(k) for k in PROPOSAL_FIELDS})
     p["warnings"] = p["warnings"] or []
     return p
@@ -50,6 +76,7 @@ def make_engine(target):
         @event.listens_for(engine, "connect")
         def _fk_on(conn, _):
             conn.execute("PRAGMA foreign_keys = ON")
+
         return engine
     return create_engine(url, pool_pre_ping=True, pool_size=5, max_overflow=5)
 
@@ -76,8 +103,9 @@ class Store:
 
     # ---- users and ownership ----
     def create_user(self, username, password_hash):
-        return self._write(insert(users).values(username=username, password_hash=password_hash, created_at=_dt())
-                           ).inserted_primary_key[0]
+        return self._write(
+            insert(users).values(username=username, password_hash=password_hash, created_at=_dt())
+        ).inserted_primary_key[0]
 
     def set_password(self, user_id, password_hash):
         self._write(update(users).where(users.c.id == user_id).values(password_hash=password_hash))
@@ -100,36 +128,69 @@ class Store:
             if c.execute(select(user_dashboards.c.name).where(key)).first():
                 c.execute(update(user_dashboards).where(key).values(name=name))
             else:
-                c.execute(insert(user_dashboards).values(user_id=user_id, metabase_dashboard_id=dashboard_id, name=name,
-                                                         created_at=_dt()))
+                c.execute(
+                    insert(user_dashboards).values(
+                        user_id=user_id, metabase_dashboard_id=dashboard_id, name=name, created_at=_dt()
+                    )
+                )
 
     def user_dashboards(self, user_id):
-        rows = self._all(select(user_dashboards.c.metabase_dashboard_id.label("id"), user_dashboards.c.name)
-                         .where(user_dashboards.c.user_id == user_id).order_by(user_dashboards.c.name))
+        rows = self._all(
+            select(user_dashboards.c.metabase_dashboard_id.label("id"), user_dashboards.c.name)
+            .where(user_dashboards.c.user_id == user_id)
+            .order_by(user_dashboards.c.name)
+        )
         return [dict(r._mapping) for r in rows]
 
     def owns_dashboard(self, user_id, dashboard_id):
-        return self._one(select(user_dashboards.c.user_id).where(
-            user_dashboards.c.user_id == user_id, user_dashboards.c.metabase_dashboard_id == dashboard_id)) is not None
+        return (
+            self._one(
+                select(user_dashboards.c.user_id).where(
+                    user_dashboards.c.user_id == user_id, user_dashboards.c.metabase_dashboard_id == dashboard_id
+                )
+            )
+            is not None
+        )
 
     def remove_dashboard(self, user_id, dashboard_id):
-        self._write(delete(user_dashboards).where(user_dashboards.c.user_id == user_id,
-                                                  user_dashboards.c.metabase_dashboard_id == dashboard_id))
+        self._write(
+            delete(user_dashboards).where(
+                user_dashboards.c.user_id == user_id, user_dashboards.c.metabase_dashboard_id == dashboard_id
+            )
+        )
 
     # ---- proposals ----
     def save_proposal(self, p):
-        self._write(insert(change_proposals).values(
-            id=p["id"], user_id=p["user_id"], metabase_dashboard_id=p["dashboard_id"], chart_id=p["chart_id"],
-            kind=p.get("kind") or "chart", field=p["field"], request_text=p.get("request_text"),
-            details={k: p.get(k) for k in PROPOSAL_FIELDS}, before_state=p.get("before_state"), draft_id=p.get("draft_id"),
-            status=p["status"], created_at=_dt(p.get("created_at")),
-            decided_at=_dt(p["decided_at"]) if p.get("decided_at") else None))
+        self._write(
+            insert(change_proposals).values(
+                id=p["id"],
+                user_id=p["user_id"],
+                metabase_dashboard_id=p["dashboard_id"],
+                chart_id=p["chart_id"],
+                kind=p.get("kind") or "chart",
+                field=p["field"],
+                request_text=p.get("request_text"),
+                details={k: p.get(k) for k in PROPOSAL_FIELDS},
+                before_state=p.get("before_state"),
+                draft_id=p.get("draft_id"),
+                status=p["status"],
+                created_at=_dt(p.get("created_at")),
+                decided_at=_dt(p["decided_at"]) if p.get("decided_at") else None,
+            )
+        )
 
     def update_proposal(self, p):
-        self._write(update(change_proposals).where(change_proposals.c.id == p["id"]).values(
-            before_state=p.get("before_state"), draft_id=p.get("draft_id"), status=p["status"],
-            decided_at=_dt(p["decided_at"]) if p.get("decided_at") else None,
-            details={k: p.get(k) for k in PROPOSAL_FIELDS}))
+        self._write(
+            update(change_proposals)
+            .where(change_proposals.c.id == p["id"])
+            .values(
+                before_state=p.get("before_state"),
+                draft_id=p.get("draft_id"),
+                status=p["status"],
+                decided_at=_dt(p["decided_at"]) if p.get("decided_at") else None,
+                details={k: p.get(k) for k in PROPOSAL_FIELDS},
+            )
+        )
 
     def get_proposal(self, proposal_id):
         return _to_proposal(self._one(select(change_proposals).where(change_proposals.c.id == proposal_id)))
@@ -138,43 +199,74 @@ class Store:
         return select(change_proposals).where(change_proposals.c.status == "pending", *where)
 
     def pending_for(self, user_id, dashboard_id):
-        return [_to_proposal(r) for r in self._all(self._pending(
-            change_proposals.c.user_id == user_id, change_proposals.c.metabase_dashboard_id == dashboard_id))]
+        return [
+            _to_proposal(r)
+            for r in self._all(
+                self._pending(
+                    change_proposals.c.user_id == user_id, change_proposals.c.metabase_dashboard_id == dashboard_id
+                )
+            )
+        ]
 
     def pending_older_than(self, cutoff):
         return [_to_proposal(r) for r in self._all(self._pending(change_proposals.c.created_at < _dt(cutoff)))]
 
     def pending_draft_ids(self, user_id):
-        return {r.draft_id for r in self._all(self._pending(change_proposals.c.user_id == user_id,
-                                                              change_proposals.c.draft_id.is_not(None)))}
+        return {
+            r.draft_id
+            for r in self._all(
+                self._pending(change_proposals.c.user_id == user_id, change_proposals.c.draft_id.is_not(None))
+            )
+        }
 
     def pending_drafts(self, user_id):
         """{(kind, id)} of every draft a user may view: kind is 'chart' (a draft chart) or a dashboard-draft kind."""
-        kinds = {"sql": "chart"}                                   # a SQL change previews as a draft chart
-        return {(kinds.get(r.kind, r.kind), r.draft_id) for r in self._all(self._pending(
-            change_proposals.c.user_id == user_id, change_proposals.c.draft_id.is_not(None)))}
+        kinds = {"sql": "chart"}  # a SQL change previews as a draft chart
+        return {
+            (kinds.get(r.kind, r.kind), r.draft_id)
+            for r in self._all(
+                self._pending(change_proposals.c.user_id == user_id, change_proposals.c.draft_id.is_not(None))
+            )
+        }
 
     def history(self, user_id, dashboard_id, limit=20):
-        rows = self._all(select(change_proposals).where(change_proposals.c.user_id == user_id,
-                                                        change_proposals.c.metabase_dashboard_id == dashboard_id)
-                         .order_by(change_proposals.c.created_at.desc()).limit(limit))
+        rows = self._all(
+            select(change_proposals)
+            .where(change_proposals.c.user_id == user_id, change_proposals.c.metabase_dashboard_id == dashboard_id)
+            .order_by(change_proposals.c.created_at.desc())
+            .limit(limit)
+        )
         return [_to_proposal(r) for r in rows]
 
     # ---- chat ----
     def add_message(self, user_id, dashboard_id, role, content):
-        self._write(insert(chat_messages).values(user_id=user_id, metabase_dashboard_id=dashboard_id, role=role,
-                                                 content=content, created_at=_dt()))
+        self._write(
+            insert(chat_messages).values(
+                user_id=user_id, metabase_dashboard_id=dashboard_id, role=role, content=content, created_at=_dt()
+            )
+        )
 
     def messages(self, user_id, dashboard_id, limit=50):
-        rows = self._all(select(chat_messages.c.role, chat_messages.c.content, chat_messages.c.created_at)
-                         .where(chat_messages.c.user_id == user_id, chat_messages.c.metabase_dashboard_id == dashboard_id)
-                         .order_by(chat_messages.c.id.desc()).limit(limit))
+        rows = self._all(
+            select(chat_messages.c.role, chat_messages.c.content, chat_messages.c.created_at)
+            .where(chat_messages.c.user_id == user_id, chat_messages.c.metabase_dashboard_id == dashboard_id)
+            .order_by(chat_messages.c.id.desc())
+            .limit(limit)
+        )
         return [{"role": r.role, "content": r.content, "created_at": _secs(r.created_at)} for r in reversed(rows)]
 
     # ---- history: audit events, agent traces, backups ----
     def audit(self, action, user_id=None, dashboard_id=None, proposal_id=None, details=None):
-        self._write(insert(audit_events).values(action=action, user_id=user_id, metabase_dashboard_id=dashboard_id,
-                                                proposal_id=proposal_id, details=details, created_at=_dt()))
+        self._write(
+            insert(audit_events).values(
+                action=action,
+                user_id=user_id,
+                metabase_dashboard_id=dashboard_id,
+                proposal_id=proposal_id,
+                details=details,
+                created_at=_dt(),
+            )
+        )
 
     def audit_events(self, user_id=None, limit=100):
         stmt = select(audit_events).order_by(audit_events.c.id.desc()).limit(limit)
@@ -182,14 +274,40 @@ class Store:
             stmt = stmt.where(audit_events.c.user_id == user_id)
         return [dict(r._mapping, created_at=_secs(r.created_at)) for r in self._all(stmt)]
 
-    def save_trace(self, user_id, dashboard_id, message, reply, steps, outcome, model=None, proposal_id=None, error=None,
-                   latency_ms=None, usage=None):
+    def save_trace(
+        self,
+        user_id,
+        dashboard_id,
+        message,
+        reply,
+        steps,
+        outcome,
+        model=None,
+        proposal_id=None,
+        error=None,
+        latency_ms=None,
+        usage=None,
+    ):
         u = usage or {}
-        return self._write(insert(agent_traces).values(
-            user_id=user_id, metabase_dashboard_id=dashboard_id, message=message, reply=reply, steps=steps or [],
-            outcome=outcome, model=model, proposal_id=proposal_id, error=error, latency_ms=latency_ms,
-            context_version=u.get("context_version"), model_calls=u.get("model_calls"), input_tokens=u.get("input_tokens"),
-            output_tokens=u.get("output_tokens"), cached_tokens=u.get("cached_tokens"), created_at=_dt())
+        return self._write(
+            insert(agent_traces).values(
+                user_id=user_id,
+                metabase_dashboard_id=dashboard_id,
+                message=message,
+                reply=reply,
+                steps=steps or [],
+                outcome=outcome,
+                model=model,
+                proposal_id=proposal_id,
+                error=error,
+                latency_ms=latency_ms,
+                context_version=u.get("context_version"),
+                model_calls=u.get("model_calls"),
+                input_tokens=u.get("input_tokens"),
+                output_tokens=u.get("output_tokens"),
+                cached_tokens=u.get("cached_tokens"),
+                created_at=_dt(),
+            )
         ).inserted_primary_key[0]
 
     def traces(self, limit=50, user_id=None):
@@ -199,8 +317,9 @@ class Store:
         return [dict(r._mapping, created_at=_secs(r.created_at)) for r in self._all(stmt)]
 
     def save_backup(self, proposal_id, name, state):
-        return self._write(insert(backups).values(proposal_id=proposal_id, name=name, state=state, created_at=_dt())
-                           ).inserted_primary_key[0]
+        return self._write(
+            insert(backups).values(proposal_id=proposal_id, name=name, state=state, created_at=_dt())
+        ).inserted_primary_key[0]
 
     def backups_for(self, proposal_id):
         rows = self._all(select(backups).where(backups.c.proposal_id == proposal_id).order_by(backups.c.id))
@@ -211,13 +330,21 @@ class Store:
         self._write(insert(rate_events).values(kind=kind, key=str(key), created_at=_dt()))
 
     def rate_count(self, kind, key, window_seconds):
-        return self._one(select(func.count()).select_from(rate_events).where(
-            rate_events.c.kind == kind, rate_events.c.key == str(key),
-            rate_events.c.created_at >= _dt(time.time() - window_seconds)))[0]
+        return self._one(
+            select(func.count())
+            .select_from(rate_events)
+            .where(
+                rate_events.c.kind == kind,
+                rate_events.c.key == str(key),
+                rate_events.c.created_at >= _dt(time.time() - window_seconds),
+            )
+        )[0]
 
     def rate_clear(self, kind, key):
         self._write(delete(rate_events).where(rate_events.c.kind == kind, rate_events.c.key == str(key)))
 
     def rate_prune(self, older_than_seconds=86400):
         """Old counter rows are useless; delete them (called by the cleanup loop)."""
-        return self._write(delete(rate_events).where(rate_events.c.created_at < _dt(time.time() - older_than_seconds))).rowcount
+        return self._write(
+            delete(rate_events).where(rate_events.c.created_at < _dt(time.time() - older_than_seconds))
+        ).rowcount

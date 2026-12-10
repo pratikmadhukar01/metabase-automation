@@ -8,14 +8,25 @@ The rules (all must hold):
   5. every {{variable}} the chart had is still there, and no new ones (the dashboard filter is wired to them)
 A read-only database user is a second lock; these checks are the first.
 """
+
 import re
 
 MAX_LEN = 5000
 MAX_LIMIT = 10000
 TAG_RE = re.compile(r"\{\{\s*([A-Za-z0-9_]+)\s*\}\}")
-BAD_FUNCS = re.compile(r"^(pg_|lo_|dblink|set_config|current_setting|query_to_xml|xpath|copy|load_file|sleep|benchmark)", re.I)
-DIALECTS = {"postgres": "postgres", "mysql": "mysql", "sqlserver": "tsql", "redshift": "redshift", "bigquery": "bigquery",
-            "snowflake": "snowflake", "sqlite": "sqlite", "h2": None}
+BAD_FUNCS = re.compile(
+    r"^(pg_|lo_|dblink|set_config|current_setting|query_to_xml|xpath|copy|load_file|sleep|benchmark)", re.I
+)
+DIALECTS = {
+    "postgres": "postgres",
+    "mysql": "mysql",
+    "sqlserver": "tsql",
+    "redshift": "redshift",
+    "bigquery": "bigquery",
+    "snowflake": "snowflake",
+    "sqlite": "sqlite",
+    "h2": None,
+}
 
 
 def tags_in(sql):
@@ -33,6 +44,7 @@ def _sqlglot():
     try:
         import sqlglot
         from sqlglot import exp
+
         return sqlglot, exp
     except ImportError:
         return None, None
@@ -45,7 +57,7 @@ def _parse(sql, engine):
     dialect = DIALECTS.get(engine, "postgres") if engine else "postgres"
     try:
         trees = [t for t in sqlglot.parse(_parseable(sql), read=dialect) if t is not None]
-    except Exception as e:                                       # sqlglot raises ParseError / TokenError
+    except Exception as e:  # sqlglot raises ParseError / TokenError
         return None, f"That SQL could not be read: {str(e).splitlines()[0][:200]}"
     return trees, None
 
@@ -65,8 +77,27 @@ def tables_in(sql, engine="postgres"):
     return found
 
 
-FORBIDDEN = ("Insert", "Update", "Delete", "Drop", "Create", "Alter", "Merge", "Command", "TruncateTable",
-             "Into", "Set", "Grant", "Copy", "Use", "Transaction", "Commit", "Rollback", "LoadData", "Lock")
+FORBIDDEN = (
+    "Insert",
+    "Update",
+    "Delete",
+    "Drop",
+    "Create",
+    "Alter",
+    "Merge",
+    "Command",
+    "TruncateTable",
+    "Into",
+    "Set",
+    "Grant",
+    "Copy",
+    "Use",
+    "Transaction",
+    "Commit",
+    "Rollback",
+    "LoadData",
+    "Lock",
+)
 
 
 def check(new_sql, old_sql, allowed_tables, engine="postgres"):
@@ -83,13 +114,13 @@ def check(new_sql, old_sql, allowed_tables, engine="postgres"):
     if len(trees) != 1:
         return "Only a single SELECT statement is allowed."
     tree = trees[0]
-    if not isinstance(tree, (exp.Select, exp.Union, exp.Subquery, exp.With)) and not tree.find(exp.Select):
+    if not isinstance(tree, (exp.Select, exp.Union, exp.Subquery, exp.With)) and tree.find(exp.Select) is None:
         return "Only a SELECT query is allowed."
     if isinstance(tree, (exp.Insert, exp.Update, exp.Delete, exp.Create, exp.Drop, exp.Alter)):
         return "Only a SELECT query is allowed."
     for name in FORBIDDEN:
         cls = getattr(exp, name, None)
-        if cls is not None and tree.find(cls):
+        if cls is not None and tree.find(cls) is not None:
             return "This query would change data or settings. Only read-only SELECT queries are allowed."
     for f in tree.find_all(exp.Func):
         fname = f.sql_name() if hasattr(f, "sql_name") else ""
@@ -114,8 +145,15 @@ def check(new_sql, old_sql, allowed_tables, engine="postgres"):
     old_tags, new_tags = tags_in(old_sql), tags_in(new_sql)
     missing, added = old_tags - new_tags, new_tags - old_tags
     if missing:
-        return ("The dashboard filter is connected to these variables, so keep them in the SQL: "
-                + ", ".join("{{" + t + "}}" for t in sorted(missing)) + ".")
+        return (
+            "The dashboard filter is connected to these variables, so keep them in the SQL: "
+            + ", ".join("{{" + t + "}}" for t in sorted(missing))
+            + "."
+        )
     if added:
-        return ("New {{variables}} cannot be added (" + ", ".join(sorted(added)) + "). Use only the ones the chart already has.")
+        return (
+            "New {{variables}} cannot be added ("
+            + ", ".join(sorted(added))
+            + "). Use only the ones the chart already has."
+        )
     return None

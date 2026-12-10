@@ -92,16 +92,23 @@ Every change goes through: **preview (draft copy) -> approve or reject -> backup
 | Admin page to read the audit log and traces | Not built | For now use pgAdmin (queries above) |
 | Production: real login (SSO), 150 dashboards, monitoring | Phase 3 | |
 
-## Run the tests (no Metabase needed)
+## Run the tests (no Metabase or Gemini needed)
 ```
-python tests/test_flow.py       # login, ownership, chart changes, approve / undo
-python tests/test_agent.py      # the Gemini loop with a scripted fake model
-python tests/test_filters.py  &  python tests/test_agent_filters.py
-python tests/test_layout.py   &  python tests/test_duplicate.py  &  python tests/test_agent_more.py
-python tests/test_sql.py        # SQL edits, new charts, Dashboard Questions
-python tests/test_contexts.py   # what Gemini is sent (v1, v2)
-python tests/test_store_history.py --pg   # database: migrations, audit, traces, backups, limits (SQLite and Postgres)
+python tests/run_all.py          # every test file; add --pg to also test on Postgres (database assistant_app_test)
+python tests/test_sql.py         # or one file on its own
 ```
+
+## Code style and automatic checks
+Install the developer tools once: `python -m pip install -r requirements-dev.txt`. Before every commit:
+```
+python -m black .        # formats the code (never format by hand)
+python -m isort .        # sorts the imports
+python -m flake8 .       # finds mistakes: unused imports, undefined names, risky patterns
+python tests/run_all.py
+```
+GitHub runs the same checks and all tests (with its own throwaway Postgres) on every push: see the **Actions** tab, or
+`.github/workflows/ci.yml`. Settings live in `pyproject.toml` (black, isort) and `.flake8`.
+Note: this laptop's security policy blocks `ruff.exe`, so the pure-Python tools black + isort + flake8 are used instead.
 
 ## Gemini evals (real Gemini, fake Metabase, nothing real changes)
 51 sample requests in `evals/cases.json`: chart, filter, layout, copy, SQL, new chart, help and 10 guardrail attacks
@@ -150,3 +157,5 @@ v1 baseline (cases 1-32 valid: SQL edit 2.5 calls / 6,600 tokens / 9 s), so the 
 | check_sql_charts.py | read-only check of which charts are SQL charts |
 | evals/ | Gemini eval set: cases.json, fake_metabase.py, run_evals.py |
 | contexts.py | what Gemini is sent, versioned (v1, v2) |
+| pyproject.toml, .flake8, requirements-dev.txt | code style and developer tools |
+| tests/run_all.py | runs every test file |

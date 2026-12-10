@@ -2,6 +2,7 @@
 
 Run:  uvicorn app:app --reload        then open http://localhost:8000
 """
+
 import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -30,7 +31,7 @@ async def lifespan(app):
                 n = await asyncio.to_thread(service.cleanup, config.DRAFT_TTL_MIN)
                 if n:
                     print(f"cleanup: removed {n} abandoned preview draft(s)")
-            except Exception as e:      # never let the loop die
+            except Exception as e:  # never let the loop die
                 print("cleanup error:", e)
             await asyncio.sleep(600)
 
@@ -56,7 +57,7 @@ async def on_service_error(request, exc):
 
 @app.exception_handler(m.MetabaseError)
 async def on_metabase_error(request, exc):
-    print("Metabase error:", exc)                         # details stay in the server log
+    print("Metabase error:", exc)  # details stay in the server log
     return JSONResponse({"detail": "Metabase could not complete that request."}, status_code=502)
 
 
@@ -88,7 +89,7 @@ class DevProposeBody(BaseModel):
     dashboard_id: int
     chart_id: int = 0
     field: str
-    new_value: str          # for field "filter": "FilterName=value", for example "City=Mumbai"
+    new_value: str  # for field "filter": "FilterName=value", for example "City=Mumbai"
 
 
 # ---------------- routes ----------------
@@ -174,15 +175,29 @@ def dev_propose(body: DevProposeBody, user=Depends(current_user)):
         name, _, value = body.new_value.partition("=")
         p = service.propose_filter(user["id"], body.dashboard_id, name.strip(), value.strip(), "dev test")
     elif body.field == "duplicate_chart":
-        p = service.propose_duplicate_chart(user["id"], body.dashboard_id, body.chart_id, body.new_value.strip() or None, None, "dev test")
+        p = service.propose_duplicate_chart(
+            user["id"], body.dashboard_id, body.chart_id, body.new_value.strip() or None, None, "dev test"
+        )
     elif body.field == "duplicate_dashboard":
-        p = service.propose_duplicate_dashboard(user["id"], body.dashboard_id, body.new_value.strip() or None, "dev test")
+        p = service.propose_duplicate_dashboard(
+            user["id"], body.dashboard_id, body.new_value.strip() or None, "dev test"
+        )
     elif body.field == "sql":
-        p = service.propose_sql(user["id"], body.dashboard_id, body.chart_id, body.new_value, "SQL changed (dev test)", "dev test")
+        p = service.propose_sql(
+            user["id"], body.dashboard_id, body.chart_id, body.new_value, "SQL changed (dev test)", "dev test"
+        )
     elif body.field == "new_chart":
         title, _, sql = body.new_value.partition("|||")
-        p = service.propose_duplicate_chart(user["id"], body.dashboard_id, body.chart_id, title.strip() or None, None, "dev test",
-                                            new_sql=sql.strip(), explain="A new chart (dev test)")
+        p = service.propose_duplicate_chart(
+            user["id"],
+            body.dashboard_id,
+            body.chart_id,
+            title.strip() or None,
+            None,
+            "dev test",
+            new_sql=sql.strip(),
+            explain="A new chart (dev test)",
+        )
     elif body.field == "layout":
         p = service.propose_layout(user["id"], body.dashboard_id, body.chart_id, body.new_value.strip(), "dev test")
     else:

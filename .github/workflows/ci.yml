@@ -1,0 +1,44 @@
+# Automatic checks on every push: formatting, import order, code checks, and all tests (with a throwaway Postgres).
+# Gemini and Metabase are NOT needed: the tests use fakes. The Gemini evals are run by hand (they cost quota).
+name: checks
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: product/backend
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: assistant_app
+          POSTGRES_PASSWORD: ci-only-not-a-secret   # a throwaway database that exists only during this run
+          POSTGRES_DB: assistant_app_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U assistant_app"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql+psycopg://assistant_app:ci-only-not-a-secret@localhost:5432/assistant_app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: product/backend/requirements-dev.txt
+      - name: Install packages
+        run: python -m pip install -r requirements-dev.txt
+      - name: Formatting (black)
+        run: python -m black --check .
+      - name: Import order (isort)
+        run: python -m isort --check-only .
+      - name: Code checks (flake8)
+        run: python -m flake8 .
+      - name: Tests (SQLite and Postgres)
+        run: python tests/run_all.py --pg

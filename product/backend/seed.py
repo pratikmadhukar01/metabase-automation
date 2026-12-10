@@ -4,6 +4,7 @@
     python seed.py reset alice      give alice a new password
 Edit USERS below to change who owns which Metabase dashboard.
 """
+
 import secrets
 import sys
 

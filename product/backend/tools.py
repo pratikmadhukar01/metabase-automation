@@ -3,6 +3,7 @@
 Gemini sees TOOL_DECLARATIONS. When it asks for a tool, the backend calls run_tool(ctx, name, args).
 Ownership is enforced here: a user can only reach charts on dashboards they own.
 """
+
 import copy
 import uuid
 
@@ -10,13 +11,35 @@ import metabase as m
 import sqlcheck
 
 ALLOWED_FIELDS = ("display", "name", "description")
-DATE_VALUES = {"today": "thisday", "thisday": "thisday", "yesterday": "past1days", "past7days": "past7days",
-               "past30days": "past30days", "past90days": "past90days", "thisweek": "thisweek", "lastweek": "lastweek",
-               "thismonth": "thismonth", "lastmonth": "lastmonth", "thisyear": "thisyear", "lastyear": "lastyear"}
+DATE_VALUES = {
+    "today": "thisday",
+    "thisday": "thisday",
+    "yesterday": "past1days",
+    "past7days": "past7days",
+    "past30days": "past30days",
+    "past90days": "past90days",
+    "thisweek": "thisweek",
+    "lastweek": "lastweek",
+    "thismonth": "thismonth",
+    "lastmonth": "lastmonth",
+    "thisyear": "thisyear",
+    "lastyear": "lastyear",
+}
 CLEAR_WORDS = {"", "all", "none", "clear", "nothing", "no filter", "remove", "reset"}
-LAYOUT_ACTIONS = ("move_to_top", "move_up", "move_down", "move_left", "move_right", "wider", "narrower",
-                  "taller", "shorter", "full_width", "remove")
-GRID = 24                  # Metabase dashboards are 24 columns wide
+LAYOUT_ACTIONS = (
+    "move_to_top",
+    "move_up",
+    "move_down",
+    "move_left",
+    "move_right",
+    "wider",
+    "narrower",
+    "taller",
+    "shorter",
+    "full_width",
+    "remove",
+)
+GRID = 24  # Metabase dashboards are 24 columns wide
 ALLOWED_DISPLAY = {"bar", "line", "area", "row", "pie", "scatter", "combo", "table", "scalar", "funnel", "waterfall"}
 
 TOOL_DECLARATIONS = [
@@ -69,7 +92,8 @@ TOOL_DECLARATIONS = [
         "description": (
             "Propose ONE layout change for one chart on the open dashboard: move it, resize it, or remove it from this "
             "dashboard (the chart itself is kept). Nothing changes until the user approves. Actions: "
-            + ", ".join(LAYOUT_ACTIONS) + "."
+            + ", ".join(LAYOUT_ACTIONS)
+            + "."
         ),
         "parameters": {
             "type": "object",
@@ -83,8 +107,9 @@ TOOL_DECLARATIONS = [
     {
         "name": "propose_duplicate_chart",
         "description": (
-            "Propose adding a COPY of an existing chart to the open dashboard, optionally with a new title, a new chart type and, for a "
-            "SQL chart, new SQL. This is also how a NEW chart is created: copy the closest SQL chart and give the copy new SQL and a new title. "
+            "Propose adding a COPY of an existing chart to the open dashboard, optionally with a new title, "
+            "a new chart type and, for a SQL chart, new SQL. This is also how a NEW chart is created: "
+            "copy the closest SQL chart and give the copy new SQL and a new title. "
             "Nothing changes until the user approves."
         ),
         "parameters": {
@@ -92,13 +117,26 @@ TOOL_DECLARATIONS = [
             "properties": {
                 "chart_id": {"type": "integer", "description": "The chart to copy."},
                 "new_title": {"type": "string", "description": "Title for the copy (optional)."},
-                "new_display": {"type": "string", "description": "Chart type for the copy (optional): " + ", ".join(sorted(ALLOWED_DISPLAY))},
-                "new_sql": {"type": "string", "description": ("Optional. Only for a SQL chart: the complete new SQL for the copy, which makes it a NEW "
-                                                              "chart with different data. Same rules as propose_sql (one SELECT, keep the {{variables}}, "
-                                                              "only tables from get_schema).")},
+                "new_display": {
+                    "type": "string",
+                    "description": "Chart type for the copy (optional): " + ", ".join(sorted(ALLOWED_DISPLAY)),
+                },
+                "new_sql": {
+                    "type": "string",
+                    "description": (
+                        "Optional. Only for a SQL chart: the complete new SQL for the copy, which makes it a NEW "
+                        "chart with different data. Same rules as propose_sql (one SELECT, keep the {{variables}}, "
+                        "only tables from get_schema)."
+                    ),
+                },
                 "explain": {"type": "string", "description": "One short plain sentence: what the new chart shows."},
-                "is_new_chart": {"type": "boolean", "description": ("Set true when the user wants a NEW chart (not just a copy of an existing one). "
-                                                                   "A new chart must come with new_sql, so first make sure you know what it should show.")},
+                "is_new_chart": {
+                    "type": "boolean",
+                    "description": (
+                        "Set true when the user wants a NEW chart (not just a copy of an existing one). "
+                        "A new chart must come with new_sql, so first make sure you know what it should show."
+                    ),
+                },
             },
             "required": ["chart_id"],
         },
@@ -116,7 +154,10 @@ TOOL_DECLARATIONS = [
     },
     {
         "name": "get_sql",
-        "description": "Read the SQL query behind one chart (only charts written in SQL; query-builder charts cannot be read this way).",
+        "description": (
+            "Read the SQL query behind one chart (only charts written in SQL; "
+            "query-builder charts cannot be read this way)."
+        ),
         "parameters": {
             "type": "object",
             "properties": {"chart_id": {"type": "integer", "description": "The chart to read."}},
@@ -125,8 +166,10 @@ TOOL_DECLARATIONS = [
     },
     {
         "name": "get_schema",
-        "description": ("List the database tables this dashboard's charts use, with their column names and types (no data). "
-                        "Only these tables may be used in new SQL."),
+        "description": (
+            "List the database tables this dashboard's charts use, with their column names and types (no data). "
+            "Only these tables may be used in new SQL."
+        ),
         "parameters": {
             "type": "object",
             "properties": {"dashboard_id": {"type": "integer", "description": "The dashboard to look at."}},
@@ -146,7 +189,10 @@ TOOL_DECLARATIONS = [
             "properties": {
                 "chart_id": {"type": "integer"},
                 "new_sql": {"type": "string", "description": "The complete new SQL query."},
-                "explain": {"type": "string", "description": "One short plain-language sentence: what the new query does differently."},
+                "explain": {
+                    "type": "string",
+                    "description": "One short plain-language sentence: what the new query does differently.",
+                },
             },
             "required": ["chart_id", "new_sql", "explain"],
         },
@@ -155,7 +201,9 @@ TOOL_DECLARATIONS = [
         "name": "propose_change",
         "description": (
             "Propose ONE change to a chart. This does not change anything: the user must approve it first. "
-            "Allowed fields: display (chart type: " + ", ".join(sorted(ALLOWED_DISPLAY)) + "), name (title), description."
+            "Allowed fields: display (chart type: "
+            + ", ".join(sorted(ALLOWED_DISPLAY))
+            + "), name (title), description."
         ),
         "parameters": {
             "type": "object",
@@ -177,7 +225,7 @@ class Context:
         self.user_id = user_id
         self.dashboard_ids = set(dashboard_ids)
         self.proposals = {}
-        self._charts = {}      # dashboard_id -> {chart_id: summary}, cached for the request
+        self._charts = {}  # dashboard_id -> {chart_id: summary}, cached for the request
         self._dash = {}
 
     def dashboard(self, dashboard_id):
@@ -191,7 +239,7 @@ class Context:
             found = {}
             for dc in dash.get("dashcards", []):
                 card = dc.get("card") or {}
-                if card.get("id"):                     # skip text/heading boxes
+                if card.get("id"):  # skip text/heading boxes
                     found[card["id"]] = summary(card)
             self._charts[dashboard_id] = found
         return self._charts[dashboard_id]
@@ -207,8 +255,12 @@ class Context:
 
 
 def summary(card):
-    return {"id": card["id"], "name": card.get("name"), "display": card.get("display"),
-            "description": card.get("description")}
+    return {
+        "id": card["id"],
+        "name": card.get("name"),
+        "display": card.get("display"),
+        "description": card.get("description"),
+    }
 
 
 def list_charts(ctx, dashboard_id):
@@ -232,7 +284,9 @@ def propose_change(ctx, chart_id, field, new_value):
     if field == "display":
         new_value = new_value.lower()
         if new_value not in ALLOWED_DISPLAY:
-            return {"error": f"'{new_value}' is not a known chart type. Use one of: {', '.join(sorted(ALLOWED_DISPLAY))}."}
+            return {
+                "error": f"'{new_value}' is not a known chart type. Use one of: {', '.join(sorted(ALLOWED_DISPLAY))}."
+            }
     if field == "name" and not new_value:
         return {"error": "A chart title cannot be empty."}
     card = m.get_card(chart_id)
@@ -241,16 +295,42 @@ def propose_change(ctx, chart_id, field, new_value):
         return {"error": f"The chart's {field} is already '{new_value}'."}
     pid = uuid.uuid4().hex[:8]
     warnings = display_warnings(card, new_value) if field == "display" else []
-    ctx.proposals[pid] = {"id": pid, "user_id": ctx.user_id, "chart_id": chart_id, "field": field, "warnings": warnings,
-                          "dashboard_id": ctx.dashboard_of(chart_id), "chart_name": card.get("name"),
-                          "old": old, "new": new_value, "status": "pending"}
-    return {"status": "proposal_saved", "proposal_id": pid, "chart_id": chart_id, "field": field,
-            "from": old, "to": new_value, "note": "Nothing has changed. Waiting for the user to approve."}
+    ctx.proposals[pid] = {
+        "id": pid,
+        "user_id": ctx.user_id,
+        "chart_id": chart_id,
+        "field": field,
+        "warnings": warnings,
+        "dashboard_id": ctx.dashboard_of(chart_id),
+        "chart_name": card.get("name"),
+        "old": old,
+        "new": new_value,
+        "status": "pending",
+    }
+    return {
+        "status": "proposal_saved",
+        "proposal_id": pid,
+        "chart_id": chart_id,
+        "field": field,
+        "from": old,
+        "to": new_value,
+        "note": "Nothing has changed. Waiting for the user to approve.",
+    }
 
 
 # ---------------------------------------------------------------- layout (positions on the 24-column grid)
-EDIT_KEYS = ("id", "card_id", "row", "col", "size_x", "size_y", "parameter_mappings", "series",
-             "visualization_settings", "dashboard_tab_id")
+EDIT_KEYS = (
+    "id",
+    "card_id",
+    "row",
+    "col",
+    "size_x",
+    "size_y",
+    "parameter_mappings",
+    "series",
+    "visualization_settings",
+    "dashboard_tab_id",
+)
 TAB_KEYS = ("id", "name", "position", "entity_id")
 
 
@@ -272,7 +352,7 @@ def clean_dashcards(dashcards):
     out = []
     for dc in dashcards:
         item = {k: dc[k] for k in EDIT_KEYS if k in dc}
-        for optional in ("series", "dashboard_tab_id"):        # empty values are the default; leaving them out is safer
+        for optional in ("series", "dashboard_tab_id"):  # empty values are the default; leaving them out is safer
             if item.get(optional) in (None, []):
                 item.pop(optional, None)
         out.append(item)
@@ -340,8 +420,12 @@ def signature(dashcards):
 
 
 def _overlap(a, b):
-    return (a["col"] < b["col"] + b["size_x"] and b["col"] < a["col"] + a["size_x"]
-            and a["row"] < b["row"] + b["size_y"] and b["row"] < a["row"] + a["size_y"])
+    return (
+        a["col"] < b["col"] + b["size_x"]
+        and b["col"] < a["col"] + a["size_x"]
+        and a["row"] < b["row"] + b["size_y"]
+        and b["row"] < a["row"] + a["size_y"]
+    )
 
 
 def apply_layout(dashcards, target_id, action):
@@ -359,12 +443,22 @@ def apply_layout(dashcards, target_id, action):
         t["row"], t["col"] = 0, 0
     elif action in ("move_up", "move_down"):
         if action == "move_up":
-            above = [o for o in same_tab_others if o["row"] + o["size_y"] <= t["row"]
-                     and o["col"] < t["col"] + t["size_x"] and t["col"] < o["col"] + o["size_x"]]
+            above = [
+                o
+                for o in same_tab_others
+                if o["row"] + o["size_y"] <= t["row"]
+                and o["col"] < t["col"] + t["size_x"]
+                and t["col"] < o["col"] + o["size_x"]
+            ]
             t["row"] = max(above, key=lambda o: o["row"] + o["size_y"])["row"] if above else max(0, t["row"] - 4)
         else:
-            below = [o for o in same_tab_others if o["row"] >= t["row"] + t["size_y"]
-                     and o["col"] < t["col"] + t["size_x"] and t["col"] < o["col"] + o["size_x"]]
+            below = [
+                o
+                for o in same_tab_others
+                if o["row"] >= t["row"] + t["size_y"]
+                and o["col"] < t["col"] + t["size_x"]
+                and t["col"] < o["col"] + o["size_x"]
+            ]
             t["row"] = min(below, key=lambda o: o["row"])["row"] + 1 if below else t["row"] + 4
     elif action == "move_left":
         t["col"] = max(0, t["col"] - 6)
@@ -422,12 +516,27 @@ def propose_layout(ctx, chart_id, action):
     if old_txt == new_txt and signature(after) == signature(dash["dashcards"]):
         return {"error": "That would not change anything (the chart is already there, or at its limit)."}
     pid = uuid.uuid4().hex[:8]
-    ctx.proposals[pid] = {"id": pid, "user_id": ctx.user_id, "kind": "layout", "chart_id": chart_id, "field": "layout",
-                          "dashboard_id": dashboard_id, "chart_name": (dc.get("card") or {}).get("name"),
-                          "layout_action": action, "old_sig": signature(dash["dashcards"]),
-                          "old": old_txt, "new": new_txt, "status": "pending"}
-    return {"status": "proposal_saved", "proposal_id": pid, "from": old_txt, "to": new_txt,
-            "note": "Nothing has changed. Waiting for the user to approve."}
+    ctx.proposals[pid] = {
+        "id": pid,
+        "user_id": ctx.user_id,
+        "kind": "layout",
+        "chart_id": chart_id,
+        "field": "layout",
+        "dashboard_id": dashboard_id,
+        "chart_name": (dc.get("card") or {}).get("name"),
+        "layout_action": action,
+        "old_sig": signature(dash["dashcards"]),
+        "old": old_txt,
+        "new": new_txt,
+        "status": "pending",
+    }
+    return {
+        "status": "proposal_saved",
+        "proposal_id": pid,
+        "from": old_txt,
+        "to": new_txt,
+        "note": "Nothing has changed. Waiting for the user to approve.",
+    }
 
 
 def add_dashcard(dashcards, card_id, like=None):
@@ -438,30 +547,50 @@ def add_dashcard(dashcards, card_id, like=None):
     bottom = max([c["row"] + c["size_y"] for c in same_tab], default=0)
     sx = min(GRID, (like or {}).get("size_x", 12))
     sy = (like or {}).get("size_y", 6)
-    mappings = [dict(pm, card_id=card_id) for pm in (like or {}).get("parameter_mappings") or []]   # same filters as the source chart
-    new_card = {"id": -1, "card_id": card_id, "row": bottom, "col": 0, "size_x": sx, "size_y": sy,
-                "parameter_mappings": mappings, "series": [], "visualization_settings": {}}
+    mappings = [
+        dict(pm, card_id=card_id) for pm in (like or {}).get("parameter_mappings") or []
+    ]  # same filters as the source chart
+    new_card = {
+        "id": -1,
+        "card_id": card_id,
+        "row": bottom,
+        "col": 0,
+        "size_x": sx,
+        "size_y": sy,
+        "parameter_mappings": mappings,
+        "series": [],
+        "visualization_settings": {},
+    }
     if tab_id is not None:
         new_card["dashboard_tab_id"] = tab_id
     cards.append(new_card)
     return cards
 
 
-def propose_duplicate_chart(ctx, chart_id, new_title=None, new_display=None, new_sql=None, explain=None, is_new_chart=False):
+def propose_duplicate_chart(
+    ctx, chart_id, new_title=None, new_display=None, new_sql=None, explain=None, is_new_chart=False
+):
     dashboard_id = ctx.dashboard_of(chart_id)
     if dashboard_id is None:
         return {"error": "That chart is not on one of the user's dashboards."}
     new_display = (new_display or "").strip().lower() or None
     if new_display and new_display not in ALLOWED_DISPLAY:
-        return {"error": f"'{new_display}' is not a known chart type. Use one of: {', '.join(sorted(ALLOWED_DISPLAY))}."}
+        return {
+            "error": f"'{new_display}' is not a known chart type. Use one of: {', '.join(sorted(ALLOWED_DISPLAY))}."
+        }
     card = m.get_card(chart_id)
     title = (new_title or "").strip() or f"Copy of {card.get('name')}"
     display = new_display or card.get("display")
     new_sql = (new_sql or "").strip() or None
     if is_new_chart and not new_sql:
-        return {"error": ("A new chart needs its own data, and the user has not said what it should show. Do NOT guess. Ask the user ONE short "
-                          "question: what should the chart show (what to count or add up, grouped by what)? Offer 2 or 3 concrete options "
-                          "based on the columns from get_schema. Then call this tool again with new_sql.")}
+        return {
+            "error": (
+                "A new chart needs its own data, and the user has not said what it should show. "
+                "Do NOT guess. Ask the user ONE short "
+                "question: what should the chart show (what to count or add up, grouped by what)? Offer 2 or 3 concrete options "
+                "based on the columns from get_schema. Then call this tool again with new_sql."
+            )
+        }
     if new_sql:
         old = native_sql(card)
         if old is None:
@@ -472,16 +601,30 @@ def propose_duplicate_chart(ctx, chart_id, new_title=None, new_display=None, new
             return {"error": err}
     dash = ctx.dashboard(dashboard_id)
     pid = uuid.uuid4().hex[:8]
-    ctx.proposals[pid] = {"id": pid, "user_id": ctx.user_id, "kind": "duplicate_chart", "chart_id": chart_id,
-                          "field": "duplicate", "dashboard_id": dashboard_id, "chart_name": card.get("name"),
-                          "new_title": title, "new_display": display, "old_sig": signature(dash["dashcards"]),
-                          "new_sql": new_sql, "explain": (explain or "").strip()[:300],
-                          "warnings": display_warnings(card, display) if display != card.get("display") and not new_sql else [],
-                          "old": "Does not exist yet",
-                          "new": f'A new chart "{title}" ({display}) added at the bottom of the dashboard',
-                          "status": "pending"}
-    return {"status": "proposal_saved", "proposal_id": pid, "to": ctx.proposals[pid]["new"],
-            "note": "Nothing has changed. Waiting for the user to approve."}
+    ctx.proposals[pid] = {
+        "id": pid,
+        "user_id": ctx.user_id,
+        "kind": "duplicate_chart",
+        "chart_id": chart_id,
+        "field": "duplicate",
+        "dashboard_id": dashboard_id,
+        "chart_name": card.get("name"),
+        "new_title": title,
+        "new_display": display,
+        "old_sig": signature(dash["dashcards"]),
+        "new_sql": new_sql,
+        "explain": (explain or "").strip()[:300],
+        "warnings": display_warnings(card, display) if display != card.get("display") and not new_sql else [],
+        "old": "Does not exist yet",
+        "new": f'A new chart "{title}" ({display}) added at the bottom of the dashboard',
+        "status": "pending",
+    }
+    return {
+        "status": "proposal_saved",
+        "proposal_id": pid,
+        "to": ctx.proposals[pid]["new"],
+        "note": "Nothing has changed. Waiting for the user to approve.",
+    }
 
 
 def propose_duplicate_dashboard(ctx, dashboard_id=None, new_name=None):
@@ -490,18 +633,32 @@ def propose_duplicate_dashboard(ctx, dashboard_id=None, new_name=None):
     dash = ctx.dashboard(dashboard_id)
     name = (new_name or "").strip() or f"Copy of {dash.get('name')}"
     pid = uuid.uuid4().hex[:8]
-    ctx.proposals[pid] = {"id": pid, "user_id": ctx.user_id, "kind": "duplicate_dashboard", "chart_id": 0,
-                          "field": "duplicate", "dashboard_id": dashboard_id, "chart_name": "New dashboard",
-                          "new_title": name, "old": "Does not exist yet",
-                          "new": f'A new dashboard "{name}": a full copy with its own copies of the charts',
-                          "status": "pending"}
-    return {"status": "proposal_saved", "proposal_id": pid, "to": ctx.proposals[pid]["new"],
-            "note": "Nothing has changed. Waiting for the user to approve."}
+    ctx.proposals[pid] = {
+        "id": pid,
+        "user_id": ctx.user_id,
+        "kind": "duplicate_dashboard",
+        "chart_id": 0,
+        "field": "duplicate",
+        "dashboard_id": dashboard_id,
+        "chart_name": "New dashboard",
+        "new_title": name,
+        "old": "Does not exist yet",
+        "new": f'A new dashboard "{name}": a full copy with its own copies of the charts',
+        "status": "pending",
+    }
+    return {
+        "status": "proposal_saved",
+        "proposal_id": pid,
+        "to": ctx.proposals[pid]["new"],
+        "note": "Nothing has changed. Waiting for the user to approve.",
+    }
 
 
 # ---------------------------------------------------------------- SQL charts
-QB_MESSAGE = ("This chart is built with the query builder, so its data cannot be edited yet. "
-              "Its title, chart type and position can still be changed.")
+QB_MESSAGE = (
+    "This chart is built with the query builder, so its data cannot be edited yet. "
+    "Its title, chart type and position can still be changed."
+)
 
 
 def native_sql(card):
@@ -566,9 +723,15 @@ def get_schema(ctx, dashboard_id):
     for db, names in dashboard_tables(ctx, dashboard_id).items():
         for t in m.db_metadata(db).get("tables", []):
             if (t.get("name") or "").lower() in names:
-                out.append({"table": t["name"], "columns": [
-                    {"name": f.get("name"), "type": str(f.get("base_type", "")).replace("type/", "")}
-                    for f in t.get("fields", [])]})
+                out.append(
+                    {
+                        "table": t["name"],
+                        "columns": [
+                            {"name": f.get("name"), "type": str(f.get("base_type", "")).replace("type/", "")}
+                            for f in t.get("fields", [])
+                        ],
+                    }
+                )
     if not out:
         return {"error": "No SQL charts on this dashboard, so there are no tables to list."}
     return {"dashboard_id": dashboard_id, "tables": out}
@@ -590,11 +753,25 @@ def propose_sql(ctx, chart_id, new_sql, explain=None):
     if err:
         return {"error": err}
     pid = uuid.uuid4().hex[:8]
-    ctx.proposals[pid] = {"id": pid, "user_id": ctx.user_id, "kind": "sql", "chart_id": chart_id, "field": "sql",
-                          "dashboard_id": dashboard_id, "chart_name": card.get("name"), "old": old, "new": new_sql,
-                          "explain": (explain or "").strip()[:300], "warnings": [], "status": "pending"}
-    return {"status": "proposal_saved", "proposal_id": pid,
-            "note": "Nothing has changed. Waiting for the user to approve."}
+    ctx.proposals[pid] = {
+        "id": pid,
+        "user_id": ctx.user_id,
+        "kind": "sql",
+        "chart_id": chart_id,
+        "field": "sql",
+        "dashboard_id": dashboard_id,
+        "chart_name": card.get("name"),
+        "old": old,
+        "new": new_sql,
+        "explain": (explain or "").strip()[:300],
+        "warnings": [],
+        "status": "pending",
+    }
+    return {
+        "status": "proposal_saved",
+        "proposal_id": pid,
+        "note": "Nothing has changed. Waiting for the user to approve.",
+    }
 
 
 # ---------------------------------------------------------------- warnings for chart types that do not fit
@@ -616,7 +793,9 @@ def display_warnings(card, display):
     out = []
     if display == "scalar":
         if len(meta) > 1:
-            out.append(f"A number tile shows a single value, but this chart has {len(meta)} columns. Only the first value would show.")
+            out.append(
+                f"A number tile shows a single value, but this chart has {len(meta)} columns. Only the first value would show."
+            )
         return out
     if len(meta) < 2:
         return [f"A {display} chart needs at least two columns (a category and a number). This chart has {len(meta)}."]
@@ -627,7 +806,10 @@ def display_warnings(card, display):
     if "number" not in kinds:
         out.append("This chart has no numeric column, so a {} chart will have nothing to measure.".format(display))
     if display in ("line", "area") and kinds[0] == "text":
-        out.append("A line joins points in order. Over text categories (not dates or numbers) it can mislead, and a bar chart may read better.")
+        out.append(
+            "A line joins points in order. Over text categories (not dates or numbers) it can mislead, "
+            "and a bar chart may read better."
+        )
     if display in ("funnel", "waterfall") and kinds[0] != "text":
         out.append(f"A {display} chart works best with steps or categories in the first column.")
     if display == "pie":
@@ -682,7 +864,10 @@ def build_default(dashboard_id, param, new_value):
     if known:
         match = next((k for k in known if k.lower() == value.lower()), None)
         if match is None:
-            return None, f"'{value}' is not a value of the {param.get('name')} filter. Some values: {', '.join(known[:15])}."
+            return (
+                None,
+                f"'{value}' is not a value of the {param.get('name')} filter. Some values: {', '.join(known[:15])}.",
+            )
         value = match
     return [value], None
 
@@ -717,19 +902,43 @@ def propose_filter(ctx, dashboard_id, filter_name, new_value):
     if old == new:
         return {"error": f"The {param.get('name')} filter is already set to {new or 'all values'}."}
     pid = uuid.uuid4().hex[:8]
-    ctx.proposals[pid] = {"id": pid, "user_id": ctx.user_id, "kind": "filter", "chart_id": 0, "field": "filter",
-                          "param_id": param["id"], "dashboard_id": dashboard_id,
-                          "chart_name": f"{param.get('name')} filter", "old": old or "All values",
-                          "new": new or "All values", "new_default": default, "status": "pending"}
-    return {"status": "proposal_saved", "proposal_id": pid, "filter": param.get("name"),
-            "from": old or "all values", "to": new or "all values",
-            "note": "Nothing has changed. Waiting for the user to approve."}
+    ctx.proposals[pid] = {
+        "id": pid,
+        "user_id": ctx.user_id,
+        "kind": "filter",
+        "chart_id": 0,
+        "field": "filter",
+        "param_id": param["id"],
+        "dashboard_id": dashboard_id,
+        "chart_name": f"{param.get('name')} filter",
+        "old": old or "All values",
+        "new": new or "All values",
+        "new_default": default,
+        "status": "pending",
+    }
+    return {
+        "status": "proposal_saved",
+        "proposal_id": pid,
+        "filter": param.get("name"),
+        "from": old or "all values",
+        "to": new or "all values",
+        "note": "Nothing has changed. Waiting for the user to approve.",
+    }
 
 
-TOOLS = {"list_charts": list_charts, "get_chart": get_chart, "propose_change": propose_change,
-         "get_sql": get_sql, "get_schema": get_schema, "propose_sql": propose_sql,
-         "list_filters": list_filters, "propose_filter": propose_filter, "propose_layout": propose_layout,
-         "propose_duplicate_chart": propose_duplicate_chart, "propose_duplicate_dashboard": propose_duplicate_dashboard}
+TOOLS = {
+    "list_charts": list_charts,
+    "get_chart": get_chart,
+    "propose_change": propose_change,
+    "get_sql": get_sql,
+    "get_schema": get_schema,
+    "propose_sql": propose_sql,
+    "list_filters": list_filters,
+    "propose_filter": propose_filter,
+    "propose_layout": propose_layout,
+    "propose_duplicate_chart": propose_duplicate_chart,
+    "propose_duplicate_dashboard": propose_duplicate_dashboard,
+}
 
 
 def run_tool(ctx, name, args):

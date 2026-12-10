@@ -1,0 +1,8 @@
+# For developers: the app's packages plus the tools that format, check and test the code.
+#   python -m pip install -r requirements-dev.txt
+-r requirements.txt
+black==26.12.0
+isort==9.0.2
+flake8==7.5.0
+flake8-bugbear==26.12.10
+pytest==9.2.0

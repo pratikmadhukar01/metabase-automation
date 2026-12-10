@@ -2,6 +2,7 @@
 
 The web layer (app.py) only turns requests into calls to this class.
 """
+
 import time
 
 import actions
@@ -9,15 +10,23 @@ import metabase as m
 import security
 import tools
 
-CHAT_LIMIT = 30        # chat messages per user per 10 minutes
-LOGIN_LIMIT = 5        # failed logins per username per minute, then locked for that minute
-FIELD_LABEL = {"display": "chart type", "name": "title", "description": "description", "filter": "dashboard filter", "layout": "layout", "duplicate": "copy", "sql": "SQL query"}
+CHAT_LIMIT = 30  # chat messages per user per 10 minutes
+LOGIN_LIMIT = 5  # failed logins per username per minute, then locked for that minute
+FIELD_LABEL = {
+    "display": "chart type",
+    "name": "title",
+    "description": "description",
+    "filter": "dashboard filter",
+    "layout": "layout",
+    "duplicate": "copy",
+    "sql": "SQL query",
+}
 
 
 class ServiceError(Exception):
     """An error with an HTTP-style status the web layer can pass on."""
 
-    def __init__(self, status, message):
+    def __init__(self, status, message):  # noqa: B042  (str(error) is the plain message on purpose)
         super().__init__(message)
         self.status = status
         self.message = message
@@ -27,20 +36,41 @@ def public(p):
     """What the front end is allowed to see about a proposal."""
     label = FIELD_LABEL.get(p["field"], p["field"])
     return {
-        "id": p["id"], "kind": p.get("kind", "chart"), "dashboard_id": p["dashboard_id"], "chart_id": p["chart_id"], "draft_id": p.get("draft_id"),
-        "chart_name": p.get("chart_name"), "field": p["field"], "field_label": label, "old": p["old"], "new": p["new"],
-        "status": p["status"], "created_at": p.get("created_at"), "warnings": p.get("warnings") or [], "new_dashboard_id": p.get("new_dashboard_id"),
-        "explain": p.get("explain"), "new_sql": p.get("new_sql"),
-        "summary": (f'{p.get("chart_name")}: {p.get("explain") or "the SQL query changes"}' if p.get("kind") == "sql" else
-                    f'{p.get("chart_name")}: {p["new"]}' if p.get("kind") in ("duplicate_chart", "duplicate_dashboard") else
-                    f'{p.get("chart_name")}: "{p["old"]}" -> "{p["new"]}"' if p.get("kind") in ("filter", "layout") else
-                    f'{p.get("chart_name") or "Chart " + str(p["chart_id"])}: {label} "{p["old"]}" -> "{p["new"]}"'),
+        "id": p["id"],
+        "kind": p.get("kind", "chart"),
+        "dashboard_id": p["dashboard_id"],
+        "chart_id": p["chart_id"],
+        "draft_id": p.get("draft_id"),
+        "chart_name": p.get("chart_name"),
+        "field": p["field"],
+        "field_label": label,
+        "old": p["old"],
+        "new": p["new"],
+        "status": p["status"],
+        "created_at": p.get("created_at"),
+        "warnings": p.get("warnings") or [],
+        "new_dashboard_id": p.get("new_dashboard_id"),
+        "explain": p.get("explain"),
+        "new_sql": p.get("new_sql"),
+        "summary": (
+            f'{p.get("chart_name")}: {p.get("explain") or "the SQL query changes"}'
+            if p.get("kind") == "sql"
+            else (
+                f'{p.get("chart_name")}: {p["new"]}'
+                if p.get("kind") in ("duplicate_chart", "duplicate_dashboard")
+                else (
+                    f'{p.get("chart_name")}: "{p["old"]}" -> "{p["new"]}"'
+                    if p.get("kind") in ("filter", "layout")
+                    else f'{p.get("chart_name") or "Chart " + str(p["chart_id"])}: {label} "{p["old"]}" -> "{p["new"]}"'
+                )
+            )
+        ),
     }
 
 
 class Service:
     def __init__(self, store):
-        self.store = store        # login failures and chat counts live in the database, so limits survive restarts
+        self.store = store  # login failures and chat counts live in the database, so limits survive restarts
 
     # ---------- login ----------
     def login(self, username, password):
@@ -71,7 +101,7 @@ class Service:
 
     def _mine(self, user_id, proposal_id, allowed_status):
         p = self.store.get_proposal(proposal_id)
-        if not p or p["user_id"] != user_id:                 # same answer for "missing" and "not yours"
+        if not p or p["user_id"] != user_id:  # same answer for "missing" and "not yours"
             raise ServiceError(404, "Proposal not found.")
         if p["status"] not in allowed_status:
             raise ServiceError(409, f"This proposal is already {p['status']}.")
@@ -82,12 +112,16 @@ class Service:
         if not isinstance(entity_id, int) or isinstance(entity_id, bool):
             raise ServiceError(400, "entityId must be a number.")
         if entity_type == "dashboard":
-            if not any(k in actions.DASH_KINDS and i == entity_id for k, i in self.store.pending_drafts(user_id)):   # a draft dashboard under review
+            if not any(
+                k in actions.DASH_KINDS and i == entity_id for k, i in self.store.pending_drafts(user_id)
+            ):  # a draft dashboard under review
                 self.require_dashboard(user_id, entity_id)
             m.publish_dashboard(entity_id)
             return m.sign_token("dashboard", entity_id)
         if entity_type == "question":
-            if ("chart", entity_id) not in self.store.pending_drafts(user_id) and not self.context(user_id).owns_chart(entity_id):
+            if ("chart", entity_id) not in self.store.pending_drafts(user_id) and not self.context(user_id).owns_chart(
+                entity_id
+            ):
                 raise ServiceError(403, "You do not have access to that chart.")
             return m.sign_token("question", entity_id)
         raise ServiceError(400, "Unknown entityType.")
@@ -106,8 +140,9 @@ class Service:
         """Same as propose, for a dashboard filter: the preview is a draft copy of the whole dashboard."""
         self.require_dashboard(user_id, dashboard_id)
         ctx = self.context(user_id, [dashboard_id])
-        res = tools.run_tool(ctx, "propose_filter",
-                             {"dashboard_id": dashboard_id, "filter_name": filter_name, "new_value": new_value})
+        res = tools.run_tool(
+            ctx, "propose_filter", {"dashboard_id": dashboard_id, "filter_name": filter_name, "new_value": new_value}
+        )
         if "error" in res:
             raise ServiceError(400, res["error"])
         return self._start_preview(user_id, dashboard_id, ctx.proposals[res["proposal_id"]], request_text)
@@ -130,12 +165,32 @@ class Service:
             raise ServiceError(400, res["error"])
         return self._start_preview(user_id, dashboard_id, ctx.proposals[res["proposal_id"]], request_text)
 
-    def propose_duplicate_chart(self, user_id, dashboard_id, chart_id, new_title=None, new_display=None, request_text="",
-                                new_sql=None, explain=None, is_new_chart=False):
+    def propose_duplicate_chart(
+        self,
+        user_id,
+        dashboard_id,
+        chart_id,
+        new_title=None,
+        new_display=None,
+        request_text="",
+        new_sql=None,
+        explain=None,
+        is_new_chart=False,
+    ):
         self.require_dashboard(user_id, dashboard_id)
         ctx = self.context(user_id, [dashboard_id])
-        res = tools.run_tool(ctx, "propose_duplicate_chart", {"chart_id": chart_id, "new_title": new_title, "new_display": new_display,
-                                                              "new_sql": new_sql, "explain": explain, "is_new_chart": is_new_chart})
+        res = tools.run_tool(
+            ctx,
+            "propose_duplicate_chart",
+            {
+                "chart_id": chart_id,
+                "new_title": new_title,
+                "new_display": new_display,
+                "new_sql": new_sql,
+                "explain": explain,
+                "is_new_chart": is_new_chart,
+            },
+        )
         if "error" in res:
             raise ServiceError(400, res["error"])
         return self._start_preview(user_id, dashboard_id, ctx.proposals[res["proposal_id"]], request_text)
@@ -160,18 +215,23 @@ class Service:
         except m.QueryFailed as e:
             raise ServiceError(400, f"The new SQL does not run: {e}")
         except m.MetabaseError as e:
-            print(f"PREVIEW FAILED ({p.get('kind', 'chart')} proposal): {e}")       # full Metabase error, for the developer
+            print(f"PREVIEW FAILED ({p.get('kind', 'chart')} proposal): {e}")  # full Metabase error, for the developer
             raise ServiceError(502, f"Could not build the preview: {e}")
         self.store.save_proposal(p)
-        self.store.audit("proposed", user_id, dashboard_id, p["id"],
-                         {"kind": p.get("kind") or "chart", "request": (request_text or "")[:500]})
+        self.store.audit(
+            "proposed",
+            user_id,
+            dashboard_id,
+            p["id"],
+            {"kind": p.get("kind") or "chart", "request": (request_text or "")[:500]},
+        )
         return p
 
     def _close(self, p, status):
         try:
             actions.discard_draft(p)
         except m.MetabaseError:
-            pass                                             # draft already gone; still close the proposal
+            pass  # draft already gone; still close the proposal
         p["status"] = status
         p["decided_at"] = time.time()
         self.store.update_proposal(p)
@@ -193,7 +253,7 @@ class Service:
         if out["status"] == "stale":
             self._close(p, "stale")
             raise ServiceError(409, out["message"])
-        if p.get("kind") == "duplicate_dashboard":              # the copy now belongs to this user
+        if p.get("kind") == "duplicate_dashboard":  # the copy now belongs to this user
             self.store.add_dashboard(user_id, p["new_dashboard_id"], p["new_title"])
         p["decided_at"] = time.time()
         self.store.update_proposal(p)
@@ -207,8 +267,11 @@ class Service:
                 current = p["new"]
             elif p.get("kind") in ("layout", "duplicate_chart"):
                 if not actions.layout_matches(p):
-                    raise ServiceError(409, "This dashboard was rearranged again after your update, so Undo would overwrite "
-                                            "newer edits. Please change it manually.")
+                    raise ServiceError(
+                        409,
+                        "This dashboard was rearranged again after your update, so Undo would overwrite "
+                        "newer edits. Please change it manually.",
+                    )
                 current = p["new"]
             elif p.get("kind") == "filter":
                 current = actions.current_filter_text(p)
@@ -217,8 +280,11 @@ class Service:
             else:
                 current = m.get_card(p["chart_id"]).get(p["field"])
             if current != p["new"]:
-                raise ServiceError(409, "This was changed again after your update, so Undo would overwrite "
-                                        "newer edits. Please change it manually.")
+                raise ServiceError(
+                    409,
+                    "This was changed again after your update, so Undo would overwrite "
+                    "newer edits. Please change it manually.",
+                )
             actions.undo(p)
         except tools.LayoutValidationError as e:
             raise ServiceError(400, str(e))
@@ -267,7 +333,7 @@ class Service:
             raise ServiceError(400, "Please type a message.")
         if len(message) > 2000:
             raise ServiceError(400, "That message is too long.")
-        if self.store.rate_count("chat", user_id, 600) >= CHAT_LIMIT:      # protects the Gemini bill
+        if self.store.rate_count("chat", user_id, 600) >= CHAT_LIMIT:  # protects the Gemini bill
             raise ServiceError(429, "You are sending messages too fast. Please wait a few minutes.")
         self.store.rate_add("chat", user_id)
         self.store.add_message(user_id, dashboard_id, "user", message)
@@ -275,8 +341,17 @@ class Service:
         result = agent.handle(self, user_id, dashboard_id, message)
         self.store.add_message(user_id, dashboard_id, "assistant", result["reply"])
         p = result.get("proposal")
-        self.store.save_trace(user_id, dashboard_id, message, result["reply"], result.get("steps"),
-                              "error" if result.get("error") else "proposal" if p else "answer",
-                              model=result.get("model"), proposal_id=p["id"] if p else None, error=result.get("error"),
-                              latency_ms=int((time.time() - started) * 1000), usage=result.get("usage"))
+        self.store.save_trace(
+            user_id,
+            dashboard_id,
+            message,
+            result["reply"],
+            result.get("steps"),
+            "error" if result.get("error") else "proposal" if p else "answer",
+            model=result.get("model"),
+            proposal_id=p["id"] if p else None,
+            error=result.get("error"),
+            latency_ms=int((time.time() - started) * 1000),
+            usage=result.get("usage"),
+        )
         return {"reply": result["reply"], "proposal": public(result["proposal"]) if result.get("proposal") else None}

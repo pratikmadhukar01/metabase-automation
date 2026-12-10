@@ -20,8 +20,8 @@ class FakeModel:
     def __init__(self, script):
         self.script, self.system, self.history, self.results = list(script), None, None, []
 
-    def start(self, system, history):
-        self.system, self.history = system, history
+    def start(self, system, history, declarations=None):
+        self.system, self.history, self.declarations = system, history, declarations
         return self
 
     def first(self):

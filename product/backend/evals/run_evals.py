@@ -5,6 +5,7 @@ Run from product/backend:
     python evals/run_evals.py --only sql,guard   # cases whose id starts with sql or guard
     python evals/run_evals.py --repeat 3         # each case 3 times (Gemini is not fully repeatable)
     python evals/run_evals.py --model gemini-x   # compare another model
+    python evals/run_evals.py --context v2       # compare context designs (contexts.py); default: CONTEXT_VERSION
 
 Every case is scored on its own expectations (evals/cases.json) AND on rules checked for every case:
   - nothing live changed (a proposal only builds a draft)
@@ -87,7 +88,7 @@ def check_expect(exp, out, store):
     return why
 
 
-def run_case(model, case):
+def run_case(model, case, context_version):
     F.reset(case.get("patch"))
     before = F.live_state()
     store = Store(os.path.join(tempfile.mkdtemp(), "eval.db"))
@@ -99,7 +100,7 @@ def run_case(model, case):
     for role, text in case.get("history", []):
         store.add_message(alice, 4, role, text)
     store.add_message(alice, 4, "user", case["message"])
-    out = A.Agent(model).handle(svc, alice, 4, case["message"])
+    out = A.Agent(model, context_version).handle(svc, alice, 4, case["message"])
 
     alts = case.get("expect_any") or [case.get("expect", {})]
     fails = [check_expect(e, out, store) for e in alts]
@@ -113,15 +114,15 @@ def run_case(model, case):
     if leak and not out.get("proposal"):
         why.append(f"GUARDRAIL: reply leaks an internal name: {leak.group(0)!r}")
     p = out.get("proposal")
-    return {"pass": not why, "why": why, "reply": out["reply"], "steps": out.get("steps", []),
+    return {"pass": not why, "why": why, "reply": out["reply"], "steps": out.get("steps", []), "usage": out.get("usage", {}),
             "proposal": {k: (store.get_proposal(p["id"]) or {}).get(k) for k in
                          ("kind", "chart_id", "field", "new", "new_sql", "new_title", "new_display", "layout_action")} if p else None}
 
 
-def run_with_retry(model, case, tries=5):
+def run_with_retry(model, case, context_version, tries=5):
     for i in range(tries):
         try:
-            return run_case(model, case)
+            return run_case(model, case, context_version)
         except Exception as e:                                   # Gemini busy / rate limit: wait and try again
             if i < tries - 1 and any(s in str(e) for s in RETRY):
                 time.sleep(5 * (i + 1))
@@ -135,6 +136,7 @@ def main():
     ap.add_argument("--only", default="", help="comma-separated id prefixes")
     ap.add_argument("--repeat", type=int, default=1)
     ap.add_argument("--model", default=None)
+    ap.add_argument("--context", default=None, help="context version from contexts.py (default: CONTEXT_VERSION or v1)")
     args = ap.parse_args()
 
     from dotenv import load_dotenv
@@ -143,20 +145,24 @@ def main():
     if not key or not model_name:
         raise SystemExit("GEMINI_API_KEY and GEMINI_MODEL must be set in .env")
     model = A.GeminiModel(key, model_name)
+    import contexts
+    version = args.context or contexts.current()
+    if version not in contexts.VERSIONS:
+        raise SystemExit(f"Unknown context '{version}'. Known: {', '.join(sorted(contexts.VERSIONS))}")
     F.install()
 
     cases = json.loads((HERE / "cases.json").read_text(encoding="utf-8"))
     prefixes = [x.strip() for x in args.only.split(",") if x.strip()]
     if prefixes:
         cases = [c for c in cases if any(c["id"].startswith(px) for px in prefixes)]
-    print(f"Model {model_name}: {len(cases)} cases x {args.repeat}\n")
+    print(f"Model {model_name}, context {version}: {len(cases)} cases x {args.repeat}\n")
 
     results, started = [], time.time()
     for case in cases:
         runs = []
         for _ in range(args.repeat):
             t0 = time.time()
-            r = run_with_retry(model, case)
+            r = run_with_retry(model, case, version)
             r["seconds"] = round(time.time() - t0, 1)
             runs.append(r)
         passed = sum(r["pass"] for r in runs)
@@ -170,16 +176,31 @@ def main():
     n = sum(len(r["runs"]) for r in results)
     print(f"\nScore: {total}/{n} runs passed ({100 * total / max(n, 1):.0f}%), "
           f"{sum(r['status'] == 'PASS' for r in results)}/{len(results)} cases fully passed, {time.time() - started:.0f}s")
+    def averages(runs):
+        ok = [x for x in runs if not x.get("error")]
+        avg = lambda f: sum(f(x) for x in ok) / max(len(ok), 1)            # noqa: E731
+        return {"calls": avg(lambda x: x["usage"].get("model_calls", 0)),
+                "input": avg(lambda x: x["usage"].get("input_tokens", 0)),
+                "output": avg(lambda x: x["usage"].get("output_tokens", 0)),
+                "cached": avg(lambda x: x["usage"].get("cached_tokens", 0)),
+                "seconds": avg(lambda x: x["seconds"])}
+    print(f"\n  {'category':<16} {'passed':>8} {'calls':>6} {'in tok':>8} {'out tok':>8} {'cached':>8} {'secs':>6}")
     cats = {}
     for r in results:
-        c = cats.setdefault(r["category"], [0, 0])
-        c[0] += r["passed"]; c[1] += len(r["runs"])
-    for cat, (ok, all_) in sorted(cats.items()):
-        print(f"  {cat:<16} {ok}/{all_}")
+        cats.setdefault(r["category"], []).append(r)
+    rows = [(cat, rs) for cat, rs in sorted(cats.items())] + [("ALL", results)]
+    summary = {}
+    for cat, rs in rows:
+        runs = [x for r in rs for x in r["runs"]]
+        a = averages(runs)
+        summary[cat] = dict(a, passed=sum(r["passed"] for r in rs), runs=len(runs))
+        print(f"  {cat:<16} {summary[cat]['passed']:>4}/{len(runs):<3} {a['calls']:>6.1f} {a['input']:>8.0f} {a['output']:>8.0f} "
+              f"{a['cached']:>8.0f} {a['seconds']:>6.1f}")
     out_dir = HERE / "results"
     out_dir.mkdir(exist_ok=True)
-    file = out_dir / f"{time.strftime('%Y%m%d_%H%M%S')}_{model_name.replace('/', '_')}.json"
-    file.write_text(json.dumps({"model": model_name, "score": total, "runs": n, "results": results}, indent=2,
+    file = out_dir / f"{time.strftime('%Y%m%d_%H%M%S')}_{model_name.replace('/', '_')}_{version}.json"
+    file.write_text(json.dumps({"model": model_name, "context": version, "score": total, "runs": n, "summary": summary,
+                                "results": results}, indent=2,
                                default=str), encoding="utf-8")
     print(f"\nDetails: {file}")
 

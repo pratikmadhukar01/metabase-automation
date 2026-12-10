@@ -278,5 +278,5 @@ class Service:
         self.store.save_trace(user_id, dashboard_id, message, result["reply"], result.get("steps"),
                               "error" if result.get("error") else "proposal" if p else "answer",
                               model=result.get("model"), proposal_id=p["id"] if p else None, error=result.get("error"),
-                              latency_ms=int((time.time() - started) * 1000))
+                              latency_ms=int((time.time() - started) * 1000), usage=result.get("usage"))
         return {"reply": result["reply"], "proposal": public(result["proposal"]) if result.get("proposal") else None}

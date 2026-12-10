@@ -183,10 +183,13 @@ class Store:
         return [dict(r._mapping, created_at=_secs(r.created_at)) for r in self._all(stmt)]
 
     def save_trace(self, user_id, dashboard_id, message, reply, steps, outcome, model=None, proposal_id=None, error=None,
-                   latency_ms=None):
+                   latency_ms=None, usage=None):
+        u = usage or {}
         return self._write(insert(agent_traces).values(
             user_id=user_id, metabase_dashboard_id=dashboard_id, message=message, reply=reply, steps=steps or [],
-            outcome=outcome, model=model, proposal_id=proposal_id, error=error, latency_ms=latency_ms, created_at=_dt())
+            outcome=outcome, model=model, proposal_id=proposal_id, error=error, latency_ms=latency_ms,
+            context_version=u.get("context_version"), model_calls=u.get("model_calls"), input_tokens=u.get("input_tokens"),
+            output_tokens=u.get("output_tokens"), cached_tokens=u.get("cached_tokens"), created_at=_dt())
         ).inserted_primary_key[0]
 
     def traces(self, limit=50, user_id=None):

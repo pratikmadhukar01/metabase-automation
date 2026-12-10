@@ -109,6 +109,7 @@ def check(url, label):
     t_err, t_answer, t_prop = store.traces(3)
     assert t_prop["outcome"] == "proposal" and t_prop["proposal_id"] and t_prop["model"] == "test-model"
     assert [s["tool"] for s in t_prop["steps"]] == ["get_chart", "propose_change"] and t_prop["latency_ms"] >= 0
+    assert t_prop["context_version"] == "v1" and t_prop["model_calls"] == 2 and t_answer["model_calls"] == 1
     assert t_answer["outcome"] == "answer" and t_answer["reply"] == "Which chart?"
     assert t_err["outcome"] == "error" and "quota" in t_err["error"] and "unavailable" in t_err["reply"]
     print(f"[{label}] 5 every chat turn leaves a trace: tools used, outcome, model, time, error")

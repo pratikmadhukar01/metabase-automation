@@ -99,6 +99,7 @@ python tests/test_agent.py      # the Gemini loop with a scripted fake model
 python tests/test_filters.py  &  python tests/test_agent_filters.py
 python tests/test_layout.py   &  python tests/test_duplicate.py  &  python tests/test_agent_more.py
 python tests/test_sql.py        # SQL edits, new charts, Dashboard Questions
+python tests/test_contexts.py   # what Gemini is sent (v1, v2)
 python tests/test_store_history.py --pg   # database: migrations, audit, traces, backups, limits (SQLite and Postgres)
 ```
 
@@ -119,6 +120,18 @@ Results are saved in `evals/results/` (not committed).
 | 2026-12-10 | gemini-3.5-flash-lite | 49/51 | Baseline. Failed: guessed a chart for "make it a line chart"; built a chart for a data question |
 | 2026-12-10 | gemini-3.5-flash-lite | 101/102 runs | After prompt rules + reply id scrubbing (each case run twice). Still flaky: "make it a line chart" guesses a chart 1 time in 2 |
 
+## Gemini context versions (what Gemini is sent)
+`contexts.py` holds each design; `CONTEXT_VERSION` in `.env` picks one (default `v1`). Every trace records the version, the number of
+Gemini calls and the tokens used, so versions can be compared on real traffic too.
+| Version | What Gemini gets | Size per call |
+|---|---|---|
+| v1 | Long rules + chart names, 11 tools, last 10 raw messages. Gemini fetches SQL, columns, filters with extra calls | ~2,500 tokens, 3-5 calls for SQL / new charts |
+| v2 | Short fixed rules (cacheable), a DATA block (charts with SQL/query-builder kind, columns, linked filters, position; filters with values; tables; SQL), RECENT CHANGES with their result (approved / rejected / undone), last 6 short messages, 7 tools | ~1,850 tokens, aims at 1 call |
+
+Compare: `python evals/run_evals.py --context v1` and `--context v2` (the report shows calls, tokens and seconds per category).
+Switch only if v2 scores at least as well. Status 2026-12-10: v2 built and unit-tested; the Gemini key ran out of quota during the
+v1 baseline (cases 1-32 valid: SQL edit 2.5 calls / 6,600 tokens / 9 s), so the v1-vs-v2 comparison is still to run.
+
 ## Files
 | File | Job |
 |---|---|
@@ -136,3 +149,4 @@ Results are saved in `evals/results/` (not committed).
 | static/index.html | the user interface (plain HTML/CSS/JS) |
 | check_sql_charts.py | read-only check of which charts are SQL charts |
 | evals/ | Gemini eval set: cases.json, fake_metabase.py, run_evals.py |
+| contexts.py | what Gemini is sent, versioned (v1, v2) |

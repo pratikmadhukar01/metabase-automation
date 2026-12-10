@@ -80,6 +80,11 @@ agent_traces = Table(
     Column("proposal_id", String(32)),
     Column("error", Text),
     Column("latency_ms", Integer),
+    Column("context_version", String(20)),                    # which contexts.py design answered (v1, v2, ...)
+    Column("model_calls", Integer),                           # round trips to Gemini for this turn
+    Column("input_tokens", Integer),
+    Column("output_tokens", Integer),
+    Column("cached_tokens", Integer),                         # input tokens Gemini served from its cache
     _now(),
     Index("ix_traces_created", "created_at"),
 )

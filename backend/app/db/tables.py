@@ -6,6 +6,8 @@ Changing a table: edit it here, then make a migration:
     alembic upgrade head
 """
 
+from datetime import datetime
+
 from sqlalchemy import (
     JSON,
     BigInteger,
@@ -29,7 +31,7 @@ Json = JSON().with_variant(JSONB(), "postgresql")
 Id = BigInteger().with_variant(Integer(), "sqlite")  # SQLite only auto-numbers INTEGER primary keys
 
 
-def _now():
+def _now() -> Column[datetime]:
     return Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now())
 
 

@@ -5,13 +5,16 @@ Ownership is enforced in every tool: a user can only reach charts on dashboards 
 One file per feature: charts, filters, layout, duplicate, sql.
 """
 
+from collections.abc import Callable
+
 from app.ai.tools import charts, duplicate, filters, layout, sql
 from app.ai.tools.context import Context
+from app.core.types import JsonDict, ToolResult
 from app.integrations import metabase as m
 
 __all__ = ["Context", "TOOLS", "TOOL_DECLARATIONS", "run_tool"]
 
-TOOLS = {
+TOOLS: dict[str, Callable[..., ToolResult]] = {
     "list_charts": charts.list_charts,
     "get_chart": charts.get_chart,
     "propose_change": charts.propose_change,
@@ -45,7 +48,7 @@ TOOL_DECLARATIONS = [
 ]
 
 
-def run_tool(ctx, name, args):
+def run_tool(ctx: Context, name: str, args: JsonDict | None) -> ToolResult:
     """Run a tool Gemini asked for. Unknown names are refused; errors go back to Gemini as text."""
     fn = TOOLS.get(name)
     if fn is None:

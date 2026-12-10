@@ -2,6 +2,8 @@
 
 import uuid
 
+from app.ai.tools.context import Context
+from app.core.types import ToolResult
 from app.integrations import metabase as m
 from app.integrations.shapes import database_of, native_sql
 from app.safety import sqlcheck
@@ -12,16 +14,18 @@ QB_MESSAGE = (
 )
 
 
-def engine_of(database_id):
+def engine_of(database_id: int | None) -> str:
+    if database_id is None:
+        return "postgres"
     try:
         return m.get_database(database_id).get("engine") or "postgres"
     except m.MetabaseError:
         return "postgres"
 
 
-def dashboard_tables(ctx, dashboard_id):
+def dashboard_tables(ctx: Context, dashboard_id: int) -> dict[int, set[str]]:
     """{database_id: set of lower-case table names} used by the SQL charts on this dashboard."""
-    found = {}
+    found: dict[int, set[str]] = {}
     for cid in ctx.charts_on(dashboard_id):
         card = m.get_card(cid)
         sql, db = native_sql(card), database_of(card)
@@ -30,7 +34,7 @@ def dashboard_tables(ctx, dashboard_id):
     return found
 
 
-def get_sql(ctx, chart_id):
+def get_sql(ctx: Context, chart_id: int) -> ToolResult:
     if not ctx.owns_chart(chart_id):
         return {"error": "That chart is not on one of the user's dashboards."}
     card = m.get_card(chart_id)
@@ -40,7 +44,7 @@ def get_sql(ctx, chart_id):
     return {"id": chart_id, "name": card.get("name"), "sql": sql, "variables": sorted(sqlcheck.tags_in(sql))}
 
 
-def get_schema(ctx, dashboard_id):
+def get_schema(ctx: Context, dashboard_id: int) -> ToolResult:
     if dashboard_id not in ctx.dashboard_ids:
         return {"error": "The user does not have access to that dashboard."}
     out = []
@@ -61,7 +65,7 @@ def get_schema(ctx, dashboard_id):
     return {"dashboard_id": dashboard_id, "tables": out}
 
 
-def propose_sql(ctx, chart_id, new_sql, explain=None):
+def propose_sql(ctx: Context, chart_id: int, new_sql: str | None, explain: str | None = None) -> ToolResult:
     dashboard_id = ctx.dashboard_of(chart_id)
     if dashboard_id is None:
         return {"error": "That chart is not on one of the user's dashboards."}
@@ -73,7 +77,8 @@ def propose_sql(ctx, chart_id, new_sql, explain=None):
     if new_sql == old.strip():
         return {"error": "That is the same SQL the chart already has."}
     db = database_of(card)
-    err = sqlcheck.check(new_sql, old, dashboard_tables(ctx, dashboard_id).get(db, set()), engine_of(db))
+    allowed = dashboard_tables(ctx, dashboard_id).get(db, set()) if db is not None else set()
+    err = sqlcheck.check(new_sql, old, allowed, engine_of(db))
     if err:
         return {"error": err}
     pid = uuid.uuid4().hex[:8]

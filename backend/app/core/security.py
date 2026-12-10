@@ -7,13 +7,13 @@ import secrets
 ITERATIONS = 200_000
 
 
-def hash_password(password):
+def hash_password(password: str) -> str:
     salt = secrets.token_hex(16)
     digest = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), ITERATIONS).hex()
     return f"pbkdf2${ITERATIONS}${salt}${digest}"
 
 
-def verify_password(password, stored):
+def verify_password(password: str, stored: str) -> bool:
     try:
         _, iters, salt, digest = stored.split("$")
         test = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), int(iters)).hex()

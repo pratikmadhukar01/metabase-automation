@@ -1,10 +1,14 @@
 """Preview copies (drafts): which proposals preview on a copied dashboard, and deleting copies again."""
 
+from collections.abc import Iterable
+from typing import Any
+
+from app.core.types import JsonDict, Proposal
 from app.integrations import metabase as m
 from app.integrations.shapes import dashcard_for_chart
 
 
-def no_backup(name, state):
+def no_backup(name: str, state: JsonDict) -> int:
     raise RuntimeError("approve() needs a backup function: nothing is changed without a saved backup")
 
 
@@ -16,11 +20,11 @@ DASH_KINDS = (
 )  # proposals whose preview is a draft copy of the whole dashboard
 
 
-def _is_dash_draft(p):
+def _is_dash_draft(p: Proposal) -> bool:
     return p.get("kind") in DASH_KINDS
 
 
-def _in_copy(live, copy, chart_id):
+def _in_copy(live: JsonDict, copy: JsonDict, chart_id: int) -> JsonDict | None:
     """The dashcard in a draft copy that matches a chart on the live dashboard. In a deep copy the charts are new copies
     with new ids, so then the match is by position on the grid."""
     direct = dashcard_for_chart(copy, chart_id)
@@ -30,7 +34,7 @@ def _in_copy(live, copy, chart_id):
     if src is None:
         return None
 
-    def pos(dash):
+    def pos(dash: JsonDict) -> dict[Any, Any]:
         return {t["id"]: t.get("position") for t in dash.get("tabs") or []}
 
     live_pos, copy_pos = pos(live), pos(copy)
@@ -42,7 +46,7 @@ def _in_copy(live, copy, chart_id):
     return None
 
 
-def _drop_draft_dashboard(p, keep=()):
+def _drop_draft_dashboard(p: Proposal, keep: Iterable[int | None] = ()) -> None:
     """Delete the draft dashboard. A deep-copy draft also owns chart copies, which go with it."""
     if p.get("draft_deep"):
         m.delete_dashboard_with_cards(p["draft_id"], keep=set(keep))
@@ -50,7 +54,7 @@ def _drop_draft_dashboard(p, keep=()):
         m.delete_dashboard(p["draft_id"])
 
 
-def discard_draft(p):
+def discard_draft(p: Proposal) -> None:
     """Delete whatever preview copies this proposal made (draft dashboard, copied chart, copied dashboard)."""
     kind, errors = p.get("kind"), []
     if p.get("draft_id"):

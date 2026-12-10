@@ -1,15 +1,22 @@
 """All the product rules in plain Python (no web framework), so they can be tested on their own.
 
-The web layer (app.py) only turns requests into calls to this class.
+The web layer (app/main.py) only turns requests into calls to this class.
 """
 
+import logging
 import time
+from collections.abc import Iterable
+from typing import Any, Protocol
 
 from app import changes
 from app.ai import tools
 from app.core import security
+from app.core.types import JsonDict, Proposal
+from app.db.store import Store
 from app.integrations import metabase as m
 from app.integrations import shapes
+
+log = logging.getLogger(__name__)
 
 CHAT_LIMIT = 30  # chat messages per user per 10 minutes
 LOGIN_LIMIT = 5  # failed logins per username per minute, then locked for that minute
@@ -24,16 +31,22 @@ FIELD_LABEL = {
 }
 
 
+class ChatAgent(Protocol):
+    """What chat() needs from the AI side (app.ai.agent in the app, a fake in tests)."""
+
+    def handle(self, service: "Service", user_id: int, dashboard_id: int, message: str) -> JsonDict: ...
+
+
 class ServiceError(Exception):
     """An error with an HTTP-style status the web layer can pass on."""
 
-    def __init__(self, status, message):  # noqa: B042  (str(error) is the plain message on purpose)
+    def __init__(self, status: int, message: str) -> None:  # noqa: B042  (str(error) is the plain message on purpose)
         super().__init__(message)
         self.status = status
         self.message = message
 
 
-def public(p):
+def public(p: Proposal) -> JsonDict:
     """What the front end is allowed to see about a proposal."""
     label = FIELD_LABEL.get(p["field"], p["field"])
     return {
@@ -70,37 +83,40 @@ def public(p):
 
 
 class Service:
-    def __init__(self, store):
+    def __init__(self, store: Store) -> None:
         self.store = store  # login failures and chat counts live in the database, so limits survive restarts
 
     # ---------- login ----------
-    def login(self, username, password):
+    def login(self, username: str, password: str) -> JsonDict:
         if self.store.rate_count("login_fail", username, 60) >= LOGIN_LIMIT:
             self.store.audit("login_locked", details={"username": username[:100]})
+            log.warning("login locked: too many failures for username=%r", username[:100])
             raise ServiceError(429, "Too many attempts. Please wait a minute.")
         user = self.store.get_user_by_name(username)
         ok = security.verify_password(password, user["password_hash"] if user else security.DUMMY_HASH)
         if not (user and ok) or user.get("disabled"):
             self.store.rate_add("login_fail", username)
             self.store.audit("login_failed", user_id=user["id"] if user else None, details={"username": username[:100]})
+            log.warning("login failed for username=%r", username[:100])
             raise ServiceError(401, "Wrong username or password.")
         self.store.rate_clear("login_fail", username)
         self.store.audit("login_ok", user_id=user["id"])
+        log.info("login ok user=%s", user["id"])
         return user
 
     # ---------- ownership ----------
-    def dashboards(self, user_id):
+    def dashboards(self, user_id: int) -> list[JsonDict]:
         return self.store.user_dashboards(user_id)
 
-    def require_dashboard(self, user_id, dashboard_id):
+    def require_dashboard(self, user_id: int, dashboard_id: int) -> None:
         if not self.store.owns_dashboard(user_id, dashboard_id):
             raise ServiceError(403, "You do not have access to that dashboard.")
 
-    def context(self, user_id, dashboard_ids=None):
+    def context(self, user_id: int, dashboard_ids: Iterable[int] | None = None) -> tools.Context:
         ids = dashboard_ids if dashboard_ids is not None else [d["id"] for d in self.dashboards(user_id)]
         return tools.Context(user_id, ids)
 
-    def _mine(self, user_id, proposal_id, allowed_status):
+    def _mine(self, user_id: int, proposal_id: str, allowed_status: set[str]) -> Proposal:
         p = self.store.get_proposal(proposal_id)
         if not p or p["user_id"] != user_id:  # same answer for "missing" and "not yours"
             raise ServiceError(404, "Proposal not found.")
@@ -109,7 +125,7 @@ class Service:
         return p
 
     # ---------- embed tokens (called by the guest embed whenever it needs a new one) ----------
-    def embed_token(self, user_id, entity_type, entity_id):
+    def embed_token(self, user_id: int, entity_type: str, entity_id: Any) -> str:
         if not isinstance(entity_id, int) or isinstance(entity_id, bool):
             raise ServiceError(400, "entityId must be a number.")
         if entity_type == "dashboard":
@@ -128,7 +144,9 @@ class Service:
         raise ServiceError(400, "Unknown entityType.")
 
     # ---------- proposals ----------
-    def propose(self, user_id, dashboard_id, chart_id, field, new_value, request_text=""):
+    def propose(
+        self, user_id: int, dashboard_id: int, chart_id: int, field: str, new_value: str, request_text: str = ""
+    ) -> Proposal:
         """Validate a change, replace any older pending one, and build the Before/After draft."""
         self.require_dashboard(user_id, dashboard_id)
         ctx = self.context(user_id, [dashboard_id])
@@ -137,7 +155,9 @@ class Service:
             raise ServiceError(400, res["error"])
         return self._start_preview(user_id, dashboard_id, ctx.proposals[res["proposal_id"]], request_text)
 
-    def propose_filter(self, user_id, dashboard_id, filter_name, new_value, request_text=""):
+    def propose_filter(
+        self, user_id: int, dashboard_id: int, filter_name: str, new_value: str, request_text: str = ""
+    ) -> Proposal:
         """Same as propose, for a dashboard filter: the preview is a draft copy of the whole dashboard."""
         self.require_dashboard(user_id, dashboard_id)
         ctx = self.context(user_id, [dashboard_id])
@@ -148,7 +168,9 @@ class Service:
             raise ServiceError(400, res["error"])
         return self._start_preview(user_id, dashboard_id, ctx.proposals[res["proposal_id"]], request_text)
 
-    def propose_layout(self, user_id, dashboard_id, chart_id, action, request_text=""):
+    def propose_layout(
+        self, user_id: int, dashboard_id: int, chart_id: int, action: str, request_text: str = ""
+    ) -> Proposal:
         """Move, resize or remove a chart on the dashboard. The preview is a draft copy of the whole dashboard."""
         self.require_dashboard(user_id, dashboard_id)
         ctx = self.context(user_id, [dashboard_id])
@@ -157,7 +179,15 @@ class Service:
             raise ServiceError(400, res["error"])
         return self._start_preview(user_id, dashboard_id, ctx.proposals[res["proposal_id"]], request_text)
 
-    def propose_sql(self, user_id, dashboard_id, chart_id, new_sql, explain=None, request_text=""):
+    def propose_sql(
+        self,
+        user_id: int,
+        dashboard_id: int,
+        chart_id: int,
+        new_sql: str,
+        explain: str | None = None,
+        request_text: str = "",
+    ) -> Proposal:
         """Change the SQL of a SQL chart. The preview is a draft copy of the chart that has been test-run."""
         self.require_dashboard(user_id, dashboard_id)
         ctx = self.context(user_id, [dashboard_id])
@@ -168,16 +198,16 @@ class Service:
 
     def propose_duplicate_chart(
         self,
-        user_id,
-        dashboard_id,
-        chart_id,
-        new_title=None,
-        new_display=None,
-        request_text="",
-        new_sql=None,
-        explain=None,
-        is_new_chart=False,
-    ):
+        user_id: int,
+        dashboard_id: int,
+        chart_id: int,
+        new_title: str | None = None,
+        new_display: str | None = None,
+        request_text: str = "",
+        new_sql: str | None = None,
+        explain: str | None = None,
+        is_new_chart: bool = False,
+    ) -> Proposal:
         self.require_dashboard(user_id, dashboard_id)
         ctx = self.context(user_id, [dashboard_id])
         res = tools.run_tool(
@@ -196,7 +226,9 @@ class Service:
             raise ServiceError(400, res["error"])
         return self._start_preview(user_id, dashboard_id, ctx.proposals[res["proposal_id"]], request_text)
 
-    def propose_duplicate_dashboard(self, user_id, dashboard_id, new_name=None, request_text=""):
+    def propose_duplicate_dashboard(
+        self, user_id: int, dashboard_id: int, new_name: str | None = None, request_text: str = ""
+    ) -> Proposal:
         self.require_dashboard(user_id, dashboard_id)
         ctx = self.context(user_id, [dashboard_id])
         res = tools.run_tool(ctx, "propose_duplicate_dashboard", {"dashboard_id": dashboard_id, "new_name": new_name})
@@ -204,7 +236,7 @@ class Service:
             raise ServiceError(400, res["error"])
         return self._start_preview(user_id, dashboard_id, ctx.proposals[res["proposal_id"]], request_text)
 
-    def _start_preview(self, user_id, dashboard_id, p, request_text):
+    def _start_preview(self, user_id: int, dashboard_id: int, p: Proposal, request_text: str) -> Proposal:
         p["request_text"] = request_text
         p["created_at"] = time.time()
         for older in self.store.pending_for(user_id, dashboard_id):
@@ -216,9 +248,17 @@ class Service:
         except m.QueryFailed as e:
             raise ServiceError(400, f"The new SQL does not run: {e}")
         except m.MetabaseError as e:
-            print(f"PREVIEW FAILED ({p.get('kind', 'chart')} proposal): {e}")  # full Metabase error, for the developer
+            log.error("preview failed (%s proposal): %s", p.get("kind") or "chart", e)  # full error, for the developer
             raise ServiceError(502, f"Could not build the preview: {e}")
         self.store.save_proposal(p)
+        log.info(
+            "proposed %s proposal=%s user=%s dashboard=%s draft=%s",
+            p.get("kind") or "chart",
+            p["id"],
+            user_id,
+            dashboard_id,
+            p.get("draft_id"),
+        )
         self.store.audit(
             "proposed",
             user_id,
@@ -228,7 +268,7 @@ class Service:
         )
         return p
 
-    def _close(self, p, status):
+    def _close(self, p: Proposal, status: str) -> None:
         try:
             changes.discard_draft(p)
         except m.MetabaseError:
@@ -237,19 +277,21 @@ class Service:
         p["decided_at"] = time.time()
         self.store.update_proposal(p)
         self.store.audit(status, p["user_id"], p["dashboard_id"], p["id"])
+        log.info("%s proposal=%s user=%s dashboard=%s", status, p["id"], p["user_id"], p["dashboard_id"])
 
-    def reject(self, user_id, proposal_id):
+    def reject(self, user_id: int, proposal_id: str) -> Proposal:
         p = self._mine(user_id, proposal_id, {"pending"})
         self._close(p, "rejected")
         return p
 
-    def approve(self, user_id, proposal_id):
+    def approve(self, user_id: int, proposal_id: str) -> Proposal:
         p = self._mine(user_id, proposal_id, {"pending"})
         try:
             out = changes.approve(p, backup=lambda name, state: self.store.save_backup(p["id"], name, state))
         except changes.LayoutValidationError as e:
             raise ServiceError(400, str(e))
         except m.MetabaseError as e:
+            log.error("approve failed proposal=%s: %s", p["id"], e)
             raise ServiceError(502, f"Could not apply the change: {e}")
         if out["status"] == "stale":
             self._close(p, "stale")
@@ -259,9 +301,16 @@ class Service:
         p["decided_at"] = time.time()
         self.store.update_proposal(p)
         self.store.audit("approved", user_id, p["dashboard_id"], p["id"], {"backup_id": out.get("backup_id")})
+        log.info(
+            "approved proposal=%s user=%s dashboard=%s backup=%s",
+            p["id"],
+            user_id,
+            p["dashboard_id"],
+            out.get("backup_id"),
+        )
         return p
 
-    def undo(self, user_id, proposal_id):
+    def undo(self, user_id: int, proposal_id: str) -> Proposal:
         p = self._mine(user_id, proposal_id, {"applied"})
         try:
             if p.get("kind") == "duplicate_dashboard":
@@ -290,34 +339,36 @@ class Service:
         except changes.LayoutValidationError as e:
             raise ServiceError(400, str(e))
         except m.MetabaseError as e:
+            log.error("undo failed proposal=%s: %s", p["id"], e)
             raise ServiceError(502, f"Could not undo: {e}")
         if p.get("kind") == "duplicate_dashboard":
             self.store.remove_dashboard(user_id, p["new_dashboard_id"])
         p["decided_at"] = time.time()
         self.store.update_proposal(p)
         self.store.audit("undone", user_id, p["dashboard_id"], p["id"])
+        log.info("undone proposal=%s user=%s dashboard=%s", p["id"], user_id, p["dashboard_id"])
         return p
 
-    def charts(self, user_id, dashboard_id):
+    def charts(self, user_id: int, dashboard_id: int) -> list[JsonDict]:
         """The charts on one of the user's dashboards (for the page's suggestions)."""
         self.require_dashboard(user_id, dashboard_id)
         return tools.charts.list_charts(self.context(user_id, [dashboard_id]), dashboard_id)["charts"]
 
-    def filters(self, user_id, dashboard_id):
+    def filters(self, user_id: int, dashboard_id: int) -> list[JsonDict]:
         """The filters on one of the user's dashboards (for the page's suggestions)."""
         self.require_dashboard(user_id, dashboard_id)
         return tools.filters.list_filters(self.context(user_id, [dashboard_id]), dashboard_id)["filters"]
 
-    def messages(self, user_id, dashboard_id):
+    def messages(self, user_id: int, dashboard_id: int) -> list[JsonDict]:
         """Saved chat for this dashboard, so a page reload does not lose the conversation."""
         self.require_dashboard(user_id, dashboard_id)
         return self.store.messages(user_id, dashboard_id, 50)
 
-    def history(self, user_id, dashboard_id):
+    def history(self, user_id: int, dashboard_id: int) -> list[JsonDict]:
         self.require_dashboard(user_id, dashboard_id)
         return [public(p) for p in self.store.history(user_id, dashboard_id)]
 
-    def cleanup(self, ttl_minutes):
+    def cleanup(self, ttl_minutes: float) -> int:
         """Delete preview drafts nobody decided on."""
         n = 0
         for p in self.store.pending_older_than(time.time() - ttl_minutes * 60):
@@ -327,7 +378,7 @@ class Service:
         return n
 
     # ---------- chat ----------
-    def chat(self, user_id, dashboard_id, message, agent):
+    def chat(self, user_id: int, dashboard_id: int, message: str, agent: ChatAgent) -> JsonDict:
         self.require_dashboard(user_id, dashboard_id)
         message = (message or "").strip()
         if not message:
@@ -354,5 +405,18 @@ class Service:
             error=result.get("error"),
             latency_ms=int((time.time() - started) * 1000),
             usage=result.get("usage"),
+        )
+        usage = result.get("usage") or {}
+        log.info(  # never the message text: only its size and what happened
+            "chat turn user=%s dashboard=%s outcome=%s tools=%s model_calls=%s tokens_in=%s tokens_out=%s ms=%d chars=%d",
+            user_id,
+            dashboard_id,
+            "error" if result.get("error") else "proposal" if p else "answer",
+            ",".join(s["tool"] for s in result.get("steps") or []) or "-",
+            usage.get("model_calls"),
+            usage.get("input_tokens"),
+            usage.get("output_tokens"),
+            int((time.time() - started) * 1000),
+            len(message),
         )
         return {"reply": result["reply"], "proposal": public(result["proposal"]) if result.get("proposal") else None}

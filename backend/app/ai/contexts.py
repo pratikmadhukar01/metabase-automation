@@ -12,15 +12,24 @@ import copy
 import os
 import re
 import time
+from collections.abc import Callable, Hashable
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from app.ai import tools
 from app.ai.tools.charts import list_charts
+from app.ai.tools.context import Context
 from app.ai.tools.sql import engine_of
 from app.changes.charts import column_kind
 from app.changes.filters import DATE_VALUES, default_text, is_date, is_number
+from app.core.types import JsonDict
 from app.integrations import metabase as m
 from app.integrations.shapes import database_of, native_sql
+
+if TYPE_CHECKING:  # only for type hints: service.py itself imports the ai package
+    from app.services.service import Service
+
+T = TypeVar("T")
 
 
 @dataclass
@@ -32,14 +41,14 @@ class Built:
     charts: list = field(default_factory=list)  # [{"id", "name", ...}] for scrubbing ids out of replies
 
 
-def clean(text, limit=80):
+def clean(text: Any, limit: int = 80) -> str:
     """Text from Metabase (chart names, ...) is data: one line, short."""
     return re.sub(r"\s+", " ", str(text if text is not None else "")).strip()[:limit]
 
 
-def chat_history(service, user_id, dashboard_id, limit):
+def chat_history(service: Service, user_id: int, dashboard_id: int, limit: int) -> list[tuple[str, str]]:
     """Recent chat as alternating user/model turns, ending with the current user message."""
-    out = []
+    out: list[tuple[str, str]] = []
     for msg in service.store.messages(user_id, dashboard_id, limit=limit):
         role = "user" if msg["role"] == "user" else "model"
         if out and out[-1][0] == role:
@@ -55,7 +64,7 @@ def chat_history(service, user_id, dashboard_id, limit):
 V1_HISTORY = 10
 
 
-def v1_system_prompt(dashboard_name, charts):
+def v1_system_prompt(dashboard_name: str | None, charts: list[JsonDict]) -> str:
     lines = [
         f'- id {c["id"]}: "{clean(c["name"])}" ({clean(c["display"], 20)}), '
         f'description: {clean(c["description"], 120) or "none"}'
@@ -86,7 +95,7 @@ Charts on this dashboard:
 {chr(10).join(lines) if lines else "(none)"}"""
 
 
-def build_v1(service, user_id, dashboard_id, ctx):
+def build_v1(service: Service, user_id: int, dashboard_id: int, ctx: Context) -> Built:
     name = next((d["name"] for d in service.dashboards(user_id) if d["id"] == dashboard_id), "")
     charts = list_charts(ctx, dashboard_id)["charts"]
     return Built(
@@ -107,10 +116,10 @@ V2_SQL_CHARTS = 15  # include SQL up front for at most this many SQL charts ...
 V2_SQL_CHARS = 8000  # ... and this much SQL in total; beyond that Gemini reads it with get_sql
 V2_CHANGES = 3  # recent changes shown with their result
 CACHE_SECONDS = 600  # table columns and filter values change rarely
-_cache = {}
+_cache: dict[Hashable, tuple[float, Any]] = {}
 
 
-def _cached(key, fn):
+def _cached(key: Hashable, fn: Callable[[], T]) -> T:
     hit = _cache.get(key)
     if hit and time.time() - hit[0] < CACHE_SECONDS:
         return hit[1]
@@ -170,7 +179,7 @@ V2_DESCRIPTIONS = {
 }
 
 
-def _v2_declarations():
+def _v2_declarations() -> list[JsonDict]:
     out = []
     for d in tools.TOOL_DECLARATIONS:
         if d["name"] not in V2_TOOL_NAMES:
@@ -202,7 +211,7 @@ STATUS_TEXT = {
 }
 
 
-def _ago(seconds):
+def _ago(seconds: float) -> str:
     mins = int(max(0, time.time() - (seconds or time.time())) // 60)
     return (
         "just now"
@@ -211,17 +220,19 @@ def _ago(seconds):
     )
 
 
-def _tables(dashboard_id, sqls):
+def _tables(dashboard_id: int, sqls: list[tuple[int | None, str]]) -> dict[str, list[tuple[Any, str]]]:
     """{table: [(column, kind)]} for the tables the dashboard's SQL charts read. Columns come from Metabase, cached."""
     from app.safety import sqlcheck
 
-    by_db = {}
+    by_db: dict[int | None, set[str]] = {}
     for db_id, sql in sqls:
-        engine = _cached(("engine", db_id), lambda db_id=db_id: engine_of(db_id))
+        engine: str = _cached(("engine", db_id), lambda db_id=db_id: engine_of(db_id))  # type: ignore[misc]
         by_db.setdefault(db_id, set()).update(sqlcheck.tables_in(sql, engine))
-    out = {}
+    out: dict[str, list[tuple[Any, str]]] = {}
     for db_id, names in by_db.items():
-        meta = _cached(("meta", db_id), lambda db_id=db_id: m.db_metadata(db_id))
+        if db_id is None:
+            continue
+        meta: JsonDict = _cached(("meta", db_id), lambda db_id=db_id: m.db_metadata(db_id))  # type: ignore[misc]
         for t in meta.get("tables", []):
             if (t.get("name") or "").lower() in names:
                 out[t["name"]] = [(f.get("name"), column_kind(f)) for f in t.get("fields", [])]
@@ -231,7 +242,7 @@ def _tables(dashboard_id, sqls):
 _MARKER = re.compile(r"DATA\s+(START|END)", re.I)
 
 
-def _snapshot(dash, dashboard_id):
+def _snapshot(dash: JsonDict, dashboard_id: int) -> tuple[str, list[JsonDict]]:
     params = {p.get("id"): p for p in dash.get("parameters", [])}
     charts, chart_lines, sql_charts = [], [], []
     for dc in dash.get("dashcards", []):
@@ -268,7 +279,10 @@ def _snapshot(dash, dashboard_id):
     for p in dash.get("parameters", []):
         line = f"{clean(p.get('name'), 40)} | {p.get('type')} | default: {default_text(p) or 'all values'}"
         if not is_date(p) and not is_number(p):
-            vals = _cached(("values", dashboard_id, p.get("id")), lambda p=p: m.param_values(dashboard_id, p["id"]))
+            vals: list[str] | None = _cached(
+                ("values", dashboard_id, p.get("id")),
+                lambda p=p: m.param_values(dashboard_id, p["id"]),  # type: ignore[misc]
+            )
             if vals:
                 line += " | VALUES: " + ", ".join(clean(v, 40) for v in vals[:15]) + (" ..." if len(vals) > 15 else "")
         filter_lines.append(line)
@@ -302,14 +316,14 @@ def _snapshot(dash, dashboard_id):
     return text, charts
 
 
-def _recent_changes(service, user_id, dashboard_id):
+def _recent_changes(service: Service, user_id: int, dashboard_id: int) -> str:
     from app.services.service import public
 
     lines = []
     for p in service.store.history(user_id, dashboard_id, V2_CHANGES):
         lines.append(
             f"- {clean(public(p)['summary'], 200)} -> {STATUS_TEXT.get(p['status'], p['status'])}, "
-            f"{_ago(p.get('decided_at') or p.get('created_at'))}"
+            f"{_ago(p.get('decided_at') or p.get('created_at') or time.time())}"
         )
     return "RECENT CHANGES (newest first)\n" + ("\n".join(lines) if lines else "(none)")
 
@@ -317,7 +331,7 @@ def _recent_changes(service, user_id, dashboard_id):
 _PREVIEW = re.compile(r"^I've prepared a preview\. (.*?)\.? Compare Before and After, then Approve or Reject\.$", re.S)
 
 
-def _short_history(service, user_id, dashboard_id):
+def _short_history(service: Service, user_id: int, dashboard_id: int) -> list[tuple[str, str]]:
     out = []
     for role, text in chat_history(service, user_id, dashboard_id, V2_HISTORY):
         if role == "model":  # our own fixed preview message -> one short line
@@ -328,7 +342,7 @@ def _short_history(service, user_id, dashboard_id):
     return out
 
 
-def build_v2(service, user_id, dashboard_id, ctx):
+def build_v2(service: Service, user_id: int, dashboard_id: int, ctx: Context) -> Built:
     snapshot, charts = _snapshot(ctx.dashboard(dashboard_id), dashboard_id)
     system = V2_RULES + "\n\n" + snapshot + "\n\n" + _recent_changes(service, user_id, dashboard_id)
     return Built("v2", system, _short_history(service, user_id, dashboard_id), V2_DECLARATIONS, charts)
@@ -339,7 +353,7 @@ VERSIONS = {"v1": build_v1, "v2": build_v2}
 DEFAULT = "v1"
 
 
-def current():
+def current() -> str:
     """The version to use: CONTEXT_VERSION in .env, else DEFAULT."""
     v = (os.environ.get("CONTEXT_VERSION") or DEFAULT).strip().lower()
     if v not in VERSIONS:
@@ -347,5 +361,5 @@ def current():
     return v
 
 
-def build(version, service, user_id, dashboard_id, ctx):
+def build(version: str, service: Service, user_id: int, dashboard_id: int, ctx: Context) -> Built:
     return VERSIONS[version](service, user_id, dashboard_id, ctx)

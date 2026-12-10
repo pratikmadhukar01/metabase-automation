@@ -2,6 +2,7 @@
 
 import uuid
 
+from app.ai.tools.context import Context
 from app.changes.layout import (
     LAYOUT_ACTIONS,
     LayoutValidationError,
@@ -10,10 +11,11 @@ from app.changes.layout import (
     position_text,
     signature,
 )
+from app.core.types import ToolResult
 from app.integrations.shapes import dashcard_for_chart
 
 
-def propose_layout(ctx, chart_id, action):
+def propose_layout(ctx: Context, chart_id: int, action: str) -> ToolResult:
     dashboard_id = ctx.dashboard_of(chart_id)
     if dashboard_id is None:
         return {"error": "That chart is not on one of the user's dashboards."}
@@ -21,6 +23,8 @@ def propose_layout(ctx, chart_id, action):
         return {"error": f"Unknown layout action '{action}'. Use one of: {', '.join(LAYOUT_ACTIONS)}."}
     dash = ctx.dashboard(dashboard_id)
     dc = dashcard_for_chart(dash, chart_id)
+    if dc is None:
+        return {"error": "That chart is not on the dashboard any more."}
     after = apply_layout(dash["dashcards"], dc["id"], action)
     try:
         build_dashboard_layout_payload(dash, after)

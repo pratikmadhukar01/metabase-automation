@@ -10,6 +10,7 @@ A read-only database user is a second lock; these checks are the first.
 """
 
 import re
+from typing import Any
 
 MAX_LEN = 5000
 MAX_LIMIT = 10000
@@ -29,18 +30,18 @@ DIALECTS = {
 }
 
 
-def tags_in(sql):
+def tags_in(sql: str | None) -> set[str]:
     """Names of the {{variables}} in a Metabase SQL query."""
     return set(TAG_RE.findall(sql or ""))
 
 
-def _parseable(sql):
+def _parseable(sql: str | None) -> str:
     """Make a Metabase query parseable: drop the [[ ]] optional-clause markers, turn {{x}} into a plain literal."""
     s = (sql or "").replace("[[", " ").replace("]]", " ")
     return TAG_RE.sub("'__tag__'", s)
 
 
-def _sqlglot():
+def _sqlglot() -> tuple[Any, Any]:
     try:
         import sqlglot
         from sqlglot import exp
@@ -50,7 +51,7 @@ def _sqlglot():
         return None, None
 
 
-def _parse(sql, engine):
+def _parse(sql: str, engine: str | None) -> tuple[list[Any] | None, str | None]:
     sqlglot, exp = _sqlglot()
     if sqlglot is None:
         return None, "SQL editing is switched off on this server (the 'sqlglot' package is not installed)."
@@ -62,7 +63,7 @@ def _parse(sql, engine):
     return trees, None
 
 
-def tables_in(sql, engine="postgres"):
+def tables_in(sql: str, engine: str = "postgres") -> set[str]:
     """Lower-case names of the real tables a query reads (CTE names are not tables). Empty set if it cannot be read."""
     trees, err = _parse(sql, engine)
     if err or not trees:
@@ -100,7 +101,7 @@ FORBIDDEN = (
 )
 
 
-def check(new_sql, old_sql, allowed_tables, engine="postgres"):
+def check(new_sql: str, old_sql: str, allowed_tables: set[str], engine: str = "postgres") -> str | None:
     """Return None when the new SQL is safe to preview, otherwise a plain-words error for Gemini / the user."""
     new_sql = (new_sql or "").strip()
     if not new_sql:
@@ -108,7 +109,7 @@ def check(new_sql, old_sql, allowed_tables, engine="postgres"):
     if len(new_sql) > MAX_LEN:
         return f"The new SQL is too long (more than {MAX_LEN} characters)."
     trees, err = _parse(new_sql, engine)
-    if err:
+    if err or trees is None:
         return err
     _, exp = _sqlglot()
     if len(trees) != 1:

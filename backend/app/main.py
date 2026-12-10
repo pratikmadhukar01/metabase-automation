@@ -4,21 +4,29 @@ Run from backend/:  uvicorn app.main:app --reload        then open http://localh
 """
 
 import asyncio
+import logging
+import time
+import uuid
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 from starlette.middleware.sessions import SessionMiddleware
 
 from app.ai import agent
 from app.core import config
+from app.core.logs import request_id, setup_logging
+from app.core.types import JsonDict
 from app.db.store import Store
 from app.integrations import metabase as m
 from app.services.service import Service, ServiceError, public
 
+setup_logging()
+log = logging.getLogger(__name__)
 FRONTEND = Path(__file__).resolve().parents[2] / "frontend"  # the web page lives in <repo>/frontend
 
 store = Store(config.DATABASE_URL)
@@ -26,15 +34,15 @@ service = Service(store)
 
 
 @asynccontextmanager
-async def lifespan(app):
-    async def cleanup_loop():
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    async def cleanup_loop() -> None:
         while True:
             try:
                 n = await asyncio.to_thread(service.cleanup, config.DRAFT_TTL_MIN)
                 if n:
-                    print(f"cleanup: removed {n} abandoned preview draft(s)")
-            except Exception as e:  # never let the loop die
-                print("cleanup error:", e)
+                    log.info("cleanup: removed %d abandoned preview draft(s)", n)
+            except Exception:  # never let the loop die
+                log.exception("cleanup failed")
             await asyncio.sleep(600)
 
     task = asyncio.create_task(cleanup_loop())
@@ -52,18 +60,37 @@ app.add_middleware(
 )
 
 
+@app.middleware("http")
+async def request_log(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+    """Give every request an id (in every log line and the X-Request-ID header) and log how long it took."""
+    token = request_id.set(uuid.uuid4().hex[:8])
+    started = time.perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception:
+        log.exception("%s %s failed", request.method, request.url.path)
+        raise
+    finally:
+        ms = (time.perf_counter() - started) * 1000
+    if request.url.path.startswith("/api/"):
+        log.info("%s %s -> %d in %.0f ms", request.method, request.url.path, response.status_code, ms)
+    response.headers["X-Request-ID"] = request_id.get()
+    request_id.reset(token)
+    return response
+
+
 @app.exception_handler(ServiceError)
-async def on_service_error(request, exc):
+async def on_service_error(request: Request, exc: ServiceError) -> JSONResponse:
     return JSONResponse({"detail": exc.message}, status_code=exc.status)
 
 
 @app.exception_handler(m.MetabaseError)
-async def on_metabase_error(request, exc):
-    print("Metabase error:", exc)  # details stay in the server log
+async def on_metabase_error(request: Request, exc: m.MetabaseError) -> JSONResponse:
+    log.error("Metabase error: %s", exc)  # details stay in the server log; the user gets a plain message
     return JSONResponse({"detail": "Metabase could not complete that request."}, status_code=502)
 
 
-def current_user(request: Request):
+def current_user(request: Request) -> JsonDict:
     uid = request.session.get("uid")
     user = store.get_user(uid) if uid else None
     if not user:
@@ -96,12 +123,12 @@ class DevProposeBody(BaseModel):
 
 # ---------------- routes ----------------
 @app.get("/api/config")
-def get_config():
+def get_config() -> JsonDict:
     return {"metabaseUrl": config.METABASE_URL, "devMode": config.DEV_MODE}
 
 
 @app.post("/api/auth/login")
-def login(body: LoginBody, request: Request):
+def login(body: LoginBody, request: Request) -> JsonDict:
     user = service.login(body.username.strip(), body.password)
     request.session.clear()
     request.session["uid"] = user["id"]
@@ -109,18 +136,18 @@ def login(body: LoginBody, request: Request):
 
 
 @app.post("/api/auth/logout")
-def logout(request: Request):
+def logout(request: Request) -> JsonDict:
     request.session.clear()
     return {"ok": True}
 
 
 @app.get("/api/me")
-def me(user=Depends(current_user)):
+def me(user: JsonDict = Depends(current_user)) -> JsonDict:
     return {"username": user["username"], "dashboards": service.dashboards(user["id"])}
 
 
 @app.post("/api/embed/token")
-def embed_token(body: TokenBody, user=Depends(current_user)):
+def embed_token(body: TokenBody, user: JsonDict = Depends(current_user)) -> JsonDict:
     """The guest embed calls this whenever it needs a (new) token. Login and ownership are checked every time."""
     entity_id = body.entityId
     if isinstance(entity_id, str) and entity_id.isdigit():
@@ -129,47 +156,47 @@ def embed_token(body: TokenBody, user=Depends(current_user)):
 
 
 @app.post("/api/dashboards/{dashboard_id}/chat")
-def chat(dashboard_id: int, body: ChatBody, user=Depends(current_user)):
+def chat(dashboard_id: int, body: ChatBody, user: JsonDict = Depends(current_user)) -> JsonDict:
     return service.chat(user["id"], dashboard_id, body.message, agent)
 
 
 @app.get("/api/dashboards/{dashboard_id}/charts")
-def charts(dashboard_id: int, user=Depends(current_user)):
+def charts(dashboard_id: int, user: JsonDict = Depends(current_user)) -> list[JsonDict]:
     return service.charts(user["id"], dashboard_id)
 
 
 @app.get("/api/dashboards/{dashboard_id}/filters")
-def filters(dashboard_id: int, user=Depends(current_user)):
+def filters(dashboard_id: int, user: JsonDict = Depends(current_user)) -> list[JsonDict]:
     return service.filters(user["id"], dashboard_id)
 
 
 @app.get("/api/dashboards/{dashboard_id}/messages")
-def messages(dashboard_id: int, user=Depends(current_user)):
+def messages(dashboard_id: int, user: JsonDict = Depends(current_user)) -> list[JsonDict]:
     return service.messages(user["id"], dashboard_id)
 
 
 @app.get("/api/dashboards/{dashboard_id}/history")
-def history(dashboard_id: int, user=Depends(current_user)):
+def history(dashboard_id: int, user: JsonDict = Depends(current_user)) -> list[JsonDict]:
     return service.history(user["id"], dashboard_id)
 
 
 @app.post("/api/proposals/{proposal_id}/approve")
-def approve(proposal_id: str, user=Depends(current_user)):
+def approve(proposal_id: str, user: JsonDict = Depends(current_user)) -> JsonDict:
     return public(service.approve(user["id"], proposal_id))
 
 
 @app.post("/api/proposals/{proposal_id}/reject")
-def reject(proposal_id: str, user=Depends(current_user)):
+def reject(proposal_id: str, user: JsonDict = Depends(current_user)) -> JsonDict:
     return public(service.reject(user["id"], proposal_id))
 
 
 @app.post("/api/proposals/{proposal_id}/undo")
-def undo(proposal_id: str, user=Depends(current_user)):
+def undo(proposal_id: str, user: JsonDict = Depends(current_user)) -> JsonDict:
     return public(service.undo(user["id"], proposal_id))
 
 
 @app.post("/api/dev/propose")
-def dev_propose(body: DevProposeBody, user=Depends(current_user)):
+def dev_propose(body: DevProposeBody, user: JsonDict = Depends(current_user)) -> JsonDict:
     """Test door that stands in for Gemini. Only exists when DEV_MODE=1."""
     if not config.DEV_MODE:
         raise HTTPException(404, "Not found.")
@@ -208,5 +235,5 @@ def dev_propose(body: DevProposeBody, user=Depends(current_user)):
 
 
 @app.get("/")
-def index():
+def index() -> FileResponse:
     return FileResponse(FRONTEND / "index.html")

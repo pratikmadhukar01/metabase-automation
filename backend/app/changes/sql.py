@@ -1,11 +1,12 @@
 """SQL of SQL charts: test-run on a draft copy, warnings, approve. (Undo is the chart undo.)"""
 
 from app.changes.drafts import discard_draft, no_backup
+from app.core.types import BackupFn, JsonDict, Proposal
 from app.integrations import metabase as m
 from app.integrations.shapes import native_sql, with_sql
 
 
-def _viz_columns(settings):
+def _viz_columns(settings: JsonDict | None) -> set[str]:
     """Column names a chart's saved settings point at (axes, pie slices, ...)."""
     names = set()
     for key, val in (settings or {}).items():
@@ -18,7 +19,7 @@ def _viz_columns(settings):
     return names
 
 
-def preview_sql(p):
+def preview_sql(p: Proposal) -> JsonDict:
     """Copy the chart, give the COPY the new SQL, and test-run it. The live chart is untouched."""
     live = m.get_card(p["chart_id"])
     if native_sql(live) != p["old"]:
@@ -42,7 +43,7 @@ def preview_sql(p):
     return {"draft_id": draft["id"]}
 
 
-def sql_warnings(live, ran):
+def sql_warnings(live: JsonDict, ran: JsonDict | None) -> list[str]:
     if ran is None:
         return [
             "The new query could not be test-run here because it needs a filter value. Check the preview carefully."
@@ -64,7 +65,7 @@ def sql_warnings(live, ran):
     return out
 
 
-def approve_sql(p, backup=no_backup):
+def approve_sql(p: Proposal, backup: BackupFn = no_backup) -> JsonDict:
     fresh = m.get_card(p["chart_id"])
     if native_sql(fresh) != p["old"]:
         return {

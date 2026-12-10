@@ -2,11 +2,13 @@
 
 import uuid
 
+from app.ai.tools.context import Context
 from app.changes.filters import DATE_VALUES, build_default, default_text, find_param, is_date, is_number
+from app.core.types import ToolResult
 from app.integrations import metabase as m
 
 
-def list_filters(ctx, dashboard_id):
+def list_filters(ctx: Context, dashboard_id: int) -> ToolResult:
     if dashboard_id not in ctx.dashboard_ids:
         return {"error": "The user does not have access to that dashboard."}
     out = []
@@ -20,7 +22,7 @@ def list_filters(ctx, dashboard_id):
     return {"dashboard_id": dashboard_id, "filters": out}
 
 
-def propose_filter(ctx, dashboard_id, filter_name, new_value):
+def propose_filter(ctx: Context, dashboard_id: int, filter_name: str, new_value: str | None) -> ToolResult:
     if dashboard_id not in ctx.dashboard_ids:
         return {"error": "The user does not have access to that dashboard."}
     dash = ctx.dashboard(dashboard_id)

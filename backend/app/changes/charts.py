@@ -1,6 +1,7 @@
 """Chart settings (title, chart type, description): rules, warnings, and preview -> approve -> undo."""
 
 from app.changes.drafts import discard_draft, no_backup
+from app.core.types import BackupFn, JsonDict, Proposal
 from app.integrations import metabase as m
 
 ALLOWED_DISPLAY = {"bar", "line", "area", "row", "pie", "scatter", "combo", "table", "scalar", "funnel", "waterfall"}
@@ -9,7 +10,7 @@ ALLOWED_DISPLAY = {"bar", "line", "area", "row", "pie", "scatter", "combo", "tab
 BACKUP_FIELDS = ("name", "description", "display", "visualization_settings")
 
 
-def column_kind(col):
+def column_kind(col: JsonDict) -> str:
     t = str(col.get("effective_type") or col.get("base_type") or "")
     if any(x in t for x in ("Date", "Time")):
         return "time"
@@ -18,7 +19,7 @@ def column_kind(col):
     return "text"
 
 
-def display_warnings(card, display):
+def display_warnings(card: JsonDict, display: str | None) -> list[str]:
     """Plain-words warnings when a chart type is unlikely to suit the chart's columns. Empty list = looks fine."""
     meta = card.get("result_metadata") or []
     if not meta or display == "table":
@@ -53,7 +54,7 @@ def display_warnings(card, display):
     return out
 
 
-def preview_chart(p):
+def preview_chart(p: Proposal) -> JsonDict:
     """Copy the chart and apply the change to the COPY only. The live chart is untouched.
     The screen then shows the original (Before) and the draft (After)."""
     m.publish("card", p["chart_id"])
@@ -68,7 +69,7 @@ def preview_chart(p):
     return {"draft_id": draft["id"]}
 
 
-def approve_chart(p, backup=no_backup):
+def approve_chart(p: Proposal, backup: BackupFn = no_backup) -> JsonDict:
     fresh = m.get_card(p["chart_id"])
     if fresh.get(p["field"]) != p["old"]:
         return {
@@ -83,7 +84,7 @@ def approve_chart(p, backup=no_backup):
     return {"status": "applied", "backup_id": backup_id}
 
 
-def undo_chart(p):
+def undo_chart(p: Proposal) -> JsonDict:
     """Put the saved fields back. Also used for SQL changes: their saved state is the old query."""
     m.update_card(p["chart_id"], p["before_state"])
     p["status"] = "undone"

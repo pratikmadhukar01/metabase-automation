@@ -2,11 +2,12 @@
 
 from app.changes.drafts import _drop_draft_dashboard, _in_copy, discard_draft, no_backup
 from app.changes.layout import add_dashcard, build_dashboard_layout_payload, signature
+from app.core.types import BackupFn, JsonDict, Proposal
 from app.integrations import metabase as m
 from app.integrations.shapes import clean_dashcards, dashcard_for_chart, native_sql, with_sql
 
 
-def preview_duplicate_chart(p):
+def preview_duplicate_chart(p: Proposal) -> JsonDict:
     """Copy the chart, then show it added to a draft copy of the dashboard."""
     live = m.get_dashboard(p["dashboard_id"])
     src = dashcard_for_chart(live, p["chart_id"])
@@ -57,7 +58,7 @@ def preview_duplicate_chart(p):
     return {"draft_id": p["draft_id"]}
 
 
-def approve_duplicate_chart(p, backup=no_backup):
+def approve_duplicate_chart(p: Proposal, backup: BackupFn = no_backup) -> JsonDict:
     fresh = m.get_dashboard(p["dashboard_id"])
     if signature(fresh["dashcards"]) != p["old_sig"]:
         return {
@@ -76,7 +77,7 @@ def approve_duplicate_chart(p, backup=no_backup):
     return {"status": "applied", "backup_id": backup_id}
 
 
-def undo_duplicate_chart(p):
+def undo_duplicate_chart(p: Proposal) -> JsonDict:
     fresh = m.get_dashboard(p["dashboard_id"])
     payload = build_dashboard_layout_payload(fresh, p["before_state"]["dashcards"])
     m.update_dashboard(p["dashboard_id"], payload)
@@ -85,7 +86,7 @@ def undo_duplicate_chart(p):
     return {"status": "undone"}
 
 
-def preview_duplicate_dashboard(p):
+def preview_duplicate_dashboard(p: Proposal) -> JsonDict:
     """Deep-copy the dashboard. The copy is the 'After'. It becomes the user's after Approve."""
     live = m.get_dashboard(p["dashboard_id"])
     copy = m.copy_dashboard(p["dashboard_id"], p["new_title"], deep=True, collection_id=live.get("collection_id"))
@@ -98,14 +99,14 @@ def preview_duplicate_dashboard(p):
     return {"draft_id": copy["id"]}
 
 
-def approve_duplicate_dashboard(p):
+def approve_duplicate_dashboard(p: Proposal) -> JsonDict:
     p["before_state"] = {"new_dashboard_id": p["new_dashboard_id"]}
     p["draft_id"] = None  # keep the copy: it is now a real dashboard
     p["status"] = "applied"
     return {"status": "applied", "new_dashboard_id": p["new_dashboard_id"]}
 
 
-def undo_duplicate_dashboard(p):
+def undo_duplicate_dashboard(p: Proposal) -> JsonDict:
     m.delete_dashboard_with_cards(p["new_dashboard_id"])
     p["status"] = "undone"
     return {"status": "undone"}

@@ -118,10 +118,28 @@ Install the developer tools once: `python -m pip install -r requirements-dev.txt
 python -m black .        # formats the code (never format by hand)
 python -m isort .        # sorts the imports
 python -m flake8 .       # finds mistakes: unused imports, undefined names, risky patterns
+python -m mypy           # type checks: every function says what it takes and gives; this checks the calls match
 python -m pytest
 ```
 GitHub runs the same checks and all tests (with its own throwaway Postgres) on every push: see the **Actions** tab, or
-`.github/workflows/ci.yml`. Settings live in `pyproject.toml` (black, isort) and `.flake8`.
+`.github/workflows/ci.yml`. Settings live in `pyproject.toml` (black, isort, mypy) and `.flake8`.
+
+Type hints: every function in `app/` says what it takes and returns, for example
+`def approve(self, user_id: int, proposal_id: str) -> Proposal`. The common data shapes have names in
+`app/core/types.py`: `JsonDict` (JSON from Metabase), `Proposal` (a change), `ToolResult`, `BackupFn`.
+
+## Logs
+The app writes one line per event to the console where it runs, for example:
+```
+2026-12-10 14:03:11 INFO  [req 3f9a1c2e] app.services.service: approved proposal=ab12cd34 user=1 dashboard=4 backup=7
+```
+- `[req ...]` is the same for every line of one web request (the browser gets it in the `X-Request-ID` header),
+  so when a user reports a problem, search the log for that id.
+- Logged: every API request and its time, logins (ok, failed, locked: username only), proposals (proposed,
+  approved, rejected, undone, expired), each chat turn (tools used, tokens, time), Metabase errors, cleanup.
+- Never logged: passwords, tokens, API keys, secrets, or the text users type in the chat.
+- `LOG_LEVEL` in .env: `INFO` (default), `DEBUG` (also every Metabase call), `WARNING` (only problems).
+Setup is in `app/core/logs.py`; each file does `log = logging.getLogger(__name__)`.
 Note: this laptop's security policy blocks `ruff.exe`, so the pure-Python tools black + isort + flake8 are used instead.
 
 ## Gemini evals (real Gemini, fake Metabase, nothing real changes)
@@ -162,6 +180,8 @@ backend/
     main.py                 web layer (FastAPI routes), thin
     core/config.py          settings, read from .env
     core/security.py        password hashing
+    core/logs.py            log format and level (one place)
+    core/types.py           names for common data shapes (JsonDict, Proposal, ...) used in type hints
     services/service.py     all product rules: login, ownership, tokens, proposals, approve, undo, cleanup
     ai/agent.py             the Gemini loop: Gemini picks tools, our backend runs them; removes ids from replies; records every step
     ai/contexts.py          what Gemini is sent, versioned (v1, v2)
@@ -179,5 +199,5 @@ backend/
   migrations/, alembic.ini  database migrations (python -m alembic upgrade head)
   tests/                    tests (python -m pytest), all with a fake Metabase
   evals/                    Gemini eval set: cases.json, fake_metabase.py, run_evals.py
-  pyproject.toml, .flake8, requirements-dev.txt   code style and developer tools
+  pyproject.toml, .flake8, requirements-dev.txt   code style, type check and developer tools
 ```

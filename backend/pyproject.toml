@@ -25,3 +25,18 @@ skip_glob = ["migrations/versions/*"]
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-q"
+
+[tool.mypy]
+# Type checker: run  python -m mypy  from backend/. Checks that functions are called with the kinds of values
+# their type hints say (a number where a number is expected, a "maybe empty" value checked before use, ...).
+python_version = "3.12"
+files = ["app", "scripts"]
+check_untyped_defs = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+no_implicit_optional = true
+
+[[tool.mypy.overrides]]
+# libraries without type information
+module = ["sqlglot.*", "jwt.*", "google.*", "dotenv.*"]
+ignore_missing_imports = true

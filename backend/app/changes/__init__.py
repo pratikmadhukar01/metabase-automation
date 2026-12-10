@@ -9,6 +9,7 @@ from app.changes import charts, duplicate, filters, layout, sql
 from app.changes.drafts import DASH_KINDS, discard_draft, no_backup
 from app.changes.filters import current_filter_text
 from app.changes.layout import LayoutValidationError, layout_matches
+from app.core.types import BackupFn, JsonDict, Proposal
 
 __all__ = [
     "DASH_KINDS",
@@ -42,19 +43,19 @@ _UNDO = {
 }
 
 
-def preview(p):
+def preview(p: Proposal) -> JsonDict:
     """Make the preview copy (the "After"). The live chart or dashboard is untouched."""
-    return _PREVIEW.get(p.get("kind"), charts.preview_chart)(p)
+    return _PREVIEW.get(p.get("kind") or "chart", charts.preview_chart)(p)
 
 
-def approve(p, backup=no_backup):
+def approve(p: Proposal, backup: BackupFn = no_backup) -> JsonDict:
     """Re-read the real item, save a backup with backup(name, state), then apply the change.
     backup is given by the service (it saves to the database); without it nothing is changed."""
     if p.get("kind") == "duplicate_dashboard":  # nothing live changes: the copy simply becomes a real dashboard
         return duplicate.approve_duplicate_dashboard(p)
-    return _APPROVE.get(p.get("kind"), charts.approve_chart)(p, backup)
+    return _APPROVE.get(p.get("kind") or "chart", charts.approve_chart)(p, backup)
 
 
-def undo(p):
+def undo(p: Proposal) -> JsonDict:
     """Put back what approve changed (SQL changes use the chart undo)."""
-    return _UNDO.get(p.get("kind"), charts.undo_chart)(p)
+    return _UNDO.get(p.get("kind") or "chart", charts.undo_chart)(p)

@@ -2,17 +2,25 @@
 
 import uuid
 
+from app.ai.tools.context import Context
 from app.ai.tools.sql import QB_MESSAGE, dashboard_tables, engine_of
 from app.changes.charts import ALLOWED_DISPLAY, display_warnings
 from app.changes.layout import signature
+from app.core.types import ToolResult
 from app.integrations import metabase as m
 from app.integrations.shapes import database_of, native_sql
 from app.safety import sqlcheck
 
 
 def propose_duplicate_chart(
-    ctx, chart_id, new_title=None, new_display=None, new_sql=None, explain=None, is_new_chart=False
-):
+    ctx: Context,
+    chart_id: int,
+    new_title: str | None = None,
+    new_display: str | None = None,
+    new_sql: str | None = None,
+    explain: str | None = None,
+    is_new_chart: bool = False,
+) -> ToolResult:
     dashboard_id = ctx.dashboard_of(chart_id)
     if dashboard_id is None:
         return {"error": "That chart is not on one of the user's dashboards."}
@@ -39,7 +47,8 @@ def propose_duplicate_chart(
         if old is None:
             return {"error": QB_MESSAGE}
         db = database_of(card)
-        err = sqlcheck.check(new_sql, old, dashboard_tables(ctx, dashboard_id).get(db, set()), engine_of(db))
+        allowed = dashboard_tables(ctx, dashboard_id).get(db, set()) if db is not None else set()
+        err = sqlcheck.check(new_sql, old, allowed, engine_of(db))
         if err:
             return {"error": err}
     dash = ctx.dashboard(dashboard_id)
@@ -70,7 +79,9 @@ def propose_duplicate_chart(
     }
 
 
-def propose_duplicate_dashboard(ctx, dashboard_id=None, new_name=None):
+def propose_duplicate_dashboard(
+    ctx: Context, dashboard_id: int | None = None, new_name: str | None = None
+) -> ToolResult:
     if dashboard_id is None or dashboard_id not in ctx.dashboard_ids:
         return {"error": "The user does not have access to that dashboard."}
     dash = ctx.dashboard(dashboard_id)

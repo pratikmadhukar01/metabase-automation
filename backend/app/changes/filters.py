@@ -1,6 +1,9 @@
 """Dashboard filter defaults: turning what the user said into a filter value, and preview -> approve -> undo."""
 
+from typing import Any
+
 from app.changes.drafts import discard_draft, no_backup
+from app.core.types import BackupFn, JsonDict, Proposal
 from app.integrations import metabase as m
 
 ALL = "All values"
@@ -25,7 +28,7 @@ DATE_VALUES = {
 CLEAR_WORDS = {"", "all", "none", "clear", "nothing", "no filter", "remove", "reset"}
 
 
-def default_text(param):
+def default_text(param: JsonDict) -> str | None:
     """A filter's default value as plain text; None means 'no default' (all values)."""
     d = param.get("default")
     if d is None or d == [] or d == "":
@@ -33,15 +36,15 @@ def default_text(param):
     return ", ".join(str(x) for x in d) if isinstance(d, list) else str(d)
 
 
-def is_date(param):
+def is_date(param: JsonDict) -> bool:
     return str(param.get("type", "")).startswith("date/")
 
 
-def is_number(param):
+def is_number(param: JsonDict) -> bool:
     return str(param.get("type", "")).startswith("number/")
 
 
-def find_param(dash, name):
+def find_param(dash: JsonDict, name: str | None) -> JsonDict | None:
     name = (name or "").strip().lower()
     for p in dash.get("parameters", []):
         if name in (str(p.get("name", "")).lower(), str(p.get("id", "")).lower(), str(p.get("slug", "")).lower()):
@@ -49,7 +52,7 @@ def find_param(dash, name):
     return None
 
 
-def build_default(dashboard_id, param, new_value):
+def build_default(dashboard_id: int, param: JsonDict, new_value: str | None) -> tuple[Any, str | None]:
     """Turn what the user said into the value Metabase stores. Returns (default, error); default None = clear."""
     value = (new_value or "").strip()
     if value.lower() in CLEAR_WORDS:
@@ -77,7 +80,7 @@ def build_default(dashboard_id, param, new_value):
     return [value], None
 
 
-def _with_default(params, param_id, default):
+def _with_default(params: list[JsonDict], param_id: str, default: Any) -> list[JsonDict]:
     """A copy of a dashboard's filter list with one filter's default changed (None clears it)."""
     out = []
     for prm in params:
@@ -91,16 +94,16 @@ def _with_default(params, param_id, default):
     return out
 
 
-def _param(dash, param_id):
+def _param(dash: JsonDict, param_id: str) -> JsonDict | None:
     return next((x for x in dash.get("parameters", []) if x.get("id") == param_id), None)
 
 
-def current_filter_text(p):
+def current_filter_text(p: Proposal) -> str:
     prm = _param(m.get_dashboard(p["dashboard_id"]), p["param_id"])
     return (default_text(prm) if prm else None) or ALL
 
 
-def preview_filter(p):
+def preview_filter(p: Proposal) -> JsonDict:
     """Copy the whole dashboard and set the new filter value on the COPY. The live dashboard is untouched."""
     dash = m.get_dashboard(p["dashboard_id"])
     if _param(dash, p["param_id"]) is None:
@@ -119,7 +122,7 @@ def preview_filter(p):
     return {"draft_id": draft["id"]}
 
 
-def approve_filter(p, backup=no_backup):
+def approve_filter(p: Proposal, backup: BackupFn = no_backup) -> JsonDict:
     fresh = m.get_dashboard(p["dashboard_id"])
     prm = _param(fresh, p["param_id"])
     now = (default_text(prm) if prm else None) or ALL
@@ -138,7 +141,7 @@ def approve_filter(p, backup=no_backup):
     return {"status": "applied", "backup_id": backup_id}
 
 
-def undo_filter(p):
+def undo_filter(p: Proposal) -> JsonDict:
     m.update_dashboard(p["dashboard_id"], p["before_state"])
     p["status"] = "undone"
     return {"status": "undone"}

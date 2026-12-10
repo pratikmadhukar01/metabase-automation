@@ -10,26 +10,45 @@ Gemini never writes to Metabase and can only reach the dashboard the user has op
 All Gemini-specific code is in GeminiModel, so the loop can be tested with a fake model.
 """
 
+import logging
 import os
 import re
 from dataclasses import dataclass, field
+from typing import Any, Protocol
 
 from app.ai import contexts, tools
+from app.core.types import JsonDict
 from app.integrations import metabase as m
-from app.services.service import ServiceError, public
+from app.services.service import Service, ServiceError, public
+
+log = logging.getLogger(__name__)
 
 MAX_STEPS = 6  # most tool round-trips for one message
 
 
 @dataclass
 class Turn:
-    text: str = None
+    text: str | None = None
     calls: list = field(default_factory=list)  # [{"name": ..., "args": {...}}]
     usage: dict = field(default_factory=dict)  # tokens this model call used: input, output, cached
 
 
+class Session(Protocol):
+    """One conversation with a model: the first answer, then answers to tool results."""
+
+    def first(self) -> Turn: ...
+
+    def send_results(self, results: list[JsonDict]) -> Turn: ...
+
+
+class Model(Protocol):
+    """Anything that can start a Session: GeminiModel in the app, FakeModel in the tests."""
+
+    def start(self, system: str, history: list[tuple[str, str]], declarations: list[JsonDict]) -> Session: ...
+
+
 # ---------------------------------------------------------------- Gemini (the only SDK-specific part)
-def _upper_types(schema):
+def _upper_types(schema: Any) -> Any:
     """Our tool schemas use JSON-style lowercase types; the Gemini SDK expects uppercase."""
     if isinstance(schema, dict):
         return {k: (v.upper() if k == "type" and isinstance(v, str) else _upper_types(v)) for k, v in schema.items()}
@@ -39,7 +58,7 @@ def _upper_types(schema):
 
 
 class GeminiModel:
-    def __init__(self, api_key, model):
+    def __init__(self, api_key: str, model: str) -> None:
         from google import genai
         from google.genai import types
 
@@ -47,12 +66,14 @@ class GeminiModel:
         self.client = genai.Client(api_key=api_key)
         self.model = model
 
-    def start(self, system, history, declarations):
+    def start(self, system: str, history: list[tuple[str, str]], declarations: list[JsonDict]) -> "GeminiSession":
         return GeminiSession(self, system, history, declarations)
 
 
 class GeminiSession:
-    def __init__(self, owner, system, history, declarations):
+    def __init__(
+        self, owner: GeminiModel, system: str, history: list[tuple[str, str]], declarations: list[JsonDict]
+    ) -> None:
         t = owner.types
         self.owner, self.t = owner, t
         self.contents = [t.Content(role=role, parts=[t.Part(text=text)]) for role, text in history]
@@ -64,7 +85,7 @@ class GeminiSession:
             automatic_function_calling=t.AutomaticFunctionCallingConfig(disable=True),  # we run the tools ourselves
         )
 
-    def _ask(self):
+    def _ask(self) -> Turn:
         resp = self.owner.client.models.generate_content(
             model=self.owner.model, contents=self.contents, config=self.config
         )
@@ -78,20 +99,19 @@ class GeminiSession:
         if cand is None or cand.content is None or not cand.content.parts:
             return Turn(usage=usage)
         self.contents.append(cand.content)  # keep the model's turn exactly as returned
+        parts: list[Any] = list(cand.content.parts)  # Gemini's own types, read loosely
         calls = [
             {"name": p.function_call.name, "args": dict(p.function_call.args or {})}
-            for p in cand.content.parts
+            for p in parts
             if getattr(p, "function_call", None)
         ]
-        text = "".join(
-            p.text for p in cand.content.parts if getattr(p, "text", None) and not getattr(p, "thought", False)
-        ).strip()
+        text = "".join(p.text for p in parts if getattr(p, "text", None) and not getattr(p, "thought", False)).strip()
         return Turn(text=text or None, calls=calls, usage=usage)
 
-    def first(self):
+    def first(self) -> Turn:
         return self._ask()
 
-    def send_results(self, results):
+    def send_results(self, results: list[JsonDict]) -> Turn:
         parts = [self.t.Part.from_function_response(name=r["name"], response=r["response"]) for r in results]
         self.contents.append(self.t.Content(role="user", parts=parts))
         return self._ask()
@@ -102,7 +122,7 @@ _ID_IN_PARENS = re.compile(r"\s*\((?:chart\s+)?id[:\s#]*\d+\)", re.I)
 _ID_REF = re.compile(r"\b(?:chart\s+)?id[:\s#]*(\d+)\b", re.I)
 
 
-def scrub_reply(text, charts):
+def scrub_reply(text: str | None, charts: list[JsonDict]) -> str:
     """Output guardrail: users never see internal ids. "(id 43)" is dropped; "chart id 43" becomes the chart's name."""
     names = {c["id"]: contexts.clean(c["name"]) for c in charts}
     text = _ID_IN_PARENS.sub("", text or "")
@@ -141,7 +161,7 @@ PROPOSERS = {
 }
 
 
-def _clean_args(args):
+def _clean_args(args: JsonDict | None) -> JsonDict:
     """Gemini may send whole numbers as 41.0; make ids real integers."""
     fixed = {}
     for k, v in (args or {}).items():
@@ -158,16 +178,16 @@ DASHBOARD_TOOLS = {
 
 # ---------------------------------------------------------------- the loop
 class Agent:
-    def __init__(self, model, context_version=None):
+    def __init__(self, model: Model, context_version: str | None = None) -> None:
         self.model = model
         self.context_version = context_version  # None: CONTEXT_VERSION from .env
 
-    def handle(self, service, user_id, dashboard_id, message):
+    def handle(self, service: Service, user_id: int, dashboard_id: int, message: str) -> JsonDict:
         ctx = service.context(user_id, [dashboard_id])  # Gemini can only see this one dashboard
         version = self.context_version or contexts.current()
         built = contexts.build(version, service, user_id, dashboard_id, ctx)
         charts = built.charts
-        usage = {
+        usage: dict[str, Any] = {
             "context_version": version,
             "model_calls": 0,
             "input_tokens": 0,
@@ -175,13 +195,13 @@ class Agent:
             "cached_tokens": 0,
         }
 
-        def counted(turn):
+        def counted(turn: Turn) -> Turn:
             usage["model_calls"] += 1
             for k in ("input", "output", "cached"):
                 usage[k + "_tokens"] += (turn.usage or {}).get(k, 0)
             return turn
 
-        def done(**out):
+        def done(**out: Any) -> JsonDict:
             return dict(out, steps=steps, usage=usage)
 
         session = self.model.start(built.system, built.history, built.declarations)
@@ -223,7 +243,7 @@ class Agent:
 _agent = None
 
 
-def handle(service, user_id, dashboard_id, message):
+def handle(service: Service, user_id: int, dashboard_id: int, message: str) -> JsonDict:
     """Never raises: failures become a friendly reply, with the real error kept for the trace."""
     global _agent
     key, model = os.environ.get("GEMINI_API_KEY"), os.environ.get("GEMINI_MODEL")
@@ -239,7 +259,7 @@ def handle(service, user_id, dashboard_id, message):
             _agent = Agent(GeminiModel(key, model))
         return dict(_agent.handle(service, user_id, dashboard_id, message), model=model)
     except m.MetabaseError as e:
-        print("agent: Metabase error:", e)
+        log.warning("chat turn failed: Metabase error: %s", e)
         return {
             "reply": "I could not reach the dashboards just now. Please try again in a moment.",
             "proposal": None,
@@ -247,7 +267,7 @@ def handle(service, user_id, dashboard_id, message):
             "model": model,
         }
     except Exception as e:  # model down, quota, bad reply...
-        print("agent error:", type(e).__name__, e)
+        log.exception("chat turn failed: %s", type(e).__name__)
         return {
             "reply": "The assistant is temporarily unavailable. Please try again in a moment.",
             "proposal": None,

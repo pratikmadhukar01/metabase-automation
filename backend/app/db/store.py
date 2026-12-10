@@ -7,10 +7,15 @@ Times go in and out as Unix seconds (time.time()), like the rest of the app.
 """
 
 import time
+from collections.abc import Sequence
 from datetime import datetime, timezone
+from typing import Any
 
-from sqlalchemy import and_, create_engine, delete, event, func, insert, inspect, select, update
+from sqlalchemy import Select, and_, create_engine, delete, event, func, insert, inspect, select, update
+from sqlalchemy.engine import Engine
+from sqlalchemy.sql import Executable
 
+from app.core.types import JsonDict, Proposal
 from app.db import tables as db
 from app.db.tables import (
     agent_traces,
@@ -42,11 +47,11 @@ PROPOSAL_FIELDS = (
 )
 
 
-def _dt(seconds=None):
+def _dt(seconds: float | None = None) -> datetime:
     return datetime.fromtimestamp(time.time() if seconds is None else seconds, tz=timezone.utc)
 
 
-def _secs(value):
+def _secs(value: datetime | None) -> float | None:
     if value is None:
         return None
     if value.tzinfo is None:  # SQLite gives back times without a zone; they are UTC
@@ -54,9 +59,7 @@ def _secs(value):
     return value.timestamp()
 
 
-def _to_proposal(row):
-    if row is None:
-        return None
+def _to_proposal(row: Any) -> Proposal:
     d = row.details or {}
     p = {
         "id": row.id,
@@ -77,13 +80,13 @@ def _to_proposal(row):
     return p
 
 
-def make_engine(target):
+def make_engine(target: str) -> Engine:
     url = target if "://" in target else f"sqlite:///{target}"
     if url.startswith("sqlite"):
         engine = create_engine(url, connect_args={"check_same_thread": False})
 
         @event.listens_for(engine, "connect")
-        def _fk_on(conn, _):
+        def _fk_on(conn: Any, _: Any) -> None:
             conn.execute("PRAGMA foreign_keys = ON")
 
         return engine
@@ -91,47 +94,47 @@ def make_engine(target):
 
 
 class Store:
-    def __init__(self, target="app_local.db"):
+    def __init__(self, target: str = "app_local.db") -> None:
         self.engine = make_engine(target)
         if self.engine.dialect.name == "sqlite":
             db.metadata.create_all(self.engine)
         elif not inspect(self.engine).has_table("users"):
             raise SystemExit("The app database has no tables yet. Run:  alembic upgrade head")
 
-    def _one(self, stmt):
+    def _one(self, stmt: Executable) -> Any:
         with self.engine.connect() as c:
             return c.execute(stmt).first()
 
-    def _all(self, stmt):
+    def _all(self, stmt: Executable) -> Sequence[Any]:
         with self.engine.connect() as c:
             return c.execute(stmt).all()
 
-    def _write(self, stmt):
+    def _write(self, stmt: Executable) -> Any:
         with self.engine.begin() as c:
             return c.execute(stmt)
 
     # ---- users and ownership ----
-    def create_user(self, username, password_hash):
+    def create_user(self, username: str, password_hash: str) -> int:
         return self._write(
             insert(users).values(username=username, password_hash=password_hash, created_at=_dt())
         ).inserted_primary_key[0]
 
-    def set_password(self, user_id, password_hash):
+    def set_password(self, user_id: int, password_hash: str) -> None:
         self._write(update(users).where(users.c.id == user_id).values(password_hash=password_hash))
 
-    def set_disabled(self, user_id, disabled=True):
+    def set_disabled(self, user_id: int, disabled: bool = True) -> None:
         self._write(update(users).where(users.c.id == user_id).values(disabled=disabled))
 
-    def _user(self, row):
+    def _user(self, row: Any) -> JsonDict | None:
         return dict(row._mapping, created_at=_secs(row.created_at)) if row else None
 
-    def get_user_by_name(self, username):
+    def get_user_by_name(self, username: str) -> JsonDict | None:
         return self._user(self._one(select(users).where(users.c.username == username)))
 
-    def get_user(self, user_id):
+    def get_user(self, user_id: int) -> JsonDict | None:
         return self._user(self._one(select(users).where(users.c.id == user_id)))
 
-    def add_dashboard(self, user_id, dashboard_id, name):
+    def add_dashboard(self, user_id: int, dashboard_id: int, name: str) -> None:
         key = and_(user_dashboards.c.user_id == user_id, user_dashboards.c.metabase_dashboard_id == dashboard_id)
         with self.engine.begin() as c:
             if c.execute(select(user_dashboards.c.name).where(key)).first():
@@ -143,7 +146,7 @@ class Store:
                     )
                 )
 
-    def user_dashboards(self, user_id):
+    def user_dashboards(self, user_id: int) -> list[JsonDict]:
         rows = self._all(
             select(user_dashboards.c.metabase_dashboard_id.label("id"), user_dashboards.c.name)
             .where(user_dashboards.c.user_id == user_id)
@@ -151,7 +154,7 @@ class Store:
         )
         return [dict(r._mapping) for r in rows]
 
-    def owns_dashboard(self, user_id, dashboard_id):
+    def owns_dashboard(self, user_id: int, dashboard_id: int) -> bool:
         return (
             self._one(
                 select(user_dashboards.c.user_id).where(
@@ -161,7 +164,7 @@ class Store:
             is not None
         )
 
-    def remove_dashboard(self, user_id, dashboard_id):
+    def remove_dashboard(self, user_id: int, dashboard_id: int) -> None:
         self._write(
             delete(user_dashboards).where(
                 user_dashboards.c.user_id == user_id, user_dashboards.c.metabase_dashboard_id == dashboard_id
@@ -169,7 +172,7 @@ class Store:
         )
 
     # ---- proposals ----
-    def save_proposal(self, p):
+    def save_proposal(self, p: Proposal) -> None:
         self._write(
             insert(change_proposals).values(
                 id=p["id"],
@@ -188,7 +191,7 @@ class Store:
             )
         )
 
-    def update_proposal(self, p):
+    def update_proposal(self, p: Proposal) -> None:
         self._write(
             update(change_proposals)
             .where(change_proposals.c.id == p["id"])
@@ -201,13 +204,14 @@ class Store:
             )
         )
 
-    def get_proposal(self, proposal_id):
-        return _to_proposal(self._one(select(change_proposals).where(change_proposals.c.id == proposal_id)))
+    def get_proposal(self, proposal_id: str) -> Proposal | None:
+        row = self._one(select(change_proposals).where(change_proposals.c.id == proposal_id))
+        return _to_proposal(row) if row is not None else None
 
-    def _pending(self, *where):
+    def _pending(self, *where: Any) -> Select[Any]:
         return select(change_proposals).where(change_proposals.c.status == "pending", *where)
 
-    def pending_for(self, user_id, dashboard_id):
+    def pending_for(self, user_id: int, dashboard_id: int) -> list[Proposal]:
         return [
             _to_proposal(r)
             for r in self._all(
@@ -217,10 +221,10 @@ class Store:
             )
         ]
 
-    def pending_older_than(self, cutoff):
+    def pending_older_than(self, cutoff: float) -> list[Proposal]:
         return [_to_proposal(r) for r in self._all(self._pending(change_proposals.c.created_at < _dt(cutoff)))]
 
-    def pending_draft_ids(self, user_id):
+    def pending_draft_ids(self, user_id: int) -> set[int]:
         return {
             r.draft_id
             for r in self._all(
@@ -228,7 +232,7 @@ class Store:
             )
         }
 
-    def pending_drafts(self, user_id):
+    def pending_drafts(self, user_id: int) -> set[tuple[str, int]]:
         """{(kind, id)} of every draft a user may view: kind is 'chart' (a draft chart) or a dashboard-draft kind."""
         kinds = {"sql": "chart"}  # a SQL change previews as a draft chart
         return {
@@ -238,7 +242,7 @@ class Store:
             )
         }
 
-    def history(self, user_id, dashboard_id, limit=20):
+    def history(self, user_id: int, dashboard_id: int, limit: int = 20) -> list[Proposal]:
         rows = self._all(
             select(change_proposals)
             .where(change_proposals.c.user_id == user_id, change_proposals.c.metabase_dashboard_id == dashboard_id)
@@ -248,14 +252,14 @@ class Store:
         return [_to_proposal(r) for r in rows]
 
     # ---- chat ----
-    def add_message(self, user_id, dashboard_id, role, content):
+    def add_message(self, user_id: int, dashboard_id: int, role: str, content: str) -> None:
         self._write(
             insert(chat_messages).values(
                 user_id=user_id, metabase_dashboard_id=dashboard_id, role=role, content=content, created_at=_dt()
             )
         )
 
-    def messages(self, user_id, dashboard_id, limit=50):
+    def messages(self, user_id: int, dashboard_id: int, limit: int = 50) -> list[JsonDict]:
         rows = self._all(
             select(chat_messages.c.role, chat_messages.c.content, chat_messages.c.created_at)
             .where(chat_messages.c.user_id == user_id, chat_messages.c.metabase_dashboard_id == dashboard_id)
@@ -265,7 +269,14 @@ class Store:
         return [{"role": r.role, "content": r.content, "created_at": _secs(r.created_at)} for r in reversed(rows)]
 
     # ---- history: audit events, agent traces, backups ----
-    def audit(self, action, user_id=None, dashboard_id=None, proposal_id=None, details=None):
+    def audit(
+        self,
+        action: str,
+        user_id: int | None = None,
+        dashboard_id: int | None = None,
+        proposal_id: str | None = None,
+        details: JsonDict | None = None,
+    ) -> None:
         self._write(
             insert(audit_events).values(
                 action=action,
@@ -277,7 +288,7 @@ class Store:
             )
         )
 
-    def audit_events(self, user_id=None, limit=100):
+    def audit_events(self, user_id: int | None = None, limit: int = 100) -> list[JsonDict]:
         stmt = select(audit_events).order_by(audit_events.c.id.desc()).limit(limit)
         if user_id is not None:
             stmt = stmt.where(audit_events.c.user_id == user_id)
@@ -285,18 +296,18 @@ class Store:
 
     def save_trace(
         self,
-        user_id,
-        dashboard_id,
-        message,
-        reply,
-        steps,
-        outcome,
-        model=None,
-        proposal_id=None,
-        error=None,
-        latency_ms=None,
-        usage=None,
-    ):
+        user_id: int,
+        dashboard_id: int,
+        message: str,
+        reply: str,
+        steps: list[JsonDict] | None,
+        outcome: str,
+        model: str | None = None,
+        proposal_id: str | None = None,
+        error: str | None = None,
+        latency_ms: int | None = None,
+        usage: JsonDict | None = None,
+    ) -> int:
         u = usage or {}
         return self._write(
             insert(agent_traces).values(
@@ -319,26 +330,26 @@ class Store:
             )
         ).inserted_primary_key[0]
 
-    def traces(self, limit=50, user_id=None):
+    def traces(self, limit: int = 50, user_id: int | None = None) -> list[JsonDict]:
         stmt = select(agent_traces).order_by(agent_traces.c.id.desc()).limit(limit)
         if user_id is not None:
             stmt = stmt.where(agent_traces.c.user_id == user_id)
         return [dict(r._mapping, created_at=_secs(r.created_at)) for r in self._all(stmt)]
 
-    def save_backup(self, proposal_id, name, state):
+    def save_backup(self, proposal_id: str, name: str, state: JsonDict) -> int:
         return self._write(
             insert(backups).values(proposal_id=proposal_id, name=name, state=state, created_at=_dt())
         ).inserted_primary_key[0]
 
-    def backups_for(self, proposal_id):
+    def backups_for(self, proposal_id: str) -> list[JsonDict]:
         rows = self._all(select(backups).where(backups.c.proposal_id == proposal_id).order_by(backups.c.id))
         return [dict(r._mapping, created_at=_secs(r.created_at)) for r in rows]
 
     # ---- rate limits (login lockout, chat limit) ----
-    def rate_add(self, kind, key):
+    def rate_add(self, kind: str, key: str | int) -> None:
         self._write(insert(rate_events).values(kind=kind, key=str(key), created_at=_dt()))
 
-    def rate_count(self, kind, key, window_seconds):
+    def rate_count(self, kind: str, key: str | int, window_seconds: float) -> int:
         return self._one(
             select(func.count())
             .select_from(rate_events)
@@ -349,10 +360,10 @@ class Store:
             )
         )[0]
 
-    def rate_clear(self, kind, key):
+    def rate_clear(self, kind: str, key: str | int) -> None:
         self._write(delete(rate_events).where(rate_events.c.kind == kind, rate_events.c.key == str(key)))
 
-    def rate_prune(self, older_than_seconds=86400):
+    def rate_prune(self, older_than_seconds: float = 86400) -> int:
         """Old counter rows are useless; delete them (called by the cleanup loop)."""
         return self._write(
             delete(rate_events).where(rate_events.c.created_at < _dt(time.time() - older_than_seconds))

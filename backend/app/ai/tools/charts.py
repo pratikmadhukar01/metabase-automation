@@ -2,26 +2,27 @@
 
 import uuid
 
-from app.ai.tools.context import summary
+from app.ai.tools.context import Context, summary
 from app.changes.charts import ALLOWED_DISPLAY, display_warnings
+from app.core.types import ToolResult
 from app.integrations import metabase as m
 
 ALLOWED_FIELDS = ("display", "name", "description")
 
 
-def list_charts(ctx, dashboard_id):
+def list_charts(ctx: Context, dashboard_id: int) -> ToolResult:
     if dashboard_id not in ctx.dashboard_ids:
         return {"error": "The user does not have access to that dashboard."}
     return {"dashboard_id": dashboard_id, "charts": list(ctx.charts_on(dashboard_id).values())}
 
 
-def get_chart(ctx, chart_id):
+def get_chart(ctx: Context, chart_id: int) -> ToolResult:
     if not ctx.owns_chart(chart_id):
         return {"error": "That chart is not on one of the user's dashboards."}
     return summary(m.get_card(chart_id))
 
 
-def propose_change(ctx, chart_id, field, new_value):
+def propose_change(ctx: Context, chart_id: int, field: str, new_value: str | None) -> ToolResult:
     if not ctx.owns_chart(chart_id):
         return {"error": "That chart is not on one of the user's dashboards."}
     if field not in ALLOWED_FIELDS:

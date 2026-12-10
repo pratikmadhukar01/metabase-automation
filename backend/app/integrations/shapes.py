@@ -3,6 +3,8 @@ Pure functions (no requests), used by every layer above."""
 
 import copy
 
+from app.core.types import JsonDict
+
 EDIT_KEYS = (
     "id",
     "card_id",
@@ -20,7 +22,7 @@ EDIT_KEYS = (
 TAB_KEYS = ("id", "name", "position", "entity_id")
 
 
-def clean_tabs(tabs):
+def clean_tabs(tabs: list[JsonDict] | None) -> list[JsonDict]:
     """Preserve existing dashboard tabs in the shape Metabase expects on PUT /api/dashboard/{id}."""
     out = []
     for tab in tabs or []:
@@ -29,7 +31,7 @@ def clean_tabs(tabs):
     return out
 
 
-def clean_dashcards(dashcards):
+def clean_dashcards(dashcards: list[JsonDict]) -> list[JsonDict]:
     """What Metabase needs back when saving a dashboard's cards (drops the nested chart objects)."""
     out = []
     for dc in dashcards:
@@ -41,7 +43,7 @@ def clean_dashcards(dashcards):
     return out
 
 
-def native_sql(card):
+def native_sql(card: JsonDict) -> str | None:
     """The SQL text of a chart written in SQL, or None for a query-builder chart.
     Metabase can return the query in the classic shape (dataset_query.native.query) or the newer one (stages)."""
     dq = card.get("dataset_query") or {}
@@ -53,7 +55,7 @@ def native_sql(card):
     return None
 
 
-def with_sql(dataset_query, sql):
+def with_sql(dataset_query: JsonDict, sql: str) -> JsonDict:
     """A copy of a chart's dataset_query with only the SQL text replaced (variables and settings are kept)."""
     dq = copy.deepcopy(dataset_query)
     if dq.get("type") == "native" and isinstance(dq.get("native"), dict):
@@ -63,10 +65,10 @@ def with_sql(dataset_query, sql):
     return dq
 
 
-def database_of(card):
+def database_of(card: JsonDict) -> int | None:
     dq = card.get("dataset_query") or {}
     return dq.get("database") or card.get("database_id")
 
 
-def dashcard_for_chart(dash, chart_id):
+def dashcard_for_chart(dash: JsonDict, chart_id: int) -> JsonDict | None:
     return next((dc for dc in dash.get("dashcards", []) if (dc.get("card") or {}).get("id") == chart_id), None)

@@ -1,6 +1,9 @@
 """Dashboard layout on the 24-column grid: the grid rules, and preview -> approve -> undo."""
 
+from typing import Any
+
 from app.changes.drafts import _in_copy, discard_draft, no_backup
+from app.core.types import BackupFn, JsonDict, Proposal
 from app.integrations import metabase as m
 from app.integrations.shapes import clean_dashcards, clean_tabs, dashcard_for_chart
 
@@ -26,7 +29,7 @@ class LayoutValidationError(ValueError):
     """Raised when a dashboard layout payload has invalid tab references or card geometry."""
 
 
-def validate_dashboard_payload(dash, payload):
+def validate_dashboard_payload(dash: JsonDict, payload: JsonDict) -> None:
     """Validate that every card and tab in `payload` is valid for `dash` before calling Metabase."""
     dashboard_id = dash.get("id")
     existing_tabs = dash.get("tabs") or []
@@ -71,7 +74,7 @@ def validate_dashboard_payload(dash, payload):
             raise LayoutValidationError(f"Card {card_label} exceeds the {GRID}-column grid width.")
 
 
-def build_dashboard_layout_payload(dash, dashcards):
+def build_dashboard_layout_payload(dash: JsonDict, dashcards: list[JsonDict]) -> JsonDict:
     """Build and validate a complete PUT /api/dashboard/{id} layout payload preserving tabs and card settings."""
     payload = {
         "dashcards": clean_dashcards(dashcards),
@@ -81,12 +84,12 @@ def build_dashboard_layout_payload(dash, dashcards):
     return payload
 
 
-def signature(dashcards):
+def signature(dashcards: list[JsonDict]) -> list[list[Any]]:
     """Where every card sits. Used to notice that somebody else rearranged the dashboard."""
     return sorted([dc.get("id"), dc["row"], dc["col"], dc["size_x"], dc["size_y"]] for dc in dashcards)
 
 
-def overlaps(a, b):
+def overlaps(a: JsonDict, b: JsonDict) -> bool:
     return (
         a["col"] < b["col"] + b["size_x"]
         and b["col"] < a["col"] + a["size_x"]
@@ -95,7 +98,7 @@ def overlaps(a, b):
     )
 
 
-def apply_layout(dashcards, target_id, action):
+def apply_layout(dashcards: list[JsonDict], target_id: int, action: str) -> list[JsonDict]:
     """Return the dashboard's cards (clean copies) after one layout action on card `target_id`.
     Other cards on the same tab stay where they are unless the moved card lands on them: then they are pushed down."""
     cards = [dict(dc) for dc in clean_dashcards(dashcards)]
@@ -155,13 +158,13 @@ def apply_layout(dashcards, target_id, action):
     return cards
 
 
-def position_text(dc):
+def position_text(dc: JsonDict | None) -> str:
     if dc is None:
         return "Removed from this dashboard"
     return f"{dc['size_x']} of {GRID} columns wide, {dc['size_y']} rows tall, at column {dc['col'] + 1}, row {dc['row'] + 1}"
 
 
-def add_dashcard(dashcards, card_id, like=None):
+def add_dashcard(dashcards: list[JsonDict], card_id: int, like: JsonDict | None = None) -> list[JsonDict]:
     """The dashboard's cards plus one new card at the bottom (id -1 tells Metabase it is new)."""
     cards = clean_dashcards(dashcards)
     tab_id = (like or {}).get("dashboard_tab_id")
@@ -189,7 +192,7 @@ def add_dashcard(dashcards, card_id, like=None):
     return cards
 
 
-def preview_layout(p):
+def preview_layout(p: Proposal) -> JsonDict:
     """Copy the dashboard, then rearrange the COPY. The live dashboard is untouched."""
     live = m.get_dashboard(p["dashboard_id"])
     live_target = dashcard_for_chart(live, p["chart_id"])
@@ -203,6 +206,8 @@ def preview_layout(p):
     try:
         copy = m.get_dashboard(draft["id"])
         target = _in_copy(live, copy, p["chart_id"])
+        if target is None:
+            raise m.MetabaseError("That chart is not on the draft copy of the dashboard.")
         moved = apply_layout(copy["dashcards"], target["id"], p["layout_action"])
         payload = build_dashboard_layout_payload(copy, moved)
         m.update_dashboard(draft["id"], payload)
@@ -213,7 +218,7 @@ def preview_layout(p):
     return {"draft_id": draft["id"]}
 
 
-def approve_layout(p, backup=no_backup):
+def approve_layout(p: Proposal, backup: BackupFn = no_backup) -> JsonDict:
     fresh = m.get_dashboard(p["dashboard_id"])
     if signature(fresh["dashcards"]) != p["old_sig"]:
         return {
@@ -237,12 +242,12 @@ def approve_layout(p, backup=no_backup):
     return {"status": "applied", "backup_id": backup_id}
 
 
-def layout_matches(p):
+def layout_matches(p: Proposal) -> bool:
     """True while the dashboard is still exactly as our approved change left it (so Undo is safe)."""
     return signature(m.get_dashboard(p["dashboard_id"])["dashcards"]) == p["before_state"]["after_sig"]
 
 
-def undo_layout(p):
+def undo_layout(p: Proposal) -> JsonDict:
     """Put the saved cards back. A card that was removed no longer has its id, so it is re-added with a new one."""
     fresh = m.get_dashboard(p["dashboard_id"])
     current_ids = {dc["id"] for dc in fresh["dashcards"]}

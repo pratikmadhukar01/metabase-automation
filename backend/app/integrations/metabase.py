@@ -1,13 +1,19 @@
 """Thin Metabase REST client. Every call to Metabase goes through here."""
 
+import logging
 import os
 import time
+from collections.abc import Collection, Iterable
+from typing import Any
 
 import jwt
 import requests
 from dotenv import load_dotenv
 
+from app.core.types import JsonDict
 from app.integrations import shapes
+
+log = logging.getLogger(__name__)
 
 load_dotenv()
 URL = os.environ.get("METABASE_URL", "http://localhost:3000").rstrip("/")
@@ -24,9 +30,17 @@ class QueryFailed(MetabaseError):
     """The database refused to run a chart's query (a SQL mistake, a missing column, ...)."""
 
 
-def mb(method, path, **kw):
-    r = requests.request(method, f"{URL}{path}", headers={"x-api-key": API_KEY}, timeout=30, **kw)
+def mb(method: str, path: str, **kw: Any) -> Any:
+    started = time.perf_counter()
+    try:
+        r = requests.request(method, f"{URL}{path}", headers={"x-api-key": API_KEY}, timeout=30, **kw)
+    except requests.RequestException as e:
+        log.warning("Metabase %s %s unreachable: %s", method, path, type(e).__name__)
+        raise MetabaseError(f"{method} {path} -> could not reach Metabase ({type(e).__name__})") from e
+    ms = (time.perf_counter() - started) * 1000
+    log.debug("Metabase %s %s -> %d in %.0f ms", method, path, r.status_code, ms)
     if r.status_code >= 400:
+        log.warning("Metabase %s %s -> HTTP %d in %.0f ms", method, path, r.status_code, ms)
         raise MetabaseError(f"{method} {path} -> HTTP {r.status_code}: {r.text[:400]}")
     try:
         return r.json()
@@ -34,19 +48,19 @@ def mb(method, path, **kw):
         return {}
 
 
-def get_dashboard(dashboard_id):
+def get_dashboard(dashboard_id: int) -> JsonDict:
     return mb("GET", f"/api/dashboard/{dashboard_id}")
 
 
-def get_card(card_id):
+def get_card(card_id: int) -> JsonDict:
     return mb("GET", f"/api/card/{card_id}")
 
 
-def update_card(card_id, fields):
+def update_card(card_id: int, fields: JsonDict) -> Any:
     return mb("PUT", f"/api/card/{card_id}", json=fields)
 
 
-def copy_card(card_id):
+def copy_card(card_id: int) -> JsonDict:
     """Copy a chart. On a local test database the id counter can be behind; retrying moves it on."""
     for _ in range(5):
         try:
@@ -57,7 +71,7 @@ def copy_card(card_id):
     raise MetabaseError("Copy kept hitting an id clash")
 
 
-def card_row_count(card_id):
+def card_row_count(card_id: int) -> int | None:
     """Rows the chart returns (Metabase caps this at 2000), or None if it cannot be run."""
     try:
         data = mb("POST", f"/api/card/{card_id}/query")
@@ -66,7 +80,7 @@ def card_row_count(card_id):
         return None
 
 
-def run_card(card_id):
+def run_card(card_id: int) -> JsonDict:
     """Run a chart's query. Returns {'columns': [names], 'rows': n}. Raises QueryFailed if the database rejects the query.
     Metabase answers a failed query with HTTP 202 and an 'error' field, so that is checked as well."""
     data = mb("POST", f"/api/card/{card_id}/query")
@@ -76,24 +90,24 @@ def run_card(card_id):
     return {"columns": [c.get("name") for c in d.get("cols", [])], "rows": len(d.get("rows", []))}
 
 
-def get_database(database_id):
+def get_database(database_id: int) -> JsonDict:
     return mb("GET", f"/api/database/{database_id}")
 
 
-def db_metadata(database_id):
+def db_metadata(database_id: int) -> JsonDict:
     """Tables and their columns (names and types only, never data rows)."""
     return mb("GET", f"/api/database/{database_id}/metadata")
 
 
-def delete_card(card_id):
+def delete_card(card_id: int) -> Any:
     return mb("DELETE", f"/api/card/{card_id}")
 
 
-def update_dashboard(dashboard_id, fields):
+def update_dashboard(dashboard_id: int, fields: JsonDict) -> Any:
     return mb("PUT", f"/api/dashboard/{dashboard_id}", json=fields)
 
 
-def create_dashboard_tab(dashboard_id, name, position=None):
+def create_dashboard_tab(dashboard_id: int, name: str, position: int | None = None) -> JsonDict:
     """Create a new tab on a Metabase dashboard first and return the created tab with its real ID."""
     dash = get_dashboard(dashboard_id)
     existing_tabs = shapes.clean_tabs(dash.get("tabs") or [])
@@ -112,7 +126,7 @@ def create_dashboard_tab(dashboard_id, name, position=None):
     raise MetabaseError(f"Tab '{name}' was not returned by Metabase after creation on dashboard {dashboard_id}.")
 
 
-def copy_dashboard(dashboard_id, name, deep=False, collection_id=None):
+def copy_dashboard(dashboard_id: int, name: str, deep: bool = False, collection_id: int | None = None) -> JsonDict:
     """Shallow copy (default): the draft shows the SAME charts. deep=True also copies every chart.
     Metabase refuses a shallow copy of a dashboard that has 'Dashboard Questions' (charts that live inside it), so
     then we make a deep copy instead. The result says deep_copy=True so the draft can be cleaned up properly."""
@@ -124,7 +138,7 @@ def copy_dashboard(dashboard_id, name, deep=False, collection_id=None):
         return dict(_copy_dashboard(dashboard_id, name, True, collection_id), deep_copy=True)
 
 
-def _copy_dashboard(dashboard_id, name, deep=False, collection_id=None):
+def _copy_dashboard(dashboard_id: int, name: str, deep: bool = False, collection_id: int | None = None) -> JsonDict:
     body = {"name": name, "is_deep_copy": deep}
     if collection_id is not None:
         body["collection_id"] = collection_id
@@ -137,11 +151,11 @@ def _copy_dashboard(dashboard_id, name, deep=False, collection_id=None):
     raise MetabaseError("Copy kept hitting an id clash")
 
 
-def delete_dashboard(dashboard_id):
+def delete_dashboard(dashboard_id: int) -> Any:
     return mb("DELETE", f"/api/dashboard/{dashboard_id}")
 
 
-def delete_dashboard_with_cards(dashboard_id, keep=()):
+def delete_dashboard_with_cards(dashboard_id: int, keep: Collection[int | None] = ()) -> None:
     """Delete a dashboard made by a DEEP copy, and the chart copies that were made with it (except the ids in keep)."""
     ids = {(dc.get("card") or {}).get("id") for dc in get_dashboard(dashboard_id).get("dashcards", [])}
     delete_dashboard(dashboard_id)
@@ -152,7 +166,7 @@ def delete_dashboard_with_cards(dashboard_id, keep=()):
             pass  # already gone
 
 
-def param_values(dashboard_id, param_id):
+def param_values(dashboard_id: int, param_id: str) -> list[str] | None:
     """Values a filter can take, or None when Metabase cannot list them (then we do not validate)."""
     try:
         data = mb("GET", f"/api/dashboard/{dashboard_id}/params/{param_id}/values")
@@ -162,7 +176,7 @@ def param_values(dashboard_id, param_id):
     return [str(v) for v in vals if v is not None] or None
 
 
-def publish(kind, item_id, filters=()):
+def publish(kind: str, item_id: int, filters: Iterable[str] = ()) -> None:
     """kind: 'dashboard' or 'card'. Turns embedding on."""
     mb(
         "PUT",
@@ -174,7 +188,7 @@ def publish(kind, item_id, filters=()):
 _published_dashboards = set()
 
 
-def publish_dashboard(dashboard_id):
+def publish_dashboard(dashboard_id: int) -> None:
     """Publish a dashboard for embedding, allowing every filter it has. Done once per process."""
     if dashboard_id in _published_dashboards:
         return
@@ -184,7 +198,7 @@ def publish_dashboard(dashboard_id):
     _published_dashboards.add(dashboard_id)
 
 
-def sign_token(kind, item_id, ttl=None):
+def sign_token(kind: str, item_id: int, ttl: int | None = None) -> str:
     """Signed guest-embed token. kind: 'dashboard' or 'question'."""
     if not SECRET:
         raise MetabaseError("METABASE_SECRET is empty. Put the embedding secret in .env")

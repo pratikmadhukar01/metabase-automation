@@ -53,7 +53,8 @@ Every change goes through: **preview (draft copy) -> approve or reject -> backup
 ## What is remaining (Next)
 | Item | Status | Notes |
 |---|---|---|
-| Test SQL edits and new charts on the real Metabase | **Do first** | Tested only against a fake Metabase so far. Run `check_sql_charts.py` |
+| Test SQL edits and new charts on the real Metabase | Done (2026-12-10) | Preview, approve and undo work on dashboard 4, also through Gemini. Fixed: Gemini guessed the dashboard id (now always the open one). `sqlglot` must be installed (`pip install -r requirements.txt`), or SQL editing is off |
+| Connect the City filter to the charts on dashboard 4 (in Metabase) | **Do first** | No chart on dashboard 4 is linked to the City filter, so filter changes have no effect and new charts have no filter link to copy |
 | Read-only database user for Metabase | Not done | Second lock behind the SQL checks. Do before real users |
 | Rotate secrets that were pasted in chat (embedding secret, API key); reset alice and bob passwords | Not done | |
 | Edit the data of query-builder charts (group by, filter, metric) | Next part | Today they say "cannot edit data yet"; title, type, layout work |

@@ -152,6 +152,12 @@ def _clean_args(args):
     return fixed
 
 
+# read tools that take a dashboard_id. Gemini is never told the id (and has been seen to guess one),
+# so it is always set to the dashboard the user has open.
+DASHBOARD_TOOLS = {d["name"] for d in tools.TOOL_DECLARATIONS
+                   if "dashboard_id" in (d.get("parameters") or {}).get("properties", {})}
+
+
 # ---------------------------------------------------------------- the loop
 class Agent:
     def __init__(self, model):
@@ -170,13 +176,15 @@ class Agent:
             results = []
             for call in turn.calls:
                 args = _clean_args(call["args"])
+                if call["name"] in DASHBOARD_TOOLS:
+                    args["dashboard_id"] = dashboard_id
                 if call["name"] in PROPOSERS:
                     try:
                         p = PROPOSERS[call["name"]](service, user_id, dashboard_id, args, message)
                     except ServiceError as e:                      # tell Gemini why, so it can ask the user or fix it
                         results.append({"name": call["name"], "response": {"error": e.message}})
                         continue
-                    return {"reply": f"I've prepared a preview. {public(p)['summary']}. "
+                    return {"reply": f"I've prepared a preview. {public(p)['summary'].rstrip('. ')}. "
                                      "Compare Before and After, then Approve or Reject.",
                             "proposal": p}
                 results.append({"name": call["name"], "response": tools.run_tool(ctx, call["name"], args)})

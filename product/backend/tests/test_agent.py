@@ -67,8 +67,9 @@ def main():
     out, model = run([call("list_charts", dashboard_id=6), call("get_chart", chart_id=60),
                       Turn(text="I can only help with this dashboard.")])
     assert [r["response"].get("error") is not None for r in model.results[1]] == [True] and out["proposal"] is None
-    assert "error" in model.results[0][0]["response"]
-    print("3 other dashboard / other user's chart -> tool errors returned to Gemini, nothing leaked")
+    listed = model.results[0][0]["response"]                        # a guessed dashboard id is replaced by the open one
+    assert listed["dashboard_id"] == 4 and {c["id"] for c in listed["charts"]} == {40, 41, 42}
+    print("3 other dashboard id -> the open dashboard is used instead; other user's chart -> error, nothing leaked")
 
     # 4. invalid proposal -> error goes back to Gemini, which then replies in text
     out, model = run([call("propose_change", chart_id=41, field="display", new_value="banana"),

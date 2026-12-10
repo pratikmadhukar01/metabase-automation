@@ -44,6 +44,7 @@ print("2 unknown value -> error returned to Gemini, no draft")
 # Gemini cannot aim at another dashboard
 out, model = run([call("list_filters", dashboard_id=6), call("propose_filter", dashboard_id=6, filter_name="Channel", new_value="x"),
                   Turn(text="I can only help with this dashboard.")], "other")
-assert out["proposal"] is None and "error" in model.results[0][0]["response"]
-print("3 other dashboard's filters refused")
+assert out["proposal"] is None and model.results[0][0]["response"]["dashboard_id"] == 4   # guessed id replaced by the open one
+assert "error" in model.results[1][0]["response"]                                          # dashboard 6's filter is not here
+print("3 other dashboard id -> the open dashboard is used; another dashboard's filter is refused")
 print("\nALL AGENT FILTER TESTS PASSED")

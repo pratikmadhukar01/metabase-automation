@@ -1,0 +1,86 @@
+# Decisions: why it is built this way
+
+Each entry gives the choice, why it was made, and what it costs. Add a new entry when you make a choice that someone
+might later question. Change an old entry only by marking it **Replaced by #N**.
+
+---
+
+### 1. Gemini proposes; only our backend changes Metabase, and only after Approve
+**Why:** an AI will sometimes misunderstand a request. A wrong change on a live business dashboard is worse than an
+extra click. Keeping writes out of Gemini's reach also limits what a prompt injection could do.
+**Cost:** every change needs a click, and each feature needs separate preview, approve and undo code.
+
+### 2. Previews are real draft copies in Metabase
+**Why:** the user sees exactly what the change will look like, drawn by Metabase itself. SQL changes are test-run
+on the draft, so a broken query never reaches the user.
+**Cost:** drafts must be cleaned up (on decision, and by a job after 60 minutes). Copying a whole dashboard for
+filter and layout previews is slower.
+
+### 3. A backup before every change, and stale checks on Approve and Undo
+**Why:** Undo must always work, and must never overwrite a newer edit by someone else. Approve re-reads the live item
+and stops if it changed; Undo checks the item still looks like our change left it.
+**Cost:** sometimes the user is told "changed meanwhile, please ask again".
+
+### 4. Gemini sees only the dashboard that is open
+**Why:** the smallest view is the safest one, and it also means fewer tokens. Gemini was once seen guessing a
+dashboard id, so the backend always fills in the id of the open dashboard instead of trusting Gemini's.
+**Cost:** a request that spans two dashboards is not possible.
+
+### 5. SQL from Gemini is parsed and checked (sqlglot), not just pattern-matched
+**Why:** text patterns are easy to get around. Parsing tells us for sure that it is one SELECT, which tables it reads
+(only those already on the dashboard) and which functions it calls.
+**Cost:** needs the `sqlglot` package; without it, SQL editing switches itself off. Planned extra lock: a
+read-only database user for Metabase.
+
+### 6. Our own data in Postgres, through SQLAlchemy Core and Alembic
+**Why:** many users at once, a real audit log, and table changes that are tracked (migrations). SQLAlchemy *Core*
+(tables and queries, no ORM classes) keeps the database code short and easy to read, and lets tests use SQLite.
+**Cost:** a Postgres server to run; every table change needs a migration.
+
+### 7. The rules live in a plain Python service, and the web layer is thin
+**Why:** the rules (ownership, limits, the proposal life cycle) can be tested without a web server, and could be
+reused by another front end or a scheduled job.
+**Cost:** one more layer to read through.
+
+### 8. Folders by layer, and inside them one file per feature
+**Why:** a new developer finds code by asking "which layer?" (web, rules, AI, changes, Metabase, database) and then
+"which feature?" (charts, filters, layout, duplicate, sql). The layer rule
+(`main -> services -> ai -> changes -> integrations / safety / db`) keeps the AI side away from the writing side.
+See [architecture.md](architecture.md).
+**Cost:** a feature is spread over two files with the same name (`ai/tools/x.py` and `changes/x.py`).
+
+### 9. Plain HTML/CSS/JS front end, with Metabase's guest embed
+**Why:** one file and no build step, while the product idea is still changing. Charts are shown by Metabase itself
+through signed, short-lived embed tokens (10 minutes), which are checked against ownership each time.
+**Cost:** a bigger UI will need a framework (React is planned for later).
+
+### 10. What Gemini is sent is versioned (v1, v2), and every turn is traced
+**Why:** prompt and context changes are the riskiest changes to an AI app. Versions let us compare designs on the eval
+set and on real traffic (each trace records version, calls and tokens), and roll back with one setting.
+**Cost:** old versions stay in the code until one is retired.
+
+### 11. Two kinds of checking: tests with a fake Gemini, evals with the real one
+**Why:** tests must be fast, free and repeatable, so Gemini and Metabase are faked. A test fails if it ever tries to
+reach the real Gemini. Whether Gemini *chooses* well can only be measured with the real model, as a score
+([evals.md](evals.md)).
+**Cost:** two things to keep up to date.
+
+### 12. black + isort + flake8 instead of ruff
+**Why:** ruff is the more common choice today, but Windows Smart App Control on the development laptop blocks
+`ruff.exe`. These three tools are pure Python and do the same job.
+**Cost:** three tools instead of one. Switching later is easy because the settings are similar.
+
+### 13. Type hints everywhere, checked by mypy
+**Why:** a signature like `approve(user_id: int, proposal_id: str) -> Proposal` tells a reader what goes in and out
+without reading the body, and mypy catches "this might be empty" mistakes before users do.
+**Cost:** hints must be written and kept correct; mypy runs in CI.
+
+### 14. Logs: one line per event with a request id, never secrets or chat text
+**Why:** when something goes wrong, all lines of one click can be found together. Passwords, tokens and what users
+type are kept out, so logs can be shared for debugging safely. Chat text stays only in the database.
+**Cost:** debugging a chat sometimes needs a look at `agent_traces` instead of the log.
+
+### 15. Secrets only in `.env`; work goes straight to `main`
+**Why:** `.env`, `app.db`, `backups/` and `venv/` are never committed. One developer works on this repository,
+so changes are pushed directly to `main` (no branches or pull requests). GitHub Actions still checks every push.
+**Cost:** if more people join, switch to pull requests with required checks.

@@ -6,6 +6,14 @@ and only after **Approve** is it applied. A backup is saved first and **Undo** r
 
 > Keep this file up to date: when a feature ships, move it from "Next" to "Done" and add its test.
 
+**More documentation** (in the `docs/` folder):
+| Doc | Read it to learn |
+|---|---|
+| [architecture.md](../docs/architecture.md) | the parts, how one chat message flows through them, where new code goes. **Start here** |
+| [database.md](../docs/database.md) | every table, proposal statuses, migrations, useful queries |
+| [evals.md](../docs/evals.md) | how Gemini's choices are measured, how to add a case, the score history |
+| [decisions.md](../docs/decisions.md) | why things are built this way |
+
 ## Run it
 All commands run from the `backend/` folder.
 
@@ -151,7 +159,7 @@ python evals/run_evals.py                 # all cases (~6 min)
 python evals/run_evals.py --only sql,guard --repeat 3
 python evals/run_evals.py --model <another-gemini-model>   # compare models
 ```
-Run it before any change to the prompt, the tools or the model. Do not let the score drop.
+Run it before any change to the prompt, the tools or the model. Do not let the score drop. Details: [docs/evals.md](../docs/evals.md).
 Results are saved in `evals/results/` (not committed).
 
 | Date | Model | Score | Notes |

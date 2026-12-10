@@ -1,6 +1,6 @@
 """Gemini eval set: real Gemini, fake Metabase (evals/fake_metabase.py). Nothing real is changed.
 
-Run from product/backend:
+Run from backend/:
     python evals/run_evals.py                    # all cases
     python evals/run_evals.py --only sql,guard   # cases whose id starts with sql or guard
     python evals/run_evals.py --repeat 3         # each case 3 times (Gemini is not fully repeatable)

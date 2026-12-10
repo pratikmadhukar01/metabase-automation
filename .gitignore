@@ -15,4 +15,4 @@ __pycache__/
 .pytest_cache/
 
 # eval results (local)
-product/backend/evals/results/
+backend/evals/results/

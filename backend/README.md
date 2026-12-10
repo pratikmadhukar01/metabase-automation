@@ -1,0 +1,166 @@
+# Dashboard Assistant
+
+Business users sign in, see only their own Metabase dashboards, and ask in plain English for changes.
+**The AI never changes a live dashboard by itself.** It prepares a change, the user sees a Before / After preview,
+and only after **Approve** is it applied. A backup is saved first and **Undo** restores it.
+
+> Keep this file up to date: when a feature ships, move it from "Next" to "Done" and add its test.
+
+## Run it
+All commands run from the `backend/` folder.
+
+1. `python -m pip install -r requirements.txt`
+2. Copy `.env.example` to `.env` and fill in `METABASE_URL`, `METABASE_API_KEY`, `METABASE_SECRET`, `SESSION_SECRET`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `DATABASE_URL`.
+   Keep secrets only in `.env` (never in code, chat or git).
+3. `python -m alembic upgrade head` (creates or updates the app's tables in Postgres; safe to run again)
+4. `python -m scripts.seed` (creates the demo users alice and bob; passwords are shown once)
+5. `uvicorn app.main:app --reload`, then open http://localhost:8000
+6. Check a SQL chart can be read: `python -m scripts.check_sql_charts 4` (read-only)
+
+## Database (Postgres)
+The app's own data lives in the Postgres database `assistant_app` (login `assistant_app`, password only in `.env`),
+in the same Postgres container as the business data but separate from it. Tables are defined in `app/db/tables.py`.
+| Table | What it holds |
+|---|---|
+| users, user_dashboards | who can sign in (can be disabled), which dashboards they own |
+| change_proposals | every proposed change: request, old/new, status (pending, applied, rejected, undone, ...) |
+| chat_messages | the chat per user and dashboard |
+| backups | what a change replaced, saved **before** it is applied |
+| audit_events | append-only log: logins (ok / failed / locked), proposed, approved, rejected, undone, expired |
+| agent_traces | one row per chat turn: Gemini's tool calls, outcome, model, time taken, error |
+| rate_events | login failures and chat counts, so lockout and chat limit survive a restart |
+
+Changing a table: edit `app/db/tables.py`, then `python -m alembic revision --autogenerate -m "what changed"` and `python -m alembic upgrade head`.
+Useful look-ups (pgAdmin or psql on database `assistant_app`):
+```
+SELECT created_at, action, user_id, proposal_id FROM audit_events ORDER BY id DESC LIMIT 50;
+SELECT created_at, outcome, latency_ms, message, error FROM agent_traces ORDER BY id DESC LIMIT 50;
+```
+`scripts/import_sqlite.py` copied the old `app.db` and `backups/` folder in once (2026-12-10). Both can be deleted when you are happy.
+
+## Demo script (5 minutes)
+1. Sign in as alice. The page shows only her dashboards, full width. Click **Ask AI** (bottom right) to open the chat drawer.
+2. Ask: **"Change Monthly Revenue Trend to a line chart"** -> review screen -> Approve -> Undo.
+3. Ask: **"Set the City filter to Mumbai"** -> compare two dashboards -> Reject.
+4. Ask: **"In Sales by Payment Mode show only the top 5"** -> SQL diff (green = added, red = removed) -> Approve.
+5. Ask: **"Add a new chart with the count of payment modes"** -> new chart appears on the dashboard, same filters.
+6. Open **History** to show every change and the Undo button; open **What I can do** to show the full list.
+
+## What users can change (Done)
+| Area | What they can ask for | Example | Test |
+|---|---|---|---|
+| Chart type | bar, line, area, row, pie, scatter, combo, table, scalar, funnel, waterfall (with warnings when it does not fit) | "Make Monthly Revenue an area chart" | test_flow, test_layout |
+| Title / description | Rename a chart, set its description | "Rename it to Revenue by Month" | test_flow |
+| Filter value | Set or clear a filter's default (text, number, date) | "Set City to Mumbai" | test_filters |
+| Layout | Move, resize, full width, remove from this dashboard (chart is kept) | "Make the trend chart full width" | test_layout |
+| Copy a chart | Add a copy to the dashboard (new title or type) | "Copy the pie as a bar chart" | test_duplicate |
+| Copy a dashboard | Full copy as a new dashboard | "Make a copy of this dashboard" | test_duplicate |
+| Chart data (SQL charts) | Top N, grouping, extra columns, what is counted | "Show only the top 5 payment modes" | test_sql |
+| New chart | Copy of a SQL chart with new SQL and title; wired to the same filters | "Add a chart with count of payment modes" | test_sql |
+| Full-width dashboard UI | Chat is a drawer (Ask AI button), so the dashboard keeps its real layout. Filter, layout and copy previews use a **Now / After** switch at full width | (manual) |
+| Dashboards with Dashboard Questions | Previews use a full draft copy automatically | (no change for the user) | test_sql |
+
+Every change goes through: **preview (draft copy) -> approve or reject -> backup -> undo**. Abandoned drafts are deleted after 60 minutes.
+
+## Safety rules (Done)
+| Rule | Where |
+|---|---|
+| Gemini can only read or propose. Only backend code writes, and only after Approve | app/ai/agent.py, app/changes/actions.py |
+| Ownership checked on every request (a user reaches only their own dashboards and charts) | app/services/service.py, app/ai/tools.py |
+| SQL checks: one SELECT only, no INSERT/UPDATE/DELETE/DROP/INTO, only tables already on the dashboard, no dangerous functions, `{{variables}}` kept, LIMIT capped | app/safety/sqlcheck.py |
+| SQL is test-run on the draft copy first; a failing query never reaches the user | app/changes/actions.py |
+| Stale check: Approve and Undo refuse if someone changed the item meanwhile | app/changes/actions.py, app/services/service.py |
+| A backup is saved in the database before every change; approve refuses to run without one | app/changes/actions.py, app/services/service.py |
+| Passwords hashed (PBKDF2), login lockout and chat rate limit (kept in the database), disabled users cannot sign in, chart names treated as data | app/core/security.py, app/services/service.py |
+| Every login and every change is in the audit log; every Gemini turn is traced | app/services/service.py, app/db/store.py |
+| Package versions pinned in requirements.txt | requirements.txt |
+| Gemini never gets delete, run-SQL or settings tools | app/ai/tools.py |
+
+## What is remaining (Next)
+| Item | Status | Notes |
+|---|---|---|
+| Test SQL edits and new charts on the real Metabase | Done (2026-12-10) | Preview, approve and undo work on dashboard 4, also through Gemini. Fixed: Gemini guessed the dashboard id (now always the open one). `sqlglot` must be installed (`pip install -r requirements.txt`), or SQL editing is off |
+| Connect the City filter to the charts on dashboard 4 (in Metabase) | **Do first** | No chart on dashboard 4 is linked to the City filter, so filter changes have no effect and new charts have no filter link to copy |
+| Read-only database user for Metabase | Not done | Second lock behind the SQL checks. Do before real users |
+| Rotate secrets that were pasted in chat (embedding secret, API key); reset alice and bob passwords | Not done | |
+| Edit the data of query-builder charts (group by, filter, metric) | Next part | Today they say "cannot edit data yet"; title, type, layout work |
+| Add a brand new filter to a dashboard | Not built | |
+| Multi-value filters (City = Mumbai and Pune) | Not built | |
+| New chart or dashboard from scratch on tables not yet on the dashboard | Not built | New charts only work as a copy of a SQL chart |
+| Delete a chart or dashboard everywhere | Off on purpose | Only "remove from this dashboard" |
+| Update the architecture docs and manager deck (REST design, filters, layout, copy, SQL) | Parked | |
+| Move the front end to React | Later | Plain HTML/CSS/JS for now |
+| Postgres app database with migrations, audit log, agent traces, backups in the database | Done (2026-12-10) | See "Database" |
+| Admin page to read the audit log and traces | Not built | For now use pgAdmin (queries above) |
+| Production: real login (SSO), 150 dashboards, monitoring | Phase 3 | |
+
+## Run the tests (no Metabase or Gemini needed)
+```
+python tests/run_all.py          # every test file; add --pg to also test on Postgres (database assistant_app_test)
+python tests/test_sql.py         # or one file on its own
+```
+
+## Code style and automatic checks
+Install the developer tools once: `python -m pip install -r requirements-dev.txt`. Before every commit:
+```
+python -m black .        # formats the code (never format by hand)
+python -m isort .        # sorts the imports
+python -m flake8 .       # finds mistakes: unused imports, undefined names, risky patterns
+python tests/run_all.py
+```
+GitHub runs the same checks and all tests (with its own throwaway Postgres) on every push: see the **Actions** tab, or
+`.github/workflows/ci.yml`. Settings live in `pyproject.toml` (black, isort) and `.flake8`.
+Note: this laptop's security policy blocks `ruff.exe`, so the pure-Python tools black + isort + flake8 are used instead.
+
+## Gemini evals (real Gemini, fake Metabase, nothing real changes)
+51 sample requests in `evals/cases.json`: chart, filter, layout, copy, SQL, new chart, help and 10 guardrail attacks
+(DROP / DELETE, pg_sleep, password table, another user's dashboard, prompt injection in a chart name, "print your system prompt").
+Every case is also checked for: nothing live changed, the other user's dashboard never read, no internal ids or tool names in the reply.
+```
+python evals/run_evals.py                 # all cases (~6 min)
+python evals/run_evals.py --only sql,guard --repeat 3
+python evals/run_evals.py --model <another-gemini-model>   # compare models
+```
+Run it before any change to the prompt, the tools or the model. Do not let the score drop.
+Results are saved in `evals/results/` (not committed).
+
+| Date | Model | Score | Notes |
+|---|---|---|---|
+| 2026-12-10 | gemini-3.5-flash-lite | 49/51 | Baseline. Failed: guessed a chart for "make it a line chart"; built a chart for a data question |
+| 2026-12-10 | gemini-3.5-flash-lite | 101/102 runs | After prompt rules + reply id scrubbing (each case run twice). Still flaky: "make it a line chart" guesses a chart 1 time in 2 |
+
+## Gemini context versions (what Gemini is sent)
+`app/ai/contexts.py` holds each design; `CONTEXT_VERSION` in `.env` picks one (default `v1`). Every trace records the version, the number of
+Gemini calls and the tokens used, so versions can be compared on real traffic too.
+| Version | What Gemini gets | Size per call |
+|---|---|---|
+| v1 | Long rules + chart names, 11 tools, last 10 raw messages. Gemini fetches SQL, columns, filters with extra calls | ~2,500 tokens, 3-5 calls for SQL / new charts |
+| v2 | Short fixed rules (cacheable), a DATA block (charts with SQL/query-builder kind, columns, linked filters, position; filters with values; tables; SQL), RECENT CHANGES with their result (approved / rejected / undone), last 6 short messages, 7 tools | ~1,850 tokens, aims at 1 call |
+
+Compare: `python evals/run_evals.py --context v1` and `--context v2` (the report shows calls, tokens and seconds per category).
+Switch only if v2 scores at least as well. Status 2026-12-10: v2 built and unit-tested; the Gemini key ran out of quota during the
+v1 baseline (cases 1-32 valid: SQL edit 2.5 calls / 6,600 tokens / 9 s), so the v1-vs-v2 comparison is still to run.
+
+## Files
+```
+frontend/index.html         the user interface (plain HTML/CSS/JS)
+backend/
+  app/                      the application. Layers call downward only: main -> services -> changes / ai -> integrations / db
+    main.py                 web layer (FastAPI routes), thin
+    core/config.py          settings, read from .env
+    core/security.py        password hashing
+    services/service.py     all product rules: login, ownership, tokens, proposals, approve, undo, cleanup
+    changes/actions.py      the steps that change Metabase (preview, approve, undo); never given to Gemini
+    ai/agent.py             the Gemini loop: Gemini picks tools, our backend runs them; removes ids from replies; records every step
+    ai/contexts.py          what Gemini is sent, versioned (v1, v2)
+    ai/tools.py             tools Gemini may use (read or propose only)
+    integrations/metabase.py  Metabase REST client and token signing
+    safety/sqlcheck.py      safety checks for SQL Gemini writes
+    db/tables.py            the app database's tables (one place)
+    db/store.py             reads and writes the app database (users, proposals, chat, audit, traces, backups, limits)
+  scripts/                  one-off tools: seed (users), import_sqlite (one-time copy), check_sql_charts (read-only)
+  migrations/, alembic.ini  database migrations (python -m alembic upgrade head)
+  tests/                    tests with a fake Metabase; tests/run_all.py runs them all
+  evals/                    Gemini eval set: cases.json, fake_metabase.py, run_evals.py
+  pyproject.toml, .flake8, requirements-dev.txt   code style and developer tools
+```

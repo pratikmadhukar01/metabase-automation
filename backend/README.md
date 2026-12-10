@@ -6,6 +6,48 @@ and only after **Approve** is it applied. A backup is saved first and **Undo** r
 
 > Keep this file up to date: when a feature ships, move it from "Next" to "Done" and add its test.
 
+## What users can do
+
+**Sign in and view**
+- Sign in and see **only their own dashboards**, full width.
+- Click **Ask AI** to open the chat and ask for changes in plain English.
+
+**Charts**
+- **Change the chart type**: bar, line, area, pie, table, number and more (with a warning if it does not suit the data).
+- **Rename a chart** or **add a description**.
+
+**Filters**
+- **Set or clear a filter's default value** (text, number or date). Example: "Set City to Mumbai".
+
+**Layout**
+- **Move a chart** up, down, left or right.
+- **Resize a chart**, or make it **full width**.
+- **Remove a chart from the dashboard** (the chart itself stays saved in Metabase).
+
+**Copies and new charts**
+- **Copy a chart**, with a new title or chart type.
+- **Copy a whole dashboard** (the copy becomes theirs).
+- **Add a new chart** based on an existing SQL chart. Example: "Add a chart with count of payment modes".
+
+**Data (SQL charts)**
+- **Change what a chart shows**: top 5, group by, add a column, count something else.
+
+**Every change is safe**
+- See **Before / After** first.
+- Nothing changes until **Approve**. **Reject** cancels it.
+- **Undo** puts it back exactly as it was.
+- **History** shows every change made.
+
+**Help**
+- Ask "**What can you do?**", or open the **What I can do** list.
+
+**Not possible yet**
+- Delete a chart completely
+- Add a new filter
+- Filters with several values (Mumbai and Pune)
+- Change the data of non-SQL (query-builder) charts
+- Build a chart from tables not already on the dashboard
+
 **More documentation** (in the `docs/` folder):
 | Doc | Read it to learn |
 |---|---|

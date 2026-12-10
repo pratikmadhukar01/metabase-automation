@@ -1,0 +1,615 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dashboard Assistant</title>
+<style>
+  :root {
+    --bg: #f3f5f9; --card: #ffffff; --line: #e3e7ee; --text: #172033; --muted: #64708a; --faint: #8b95aa;
+    --primary: #2f5bea; --primary-dark: #2448c4; --primary-soft: #eaf0ff;
+    --ok: #137a3f; --ok-soft: #e6f6ec; --warn: #8f5b00; --warn-soft: #fff5de; --bad: #b42318; --bad-soft: #fdecea;
+    --purple: #6b43d6; --purple-soft: #f0eafd; --teal: #0b7a8a; --teal-soft: #e2f4f7; --orange: #b4540a; --orange-soft: #fdeedd;
+    --radius: 12px; --shadow: 0 1px 2px rgba(16,24,40,.06), 0 1px 3px rgba(16,24,40,.06);
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--text);
+         background: var(--bg); font-size: 14.5px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
+  button, input, select { font: inherit; color: inherit; }
+  button { cursor: pointer; border-radius: 8px; border: 1px solid var(--line); background: #fff; padding: 8px 14px; transition: background .12s, border-color .12s; }
+  button:hover:not(:disabled) { background: #f1f4f9; }
+  button:disabled { opacity: .55; cursor: not-allowed; }
+  button.primary { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: 600; }
+  button.primary:hover:not(:disabled) { background: var(--primary-dark); }
+  button.good { background: var(--ok); border-color: var(--ok); color: #fff; font-weight: 600; }
+  button.good:hover:not(:disabled) { background: #0f6633; }
+  button.reject { color: var(--bad); border-color: #f1bdb7; }
+  button.reject:hover:not(:disabled) { background: var(--bad-soft); }
+  button.link { border: 0; background: none; color: var(--primary); padding: 4px 6px; }
+  button.link:hover:not(:disabled) { background: none; text-decoration: underline; }
+  [hidden] { display: none !important; }
+  :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+
+  /* ---------- sign in ---------- */
+  #loginView { min-height: 100%; display: grid; grid-template-columns: 1.1fr 1fr; }
+  .hero { background: linear-gradient(150deg, #1d2f7a 0%, #2f5bea 60%, #5c8bff 100%); color: #fff; padding: 56px; display: flex; flex-direction: column; justify-content: center; }
+  .hero h1 { font-size: 34px; line-height: 1.15; margin: 0 0 14px; letter-spacing: -.02em; }
+  .hero p { font-size: 16px; opacity: .92; max-width: 460px; margin: 0 0 28px; }
+  .hero ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; max-width: 460px; }
+  .hero li { display: flex; gap: 12px; align-items: flex-start; }
+  .hero li b { flex: 0 0 26px; height: 26px; border-radius: 50%; background: rgba(255,255,255,.2); display: grid; place-items: center; font-size: 13px; }
+  .login-side { display: grid; place-items: center; padding: 24px; }
+  .login-card { width: 100%; max-width: 360px; }
+  .login-card h2 { margin: 0 0 4px; font-size: 22px; }
+  .login-card p { margin: 0 0 20px; color: var(--muted); }
+  .login-card label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
+  .login-card input { width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 14px; background: #fff; }
+  .login-card button { width: 100%; padding: 11px; }
+  #loginMsg { color: var(--bad); min-height: 20px; margin-top: 10px; font-size: 14px; }
+  @media (max-width: 860px) { #loginView { grid-template-columns: 1fr; } .hero { padding: 28px; } }
+
+  /* ---------- shell ---------- */
+  #appView { height: 100%; display: flex; flex-direction: column; }
+  .top { flex: 0 0 58px; background: var(--card); border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 16px; padding: 0 18px; }
+  .brand { display: flex; align-items: center; gap: 9px; font-weight: 700; white-space: nowrap; }
+  .logo { width: 28px; height: 28px; border-radius: 8px; background: var(--primary); color: #fff; display: grid; place-items: center; font-size: 15px; }
+  .dash-tabs { display: flex; gap: 4px; flex: 1; overflow-x: auto; }
+  .dash-tabs button { border: 0; background: none; padding: 8px 13px; border-radius: 8px; color: var(--muted); white-space: nowrap; }
+  .dash-tabs button:hover { background: #f1f4f9; }
+  .dash-tabs button.active { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
+  .who { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13.5px; white-space: nowrap; }
+  .avatar { width: 28px; height: 28px; border-radius: 50%; background: var(--purple-soft); color: var(--purple); display: grid; place-items: center; font-weight: 700; text-transform: uppercase; }
+  .layout { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 430px; }
+  .stage { min-width: 0; overflow: auto; padding: 16px 18px 24px; }
+  .panel { min-height: 0; background: var(--card); border-left: 1px solid var(--line); display: flex; flex-direction: column; }
+
+  /* ---------- progress steps ---------- */
+  .steps { list-style: none; display: flex; gap: 8px; margin: 0 0 14px; padding: 0; flex-wrap: wrap; }
+  .steps li { display: flex; align-items: center; gap: 8px; padding: 6px 12px 6px 7px; border-radius: 20px; background: var(--card); border: 1px solid var(--line); color: var(--faint); font-size: 13px; }
+  .steps li b { width: 20px; height: 20px; border-radius: 50%; background: #eef1f6; color: var(--faint); display: grid; place-items: center; font-size: 11.5px; }
+  .steps li.done { color: var(--ok); } .steps li.done b { background: var(--ok-soft); color: var(--ok); }
+  .steps li.active { color: var(--primary); border-color: #b9c9fb; background: var(--primary-soft); font-weight: 600; } .steps li.active b { background: var(--primary); color: #fff; }
+  .steps li.avail { color: var(--text); } .steps li.avail b { background: var(--orange-soft); color: var(--orange); }
+
+  /* ---------- banner ---------- */
+  .banner { display: flex; align-items: center; gap: 12px; padding: 11px 14px; border-radius: var(--radius); margin-bottom: 12px; background: var(--primary-soft); border: 1px solid #c8d6fb; }
+  .banner.ok { background: var(--ok-soft); border-color: #b9e1c8; }
+  .banner.warn { background: var(--warn-soft); border-color: #f1d9a0; }
+  .banner .text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .banner .actions { display: flex; gap: 6px; flex: 0 0 auto; }
+
+  /* ---------- dashboard ---------- */
+  .dash-card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 8px; min-height: 300px; }
+  .dash-card metabase-dashboard { display: block; height: calc(100vh - 190px); min-height: 520px; }
+  .empty, .loading { color: var(--muted); padding: 40px 16px; text-align: center; }
+
+  /* ---------- review ---------- */
+  .review { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 22px; }
+  .review-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 4px; }
+  .review h2 { margin: 0; font-size: 20px; letter-spacing: -.01em; }
+  .review .sub { margin: 0 0 16px; color: var(--muted); }
+  .kind { font-size: 12px; font-weight: 700; letter-spacing: .02em; padding: 3px 10px; border-radius: 12px; background: #eef1f6; color: var(--muted); white-space: nowrap; }
+  .kind.chart { background: var(--primary-soft); color: var(--primary); } .kind.sql { background: var(--purple-soft); color: var(--purple); }
+  .kind.filter { background: var(--teal-soft); color: var(--teal); } .kind.lay { background: var(--orange-soft); color: var(--orange); }
+  .kind.copy { background: var(--ok-soft); color: var(--ok); }
+  .change { width: 100%; border-collapse: collapse; margin-bottom: 16px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .change th { text-align: left; width: 120px; color: var(--muted); font-weight: 500; background: #fafbfd; }
+  .change th, .change td { padding: 9px 12px; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
+  .change tr:last-child th, .change tr:last-child td { border-bottom: 0; }
+  .change td.before { color: var(--bad); background: #fffafa; }
+  .change td.after { color: var(--ok); background: #f6fcf8; font-weight: 600; }
+  .change .empty-val { color: var(--muted); font-style: italic; font-weight: 400; }
+  .sqlbox { margin: 0; padding: 9px 11px; background: #f8fafc; border: 1px solid var(--line); border-radius: 8px; font: 12.5px/1.6 ui-monospace, "Cascadia Code", Consolas, monospace; white-space: pre-wrap; word-break: break-word; font-weight: 400; color: var(--text); }
+  .sqlbox .del { background: #fde2e2; color: #9b1c1c; text-decoration: line-through; border-radius: 3px; }
+  .sqlbox .add { background: #d6f4df; color: #14632f; border-radius: 3px; }
+  .compare { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 16px; }
+  .compare figure { margin: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .compare figcaption { padding: 8px 12px; font-weight: 600; font-size: 13px; background: #fafbfd; border-bottom: 1px solid var(--line); }
+  .compare figure.after figcaption { background: var(--ok-soft); color: var(--ok); }
+  .compare .slot { padding: 6px; min-height: 340px; }
+  .compare metabase-question { display: block; height: 330px; }
+  .compare metabase-dashboard { display: block; height: 520px; }
+  .compare.dash .slot { min-height: 530px; }
+  @media (max-width: 1350px) { .compare.dash { grid-template-columns: 1fr; } }
+  .warnbox { background: var(--warn-soft); border: 1px solid #f1d9a0; color: var(--warn); border-radius: 10px; padding: 10px 14px; margin-bottom: 16px; }
+  .warnbox b { display: block; margin-bottom: 4px; } .warnbox ul { margin: 0; padding-left: 20px; }
+  .review .buttons { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; position: sticky; bottom: -24px; background: var(--card);
+                     margin: 0 -22px -22px; padding: 14px 22px; border-top: 1px solid var(--line); border-radius: 0 0 var(--radius) var(--radius); z-index: 2; }
+  .review .buttons .good { padding: 10px 22px; }
+  .review .note { margin-left: auto; color: var(--muted); font-size: 13px; }
+
+  /* ---------- side panel ---------- */
+  .tabs { display: flex; border-bottom: 1px solid var(--line); }
+  .tabs button { flex: 1; border: 0; border-radius: 0; background: none; padding: 13px 8px; color: var(--muted); border-bottom: 2px solid transparent; }
+  .tabs button.active { color: var(--primary); border-bottom-color: var(--primary); font-weight: 600; }
+  .tab { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  #chatLog { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+  .bubble { max-width: 90%; padding: 9px 12px; border-radius: 14px; overflow-wrap: anywhere; white-space: pre-wrap; }
+  .bubble.user { align-self: flex-end; background: var(--primary); color: #fff; border-bottom-right-radius: 4px; }
+  .bubble.assistant { align-self: flex-start; background: #eef1f7; border-bottom-left-radius: 4px; }
+  .bubble.error { align-self: flex-start; background: var(--bad-soft); color: var(--bad); }
+  .bubble.note { align-self: center; background: none; color: var(--muted); font-size: 13px; text-align: center; max-width: 100%; }
+  .typing span { display: inline-block; width: 6px; height: 6px; margin-right: 3px; border-radius: 50%; background: var(--muted); animation: blink 1.2s infinite both; }
+  .typing span:nth-child(2) { animation-delay: .2s; } .typing span:nth-child(3) { animation-delay: .4s; }
+  @keyframes blink { 0%, 80%, 100% { opacity: .2; } 40% { opacity: 1; } }
+  .ideas { border-top: 1px solid var(--line); background: #fafbfd; }
+  .ideas-head { display: flex; align-items: center; justify-content: space-between; padding: 8px 14px 0; font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+  .cats { display: flex; gap: 4px; padding: 6px 10px 0; flex-wrap: wrap; }
+  .cats button { border: 0; background: none; padding: 4px 9px; border-radius: 14px; font-size: 12.5px; color: var(--muted); }
+  .cats button.active { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
+  #chips { padding: 6px 12px 10px; display: flex; gap: 6px; flex-wrap: wrap; max-height: 112px; overflow-y: auto; }
+  #chips button { font-size: 12.5px; padding: 5px 10px; border-radius: 14px; background: #fff; color: var(--primary); border-color: #d3ddf8; text-align: left; }
+  #chips button:hover { background: var(--primary-soft); }
+  #chatForm { display: flex; gap: 8px; padding: 12px 14px; border-top: 1px solid var(--line); }
+  #msg { flex: 1; min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
+  #history { padding: 14px; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 10px; }
+  .h-row { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+  .h-row .top-line { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; }
+  .badge { font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 10px; background: #eef1f6; color: var(--muted); }
+  .badge.applied { background: var(--ok-soft); color: var(--ok); } .badge.pending { background: var(--warn-soft); color: var(--warn); }
+  .h-row .when { color: var(--muted); font-size: 12px; margin-left: auto; }
+  .h-row .what { font-size: 13.5px; overflow-wrap: anywhere; }
+  .h-row .row-actions { margin-top: 8px; }
+  .h-row .row-actions button { padding: 4px 12px; font-size: 13px; }
+  .guide { padding: 14px; overflow-y: auto; flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; align-content: start; }
+  .guide-card { border: 1px solid var(--line); border-radius: 10px; padding: 11px 13px; }
+  .guide-card h4 { margin: 0 0 2px; font-size: 14px; display: flex; align-items: center; gap: 8px; }
+  .guide-card p { margin: 0 0 6px; color: var(--muted); font-size: 13px; }
+  .guide-card h4 .kind { flex: 0 0 auto; }
+  .guide-card button { display: block; width: 100%; text-align: left; white-space: normal; font-size: 13px; padding: 5px 9px; margin-top: 4px; color: var(--primary); border-color: #d9e2fa; background: #fbfcff; }
+  .guide-card.soon h4 { color: var(--muted); } .guide-card.soon p { margin: 0; }
+  details.dev { border-top: 1px solid var(--line); padding: 8px 14px; font-size: 13px; color: var(--muted); }
+  details.dev input, details.dev select, details.dev textarea { padding: 6px 8px; margin: 4px 4px 0 0; border: 1px solid var(--line); border-radius: 6px; max-width: 100%; }
+
+  #toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: #172033; color: #fff; padding: 10px 16px; border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.22); z-index: 10; max-width: 90vw; }
+  #toast.error { background: var(--bad); }
+
+  @media (max-width: 980px) {
+    #appView { height: auto; min-height: 100%; }
+    .layout { grid-template-columns: 1fr; }
+    .panel { border-left: 0; border-top: 1px solid var(--line); height: 640px; }
+    .compare { grid-template-columns: 1fr; }
+    .dash-card metabase-dashboard { height: 70vh; }
+    .top { gap: 10px; padding: 0 10px; } .brand span { display: none; }
+  }
+</style>
+</head>
+<body>
+
+<!-- ============ sign in ============ -->
+<div id="loginView">
+  <section class="hero">
+    <h1>Change your dashboards by just asking.</h1>
+    <p>Type what you want in plain English. You always see a before and after preview first, and nothing changes until you approve it.</p>
+    <ul>
+      <li><b>1</b><span>Ask for a change: chart type, title, data, filters, layout or a new chart.</span></li>
+      <li><b>2</b><span>Compare the preview with your live dashboard.</span></li>
+      <li><b>3</b><span>Approve it. A backup is saved, and Undo is one click.</span></li>
+    </ul>
+  </section>
+  <section class="login-side">
+    <form class="login-card" id="loginForm">
+      <h2>Sign in</h2>
+      <p>You will see only your own dashboards.</p>
+      <label for="user">Username</label>
+      <input id="user" autocomplete="username" required>
+      <label for="pass">Password</label>
+      <input id="pass" type="password" autocomplete="current-password" required>
+      <button class="primary" id="loginBtn" type="submit">Sign in</button>
+      <div id="loginMsg" role="alert"></div>
+    </form>
+  </section>
+</div>
+
+<!-- ============ app ============ -->
+<div id="appView" hidden>
+  <header class="top">
+    <div class="brand"><div class="logo">A</div><span>Dashboard Assistant</span></div>
+    <nav class="dash-tabs" id="dashTabs" aria-label="Your dashboards"></nav>
+    <div class="who"><div class="avatar" id="avatar"></div><span id="who"></span></div>
+    <button class="link" id="logoutBtn">Log out</button>
+  </header>
+
+  <div class="layout">
+    <section class="stage" id="stage">
+      <ol class="steps" id="steps" aria-label="How a change works">
+        <li data-s="ask"><b>1</b>Ask</li>
+        <li data-s="review"><b>2</b>Preview and review</li>
+        <li data-s="approve"><b>3</b>Approve</li>
+        <li data-s="undo"><b>4</b>Undo if needed</li>
+      </ol>
+      <div class="banner" id="banner" hidden>
+        <div class="text" id="bannerText"></div>
+        <div class="actions" id="bannerActions"></div>
+      </div>
+
+      <div id="dashPane"><div class="dash-card"><div id="dashHolder"></div></div></div>
+
+      <div class="review" id="reviewPane" hidden>
+        <div class="review-head"><h2>Review this change</h2><span class="kind" id="kindTag"></span></div>
+        <p class="sub">Nothing changes on your dashboard until you approve it.</p>
+        <table class="change" id="changeBox"></table>
+        <div class="warnbox" id="warnBox" hidden></div>
+        <div class="compare" id="compare">
+          <figure><figcaption id="capBefore">Now (live chart)</figcaption><div class="slot" id="beforeHolder"></div></figure>
+          <figure class="after"><figcaption id="capAfter">After your change (preview)</figcaption><div class="slot" id="afterHolder"></div></figure>
+        </div>
+        <div class="buttons">
+          <button class="good" id="approveBtn">Approve and apply</button>
+          <button class="reject" id="rejectBtn">Reject</button>
+          <button class="link" id="laterBtn">Decide later</button>
+          <span class="note">A backup is saved first, so you can undo.</span>
+        </div>
+      </div>
+    </section>
+
+    <aside class="panel">
+      <div class="tabs" role="tablist">
+        <button class="active" data-tab="chat" role="tab">Assistant</button>
+        <button data-tab="guide" role="tab">What I can do</button>
+        <button data-tab="history" role="tab">History</button>
+      </div>
+
+      <div class="tab" id="chatTab">
+        <div id="chatLog" aria-live="polite"></div>
+        <div class="ideas">
+          <div class="ideas-head"><span>Try asking</span></div>
+          <div class="cats" id="cats"></div>
+          <div id="chips"></div>
+        </div>
+        <form id="chatForm" autocomplete="off">
+          <input id="msg" placeholder="Ask for a change..." aria-label="Message to the assistant" maxlength="2000">
+          <button class="primary" id="sendBtn" type="submit">Send</button>
+        </form>
+      </div>
+
+      <div class="tab" id="guideTab" hidden><div class="guide" id="guide"></div></div>
+      <div class="tab" id="historyTab" hidden><div id="history"></div></div>
+
+      <details class="dev" id="devBox" hidden>
+        <summary>Developer tools</summary>
+        <div>Propose a change without Gemini:</div>
+        <input id="devChart" type="number" placeholder="chart id" style="width:90px">
+        <select id="devField">
+          <option value="display">chart type</option><option value="name">title</option><option value="description">description</option>
+          <option value="filter">filter (City=Mumbai)</option><option value="layout">layout (full_width, move_up, remove...)</option>
+          <option value="sql">SQL (value = new SQL)</option><option value="new_chart">new chart (value = Title ||| SQL)</option>
+          <option value="duplicate_chart">duplicate chart (value = new title)</option><option value="duplicate_dashboard">duplicate dashboard (value = name)</option>
+        </select>
+        <input id="devValue" placeholder="new value" style="width:200px">
+        <button id="devBtn">Propose</button>
+      </details>
+    </aside>
+  </div>
+</div>
+
+<div id="toast" hidden></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const state = { dashboards: [], current: null, pending: null, charts: [], filters: [], embedReady: false, busy: false, cat: 'Chart', lastApplied: null };
+
+/* ---------------------------------------------------------------- helpers */
+async function api(method, path, body) {
+  const r = await fetch(path, { method, credentials: 'same-origin',
+    headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(data.detail || 'Something went wrong.'); e.status = r.status; throw e; }
+  return data;
+}
+let toastTimer;
+function toast(text, isError) {
+  const t = $('toast'); t.textContent = text; t.className = isError ? 'error' : ''; t.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, isError ? 7000 : 3500);
+}
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
+function ago(epoch) {
+  if (!epoch) return '';
+  const s = Math.max(0, Date.now() / 1000 - epoch);
+  if (s < 60) return 'just now'; if (s < 3600) return Math.floor(s / 60) + ' min ago';
+  if (s < 86400) return Math.floor(s / 3600) + ' h ago'; return Math.floor(s / 86400) + ' d ago';
+}
+/* what kind of change is it? -> label and colour group */
+function kindInfo(p) {
+  const k = p.kind || 'chart';
+  if (k === 'sql') return { label: 'Data change (SQL)', cls: 'sql' };
+  if (k === 'filter') return { label: 'Filter', cls: 'filter' };
+  if (k === 'layout') return { label: 'Layout', cls: 'lay' };
+  if (k === 'duplicate_chart') return { label: p.new_sql ? 'New chart' : 'Chart copy', cls: 'copy' };
+  if (k === 'duplicate_dashboard') return { label: 'New dashboard', cls: 'copy' };
+  return { label: 'Chart change', cls: 'chart' };
+}
+const DASH_KINDS = ['filter', 'layout', 'duplicate_chart', 'duplicate_dashboard'];       // these preview as a whole dashboard
+
+/* ---------------------------------------------------------------- progress steps */
+function setStep(name) {
+  const order = ['ask', 'review', 'approve', 'undo'];
+  document.querySelectorAll('#steps li').forEach(li => {
+    const i = order.indexOf(li.dataset.s), cur = order.indexOf(name);
+    li.className = name === 'approve' && li.dataset.s === 'undo' ? 'avail' : i < cur ? 'done' : i === cur ? 'active' : '';
+  });
+}
+
+/* ---------------------------------------------------------------- Metabase guest embed (it renews its own token via /api/embed/token) */
+async function loadEmbed() {
+  if (state.embedReady) return;
+  const cfg = await api('GET', '/api/config');
+  $('devBox').hidden = !cfg.devMode;
+  window.metabaseConfig = { isGuest: true, instanceUrl: cfg.metabaseUrl, guestEmbedProviderUri: '/api/embed/token' };
+  await new Promise((ok, fail) => {
+    const s = document.createElement('script');
+    s.src = cfg.metabaseUrl + '/app/embed.js'; s.defer = true; s.onload = ok;
+    s.onerror = () => fail(new Error('Could not load ' + cfg.metabaseUrl + '/app/embed.js. Check that Metabase is running (open '
+      + cfg.metabaseUrl + ' in a tab) and that guest embedding is switched on in Metabase admin.'));
+    document.head.appendChild(s);
+  });
+  state.embedReady = true;
+}
+function mount(holder, tag, idAttr, id, withTitle) {
+  holder.innerHTML = '';
+  const e = document.createElement(tag);
+  e.setAttribute(idAttr, id); e.setAttribute('with-title', withTitle ? 'true' : 'false');
+  holder.appendChild(e);
+}
+function showDashboard() {
+  const holder = $('dashHolder');
+  if (!state.current) { holder.replaceChildren(el('div', 'empty', 'No dashboards are assigned to you yet.')); return; }
+  mount(holder, 'metabase-dashboard', 'dashboard-id', state.current, false);
+}
+
+/* ---------------------------------------------------------------- banner */
+function banner(kind, text, actions) {
+  const b = $('banner'); b.className = 'banner' + (kind ? ' ' + kind : ''); b.hidden = false;
+  $('bannerText').textContent = text;
+  const box = $('bannerActions'); box.innerHTML = '';
+  (actions || []).forEach(a => { const btn = el('button', a.primary ? 'primary' : '', a.label); btn.onclick = a.fn; box.appendChild(btn); });
+}
+function hideBanner() { $('banner').hidden = true; }
+
+/* ---------------------------------------------------------------- chat */
+function bubble(kind, text) {
+  const b = el('div', 'bubble ' + kind, text); const log = $('chatLog'); log.appendChild(b); log.scrollTop = log.scrollHeight; return b;
+}
+function typing() {
+  const b = el('div', 'bubble assistant typing'); b.append(el('span'), el('span'), el('span'));
+  b.setAttribute('aria-label', 'The assistant is thinking'); $('chatLog').appendChild(b); $('chatLog').scrollTop = 1e9; return b;
+}
+function greet() {
+  bubble('assistant', `Hi ${$('who').textContent}! Tell me what you would like to change on this dashboard. I will show a preview first, and nothing changes until you approve it.\n\nNot sure what to ask? Pick an idea below, or open the "What I can do" tab.`);
+}
+
+/* ideas: built from this dashboard's real chart and filter names */
+function ideas() {
+  const c = state.charts, f = state.filters;
+  if (!c.length) return {};
+  const first = c.find(x => x.display !== 'scalar') || c[0], last = c[c.length - 1];
+  const out = {
+    'Chart': [`Change "${first.name}" to a line chart`, `Rename "${last.name}" to `, `Add a description to "${c[0].name}": `],
+    'Data': [`In "${first.name}", show only the top 5`, `Add a new chart based on "${first.name}" that shows a count of `, `Change "${first.name}" to group by `],
+    'Filters': f.length ? [`Set the ${f[0].name} filter to `, `Clear the ${f[0].name} filter`] : [],
+    'Layout': [`Make "${c[0].name}" full width`, `Move "${last.name}" to the top`, `Remove "${last.name}" from this dashboard`],
+    'Copy': [`Copy "${first.name}" as a table`, `Make a copy of this dashboard`],
+  };
+  Object.keys(out).forEach(k => { if (!out[k].length) delete out[k]; });
+  return out;
+}
+function useIdea(t) { const m = $('msg'); m.value = t; showTab('chat'); m.focus(); m.setSelectionRange(t.length, t.length); }
+function renderIdeas() {
+  const all = ideas(), names = Object.keys(all);
+  if (!names.includes(state.cat)) state.cat = names[0];
+  const cats = $('cats'); cats.innerHTML = '';
+  names.forEach(n => { const b = el('button', n === state.cat ? 'active' : '', n); b.type = 'button'; b.onclick = () => { state.cat = n; renderIdeas(); }; cats.appendChild(b); });
+  const box = $('chips'); box.innerHTML = '';
+  (all[state.cat] || []).forEach(t => { const b = el('button', '', t); b.type = 'button'; b.onclick = () => useIdea(t); box.appendChild(b); });
+}
+function renderGuide() {
+  const all = ideas(), g = $('guide'); g.innerHTML = '';
+  const info = {
+    'Chart': ['Chart type, title, description', 'Switch between bar, line, area, pie, table and more.'],
+    'Data': ['Chart data (SQL charts)', 'Change what a chart shows, or create a new chart from an existing one. Only tables already on this dashboard are used.'],
+    'Filters': ['Dashboard filters', 'Set or clear the default value of a filter.'],
+    'Layout': ['Layout', 'Move, resize, or remove a chart from this dashboard (the chart itself is kept).'],
+    'Copy': ['Copies', 'Duplicate a chart onto this dashboard, or the whole dashboard.'],
+  };
+  Object.keys(all).forEach(k => {
+    const card = el('div', 'guide-card'); const h = el('h4'); h.append(el('span', 'kind ' + ({Chart:'chart',Data:'sql',Filters:'filter',Layout:'lay',Copy:'copy'}[k]), k), el('span', '', info[k][0]));
+    card.append(h, el('p', '', info[k][1]));
+    all[k].forEach(t => { const b = el('button', '', t); b.type = 'button'; b.onclick = () => useIdea(t); card.appendChild(b); });
+    g.appendChild(card);
+  });
+  const soon = el('div', 'guide-card soon'); soon.append(el('h4', '', 'Coming next'),
+    el('p', '', 'Editing the data of query-builder charts, adding new filters, and multi-value filters.'));
+  g.appendChild(soon);
+}
+function setBusy(on) { state.busy = on; $('sendBtn').disabled = on; $('msg').disabled = on; }
+
+$('chatForm').onsubmit = async ev => {
+  ev.preventDefault();
+  const text = $('msg').value.trim(); if (!text || state.busy) return;
+  $('msg').value = ''; bubble('user', text); setBusy(true);
+  const t = typing();
+  try {
+    const out = await api('POST', `/api/dashboards/${state.current}/chat`, { message: text });
+    t.remove(); bubble('assistant', out.reply);
+    if (out.proposal) { openReview(out.proposal); loadHistory(); }
+  } catch (e) { t.remove(); bubble('error', e.message); }
+  setBusy(false); $('msg').focus();
+};
+
+/* ---------------------------------------------------------------- review screen */
+function row(label, value, cls) {
+  const tr = el('tr'); tr.appendChild(el('th', '', label));
+  const td = el('td', cls || '');
+  if (value === null || value === undefined || value === '') td.appendChild(el('span', 'empty-val', '(empty)')); else td.textContent = value;
+  tr.appendChild(td); return tr;
+}
+function rowNode(label, node, cls) { const tr = el('tr'); tr.appendChild(el('th', '', label)); const td = el('td', cls || ''); td.appendChild(node); tr.appendChild(td); return tr; }
+/* word-by-word comparison of two SQL texts: returns [oldNode, newNode] with removed / added words marked */
+function sqlDiff(a, b) {
+  const x = a.split(/(\s+)/).filter(s => s !== ''), y = b.split(/(\s+)/).filter(s => s !== '');
+  const n = x.length, m = y.length, L = Array.from({length: n + 1}, () => new Array(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--)
+    L[i][j] = x[i] === y[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const oldBox = el('pre', 'sqlbox'), newBox = el('pre', 'sqlbox');
+  const put = (box, text, cls) => { if (/^\s+$/.test(text) || !cls) box.appendChild(document.createTextNode(text)); else box.appendChild(el('span', cls, text)); };
+  let i = 0, j = 0;
+  while (i < n && j < m) {
+    if (x[i] === y[j]) { put(oldBox, x[i]); put(newBox, y[j]); i++; j++; }
+    else if (L[i + 1][j] >= L[i][j + 1]) { put(oldBox, x[i], 'del'); i++; }
+    else { put(newBox, y[j], 'add'); j++; }
+  }
+  while (i < n) put(oldBox, x[i++], 'del');
+  while (j < m) put(newBox, y[j++], 'add');
+  return [oldBox, newBox];
+}
+function openReview(p) {
+  state.pending = p; hideBanner(); setStep('review');
+  const ki = kindInfo(p); const tag = $('kindTag'); tag.textContent = ki.label; tag.className = 'kind ' + ki.cls;
+  const box = $('changeBox'); box.innerHTML = '';
+  const isDash = DASH_KINDS.includes(p.kind);
+  const rowLabel = p.kind === 'filter' ? 'Filter' : (p.kind === 'duplicate_dashboard' ? 'Dashboard' : 'Chart');
+  const what = {filter: 'default value', layout: 'size and position', duplicate_chart: p.new_sql ? 'a new chart with its own data' : 'new copy on this dashboard',
+                duplicate_dashboard: 'new dashboard'}[p.kind] || p.field_label || p.field;
+  if (p.kind === 'sql') {
+    const [oldBox, newBox] = sqlDiff(p.old || '', p.new || '');
+    box.append(row('Chart', p.chart_name), row('What changes', p.explain || 'The SQL query'), rowNode('Now', oldBox), rowNode('After', newBox));
+  } else if (p.kind === 'duplicate_chart' && p.new_sql) {
+    const pre = el('pre', 'sqlbox'); pre.textContent = p.new_sql;
+    box.append(row('Based on', p.chart_name), row('What changes', p.explain || 'A new chart with its own query'), row('After', p.new, 'after'), rowNode('New chart SQL', pre));
+  } else box.append(row(rowLabel, p.chart_name), row('What changes', what), row('Now', p.old, 'before'), row('After', p.new, 'after'));
+  const wb = $('warnBox'); wb.innerHTML = '';
+  if (p.warnings && p.warnings.length) {
+    wb.appendChild(el('b', '', 'Check the preview before approving')); const ul = el('ul');
+    p.warnings.forEach(w => ul.appendChild(el('li', '', w))); wb.appendChild(ul); wb.hidden = false;
+  } else wb.hidden = true;
+  $('compare').classList.toggle('dash', isDash);
+  $('capBefore').textContent = isDash ? 'Now (live dashboard)' : 'Now (live chart)';
+  $('capAfter').textContent = p.kind === 'duplicate_dashboard' ? 'The new dashboard (preview)' : isDash ? 'After your change (preview dashboard)' : 'After your change (preview)';
+  if (isDash) {
+    mount($('beforeHolder'), 'metabase-dashboard', 'dashboard-id', p.dashboard_id, false);
+    mount($('afterHolder'), 'metabase-dashboard', 'dashboard-id', p.draft_id, false);
+  } else {
+    const withTitle = p.field === 'name';
+    mount($('beforeHolder'), 'metabase-question', 'question-id', p.chart_id, withTitle);
+    mount($('afterHolder'), 'metabase-question', 'question-id', p.draft_id, withTitle);
+  }
+  $('dashPane').hidden = true; $('reviewPane').hidden = false; $('stage').scrollTop = 0;
+  $('approveBtn').disabled = $('rejectBtn').disabled = false;
+}
+function closeReview() { $('stage').scrollTop = 0; $('reviewPane').hidden = true; $('dashPane').hidden = false; $('beforeHolder').innerHTML = ''; $('afterHolder').innerHTML = ''; setStep('ask'); }
+function pendingBanner() {
+  if (!state.pending) return;
+  banner('warn', 'A change is waiting for your review: ' + state.pending.summary, [{ label: 'Review', primary: true, fn: () => openReview(state.pending) }]);
+}
+async function decide(action) {
+  const p = state.pending; if (!p) return;
+  $('approveBtn').disabled = $('rejectBtn').disabled = true;
+  try {
+    const done = await api('POST', `/api/proposals/${p.id}/${action}`);
+    state.pending = null; closeReview();
+    if (action === 'approve' && done.new_dashboard_id) {
+      const me = await api('GET', '/api/me'); state.dashboards = me.dashboards;
+      toast('New dashboard created.'); await selectDashboard(done.new_dashboard_id);
+      bubble('note', 'Your new dashboard is ready. You can undo it from the History tab.');
+    } else if (action === 'approve') {
+      showDashboard(); setStep('approve');
+      banner('ok', 'Change applied: ' + done.summary, [{ label: 'Undo', fn: () => undo(done.id) }, { label: 'Dismiss', fn: () => { hideBanner(); setStep('ask'); } }]);
+      bubble('note', 'Change applied. You can undo it from the green bar or the History tab.');
+    } else { hideBanner(); toast('Change rejected. Nothing was changed.'); bubble('note', 'Change rejected. Nothing was changed.'); }
+  } catch (e) {
+    toast(e.message, true);
+    if (e.status === 409 || e.status === 404) { state.pending = null; closeReview(); hideBanner(); }
+    else $('approveBtn').disabled = $('rejectBtn').disabled = false;
+  }
+  loadHistory();
+}
+async function undo(id) {
+  try {
+    await api('POST', `/api/proposals/${id}/undo`);
+    hideBanner(); showDashboard(); setStep('ask'); toast('Change undone.'); bubble('note', 'Change undone. It is back to how it was.');
+  } catch (e) { toast(e.message, true); }
+  loadHistory();
+}
+$('approveBtn').onclick = () => decide('approve');
+$('rejectBtn').onclick = () => decide('reject');
+$('laterBtn').onclick = () => { closeReview(); pendingBanner(); };
+
+/* ---------------------------------------------------------------- history */
+async function loadHistory() {
+  if (!state.current) return;
+  let rows = [];
+  try { rows = await api('GET', `/api/dashboards/${state.current}/history`); } catch (e) { return; }
+  const box = $('history'); box.innerHTML = '';
+  if (!rows.length) box.appendChild(el('div', 'empty', 'No changes yet. Ask the assistant for one.'));
+  rows.forEach(r => {
+    const ki = kindInfo(r);
+    const d = el('div', 'h-row'); const top = el('div', 'top-line');
+    top.append(el('span', 'kind ' + ki.cls, ki.label), el('span', 'badge ' + r.status, r.status), el('span', 'when', ago(r.created_at)));
+    d.append(top, el('div', 'what', r.summary));
+    if (r.status === 'applied') { const a = el('div', 'row-actions'); const b = el('button', '', 'Undo'); b.onclick = () => undo(r.id); a.appendChild(b); d.appendChild(a); }
+    if (r.status === 'pending') { const a = el('div', 'row-actions'); const b = el('button', '', 'Review'); b.onclick = () => { state.pending = r; openReview(r); showTab('chat'); }; a.appendChild(b); d.appendChild(a); }
+    box.appendChild(d);
+  });
+  const pending = rows.find(r => r.status === 'pending');
+  if (pending && $('reviewPane').hidden) { state.pending = pending; if ($('banner').hidden || $('banner').classList.contains('warn')) pendingBanner(); }
+  if (!pending && state.pending && $('reviewPane').hidden) { state.pending = null; if ($('banner').classList.contains('warn')) hideBanner(); }
+}
+function showTab(name) {
+  document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+  $('chatTab').hidden = name !== 'chat'; $('guideTab').hidden = name !== 'guide'; $('historyTab').hidden = name !== 'history';
+  if (name === 'history') loadHistory();
+}
+document.querySelectorAll('.tabs button').forEach(b => { b.onclick = () => showTab(b.dataset.tab); });
+
+/* ---------------------------------------------------------------- dashboards */
+function renderTabs() {
+  const nav = $('dashTabs'); nav.innerHTML = '';
+  state.dashboards.forEach(d => {
+    const b = el('button', d.id === state.current ? 'active' : '', d.name);
+    b.onclick = () => selectDashboard(d.id); nav.appendChild(b);
+  });
+}
+async function selectDashboard(id) {
+  state.current = id; state.pending = null; closeReview(); hideBanner(); renderTabs(); showTab('chat'); setStep('ask');
+  $('chatLog').innerHTML = ''; $('chips').innerHTML = ''; $('cats').innerHTML = '';
+  $('dashHolder').replaceChildren(el('div', 'loading', 'Loading your dashboard...'));
+  try { await loadEmbed(); showDashboard(); } catch (e) { $('dashHolder').replaceChildren(el('div', 'empty', e.message)); toast(e.message, true); }
+  try {
+    const [msgs, charts, filters] = await Promise.all([api('GET', `/api/dashboards/${id}/messages`), api('GET', `/api/dashboards/${id}/charts`),
+                                                       api('GET', `/api/dashboards/${id}/filters`).catch(() => [])]);
+    state.charts = charts; state.filters = filters; renderIdeas(); renderGuide();
+    if (msgs.length) msgs.forEach(m => bubble(m.role === 'user' ? 'user' : 'assistant', m.content)); else greet();
+  } catch (e) { bubble('error', e.message); }
+  loadHistory();
+}
+
+/* ---------------------------------------------------------------- sign in / out */
+async function start() {
+  const me = await api('GET', '/api/me');
+  $('loginView').hidden = true; $('appView').hidden = false; $('who').textContent = me.username; $('avatar').textContent = me.username.slice(0, 1);
+  state.dashboards = me.dashboards;
+  try { const cfg = await api('GET', '/api/config'); $('devBox').hidden = !cfg.devMode; } catch (e) { /* shown later */ }
+  if (!state.dashboards.length) { renderTabs(); showDashboard(); $('chatLog').replaceChildren(); bubble('note', 'No dashboards are assigned to you yet.'); return; }
+  await selectDashboard(state.dashboards[0].id);
+}
+$('loginForm').onsubmit = async ev => {
+  ev.preventDefault(); $('loginBtn').disabled = true; $('loginMsg').textContent = '';
+  try { await api('POST', '/api/auth/login', { username: $('user').value.trim(), password: $('pass').value }); $('pass').value = ''; await start(); }
+  catch (e) { $('loginMsg').textContent = e.message; }
+  $('loginBtn').disabled = false;
+};
+$('logoutBtn').onclick = async () => { try { await api('POST', '/api/auth/logout'); } finally { location.reload(); } };
+
+/* ---------------------------------------------------------------- developer tools (only when DEV_MODE=1) */
+$('devBtn').onclick = async () => {
+  try {
+    const p = await api('POST', '/api/dev/propose', { dashboard_id: state.current, chart_id: +$('devChart').value || 0, field: $('devField').value, new_value: $('devValue').value });
+    openReview(p); loadHistory();
+  } catch (e) { toast(e.message, true); }
+};
+
+start().catch(e => { if (e.status !== 401) { $('loginMsg').textContent = e.message; } });
+</script>
+</body>
+</html>

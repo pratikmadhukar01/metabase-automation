@@ -1,0 +1,15 @@
+# secrets and local data: never commit these
+.env
+*.env
+!.env.example
+*.db
+backups/
+mcp_tokens/
+*.token.json
+
+# python / tools
+venv/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/

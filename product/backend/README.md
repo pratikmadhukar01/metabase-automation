@@ -1,0 +1,89 @@
+# Dashboard Assistant
+
+Business users sign in, see only their own Metabase dashboards, and ask in plain English for changes.
+**The AI never changes a live dashboard by itself.** It prepares a change, the user sees a Before / After preview,
+and only after **Approve** is it applied. A backup is saved first and **Undo** restores it.
+
+> Keep this file up to date: when a feature ships, move it from "Next" to "Done" and add its test.
+
+## Run it
+1. `python -m pip install -r requirements.txt`
+2. Copy `.env.example` to `.env` and fill in `METABASE_URL`, `METABASE_API_KEY`, `METABASE_SECRET`, `SESSION_SECRET`, `GEMINI_API_KEY`, `GEMINI_MODEL`.
+   Keep secrets only in `.env` (never in code, chat or git).
+3. `python seed.py` (creates the demo users alice and bob; passwords are shown once)
+4. `uvicorn app:app --reload`, then open http://localhost:8000
+5. Check a SQL chart can be read: `python check_sql_charts.py 4` (read-only)
+
+## Demo script (5 minutes)
+1. Sign in as alice. The page shows only her dashboards.
+2. Ask: **"Change Monthly Revenue Trend to a line chart"** -> review screen -> Approve -> Undo.
+3. Ask: **"Set the City filter to Mumbai"** -> compare two dashboards -> Reject.
+4. Ask: **"In Sales by Payment Mode show only the top 5"** -> SQL diff (green = added, red = removed) -> Approve.
+5. Ask: **"Add a new chart with the count of payment modes"** -> new chart appears on the dashboard, same filters.
+6. Open **History** to show every change and the Undo button; open **What I can do** to show the full list.
+
+## What users can change (Done)
+| Area | What they can ask for | Example | Test |
+|---|---|---|---|
+| Chart type | bar, line, area, row, pie, scatter, combo, table, scalar, funnel, waterfall (with warnings when it does not fit) | "Make Monthly Revenue an area chart" | test_flow, test_layout |
+| Title / description | Rename a chart, set its description | "Rename it to Revenue by Month" | test_flow |
+| Filter value | Set or clear a filter's default (text, number, date) | "Set City to Mumbai" | test_filters |
+| Layout | Move, resize, full width, remove from this dashboard (chart is kept) | "Make the trend chart full width" | test_layout |
+| Copy a chart | Add a copy to the dashboard (new title or type) | "Copy the pie as a bar chart" | test_duplicate |
+| Copy a dashboard | Full copy as a new dashboard | "Make a copy of this dashboard" | test_duplicate |
+| Chart data (SQL charts) | Top N, grouping, extra columns, what is counted | "Show only the top 5 payment modes" | test_sql |
+| New chart | Copy of a SQL chart with new SQL and title; wired to the same filters | "Add a chart with count of payment modes" | test_sql |
+| Dashboards with Dashboard Questions | Previews use a full draft copy automatically | (no change for the user) | test_sql |
+
+Every change goes through: **preview (draft copy) -> approve or reject -> backup -> undo**. Abandoned drafts are deleted after 60 minutes.
+
+## Safety rules (Done)
+| Rule | Where |
+|---|---|
+| Gemini can only read or propose. Only backend code writes, and only after Approve | agent.py, actions.py |
+| Ownership checked on every request (a user reaches only their own dashboards and charts) | service.py, tools.py |
+| SQL checks: one SELECT only, no INSERT/UPDATE/DELETE/DROP/INTO, only tables already on the dashboard, no dangerous functions, `{{variables}}` kept, LIMIT capped | sqlcheck.py |
+| SQL is test-run on the draft copy first; a failing query never reaches the user | actions.py |
+| Stale check: Approve and Undo refuse if someone changed the item meanwhile | actions.py, service.py |
+| Backups saved in `backups/` before every change | actions.py |
+| Passwords hashed (PBKDF2), login lockout, chat rate limit, chart names treated as data | security.py, service.py |
+| Gemini never gets delete, run-SQL or settings tools | tools.py |
+
+## What is remaining (Next)
+| Item | Status | Notes |
+|---|---|---|
+| Test SQL edits and new charts on the real Metabase | **Do first** | Tested only against a fake Metabase so far. Run `check_sql_charts.py` |
+| Read-only database user for Metabase | Not done | Second lock behind the SQL checks. Do before real users |
+| Rotate secrets that were pasted in chat (embedding secret, API key); reset alice and bob passwords | Not done | |
+| Edit the data of query-builder charts (group by, filter, metric) | Next part | Today they say "cannot edit data yet"; title, type, layout work |
+| Add a brand new filter to a dashboard | Not built | |
+| Multi-value filters (City = Mumbai and Pune) | Not built | |
+| New chart or dashboard from scratch on tables not yet on the dashboard | Not built | New charts only work as a copy of a SQL chart |
+| Delete a chart or dashboard everywhere | Off on purpose | Only "remove from this dashboard" |
+| Gemini test set (30 to 50 sample requests) | Parked | |
+| Update the architecture docs and manager deck (REST design, filters, layout, copy, SQL) | Parked | |
+| Move the front end to React | Later | Plain HTML/CSS/JS for now |
+| Production: Postgres app database, real login (SSO), 150 dashboards, monitoring | Phase 3 | |
+
+## Run the tests (no Metabase needed)
+```
+python tests/test_flow.py       # login, ownership, chart changes, approve / undo
+python tests/test_agent.py      # the Gemini loop with a scripted fake model
+python tests/test_filters.py  &  python tests/test_agent_filters.py
+python tests/test_layout.py   &  python tests/test_duplicate.py  &  python tests/test_agent_more.py
+python tests/test_sql.py        # SQL edits, new charts, Dashboard Questions
+```
+
+## Files
+| File | Job |
+|---|---|
+| app.py | web layer (FastAPI), thin |
+| service.py | all rules: login, ownership, tokens, proposals, approve, undo, cleanup |
+| store.py | the app's own database (users, dashboards, proposals, chat) |
+| tools.py | tools Gemini may use (read or propose only) |
+| sqlcheck.py | safety checks for SQL Gemini writes |
+| actions.py | the steps that change Metabase (preview, approve, undo); never given to Gemini |
+| metabase.py | Metabase REST client and token signing |
+| agent.py | the Gemini loop: Gemini picks tools, our backend runs them |
+| static/index.html | the user interface (plain HTML/CSS/JS) |
+| check_sql_charts.py | read-only check of which charts are SQL charts |

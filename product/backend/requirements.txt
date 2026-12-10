@@ -1,0 +1,8 @@
+fastapi
+uvicorn[standard]
+itsdangerous
+requests
+pyjwt
+python-dotenv
+google-genai
+sqlglot

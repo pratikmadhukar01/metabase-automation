@@ -15,7 +15,12 @@ import time
 from dataclasses import dataclass, field
 
 from app.ai import tools
+from app.ai.tools.charts import list_charts
+from app.ai.tools.sql import engine_of
+from app.changes.charts import column_kind
+from app.changes.filters import DATE_VALUES, default_text, is_date, is_number
 from app.integrations import metabase as m
+from app.integrations.shapes import database_of, native_sql
 
 
 @dataclass
@@ -83,7 +88,7 @@ Charts on this dashboard:
 
 def build_v1(service, user_id, dashboard_id, ctx):
     name = next((d["name"] for d in service.dashboards(user_id) if d["id"] == dashboard_id), "")
-    charts = tools.list_charts(ctx, dashboard_id)["charts"]
+    charts = list_charts(ctx, dashboard_id)["charts"]
     return Built(
         "v1",
         v1_system_prompt(name, charts),
@@ -155,7 +160,7 @@ V2_TOOL_NAMES = (
 V2_DESCRIPTIONS = {
     "propose_change": "Propose a new chart type (display), title (name) or description for one chart.",
     "propose_filter": "Propose a new default value for one filter. new_value 'all' clears it. Date filters: "
-    + ", ".join(sorted(tools.DATE_VALUES))
+    + ", ".join(sorted(DATE_VALUES))
     + ".",
     "propose_layout": "Propose one layout step for one chart: move, resize, or remove from this dashboard.",
     "propose_duplicate_chart": "Propose a copy of a chart (new title/type optional). With is_new_chart=true and new_sql it becomes a NEW chart.",
@@ -212,14 +217,14 @@ def _tables(dashboard_id, sqls):
 
     by_db = {}
     for db_id, sql in sqls:
-        engine = _cached(("engine", db_id), lambda db_id=db_id: tools.engine_of(db_id))
+        engine = _cached(("engine", db_id), lambda db_id=db_id: engine_of(db_id))
         by_db.setdefault(db_id, set()).update(sqlcheck.tables_in(sql, engine))
     out = {}
     for db_id, names in by_db.items():
         meta = _cached(("meta", db_id), lambda db_id=db_id: m.db_metadata(db_id))
         for t in meta.get("tables", []):
             if (t.get("name") or "").lower() in names:
-                out[t["name"]] = [(f.get("name"), tools._kind(f)) for f in t.get("fields", [])]
+                out[t["name"]] = [(f.get("name"), column_kind(f)) for f in t.get("fields", [])]
     return out
 
 
@@ -236,9 +241,9 @@ def _snapshot(dash, dashboard_id):
         if "dataset_query" not in card:  # some Metabase answers leave it out
             card = m.get_card(card["id"])
         charts.append({"id": card["id"], "name": card.get("name")})
-        sql = tools.native_sql(card)
+        sql = native_sql(card)
         cols = ", ".join(
-            f"{clean(c.get('name'), 40)}({tools._kind(c)})" for c in (card.get("result_metadata") or [])[:12]
+            f"{clean(c.get('name'), 40)}({column_kind(c)})" for c in (card.get("result_metadata") or [])[:12]
         )
         linked = sorted(
             {
@@ -257,12 +262,12 @@ def _snapshot(dash, dashboard_id):
             line += f" | about: {clean(card['description'], 100)}"
         chart_lines.append(line)
         if sql:
-            sql_charts.append((card["id"], tools.database_of(card), sql))
+            sql_charts.append((card["id"], database_of(card), sql))
 
     filter_lines = []
     for p in dash.get("parameters", []):
-        line = f"{clean(p.get('name'), 40)} | {p.get('type')} | default: {tools.default_text(p) or 'all values'}"
-        if not tools.is_date(p) and not tools.is_number(p):
+        line = f"{clean(p.get('name'), 40)} | {p.get('type')} | default: {default_text(p) or 'all values'}"
+        if not is_date(p) and not is_number(p):
             vals = _cached(("values", dashboard_id, p.get("id")), lambda p=p: m.param_values(dashboard_id, p["id"]))
             if vals:
                 line += " | VALUES: " + ", ".join(clean(v, 40) for v in vals[:15]) + (" ..." if len(vals) > 15 else "")

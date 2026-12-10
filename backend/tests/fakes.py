@@ -9,8 +9,8 @@ from `cards`. Every request is in `fake.log`; changes (not reads) are also in `f
 
 import copy
 
-from app.ai import tools
 from app.integrations import metabase as m
+from app.integrations import shapes
 
 EMBED_KEYS = ("enable_embedding", "embedding_params")
 
@@ -104,7 +104,7 @@ class FakeMetabase:
             raise m.MetabaseError(f"card {cid} -> HTTP 404: Not found.")
         c = self.cards[cid]
         if action == "query":
-            sql = tools.native_sql(c)
+            sql = shapes.native_sql(c)
             cols = columns_of(sql) if sql else [x["name"] for x in c.get("result_metadata") or []]
             if cols is None:
                 return {"status": "failed", "error": 'column "badcol" does not exist'}

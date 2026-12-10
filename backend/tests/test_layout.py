@@ -4,9 +4,10 @@ import copy
 
 import pytest
 
-from app.ai import tools
+from app.changes import charts, layout
 from app.core import security
 from app.integrations import metabase as m
+from app.integrations import shapes
 from tests import fakes
 from tests.helpers import expect
 
@@ -73,21 +74,21 @@ def alice(store):
 
 
 def no_overlap(cards):
-    return all(not tools._overlap(a, b) for i, a in enumerate(cards) for b in cards[i + 1 :])
+    return all(not layout.overlaps(a, b) for i, a in enumerate(cards) for b in cards[i + 1 :])
 
 
 def test_grid_math_keeps_every_action_on_the_grid_without_overlaps(mb):
-    cards = tools.clean_dashcards(mb.dashboards[4]["dashcards"])
-    out = tools.apply_layout(cards, 1, "full_width")
+    cards = shapes.clean_dashcards(mb.dashboards[4]["dashcards"])
+    out = layout.apply_layout(cards, 1, "full_width")
     me = next(c for c in out if c["id"] == 1)
     assert (me["col"], me["size_x"]) == (0, 24) and no_overlap(out)
-    out = tools.apply_layout(cards, 3, "move_to_top")
+    out = layout.apply_layout(cards, 3, "move_to_top")
     assert next(c for c in out if c["id"] == 3)["row"] == 0 and no_overlap(out)
-    assert [c["id"] for c in tools.apply_layout(cards, 2, "remove")] == [1, 3, 4]
-    up = tools.apply_layout(cards, 3, "move_up")  # swaps with what was above
+    assert [c["id"] for c in layout.apply_layout(cards, 2, "remove")] == [1, 3, 4]
+    up = layout.apply_layout(cards, 3, "move_up")  # swaps with what was above
     assert next(c for c in up if c["id"] == 3)["row"] == 0 and next(c for c in up if c["id"] == 1)["row"] > 0
-    for act in tools.LAYOUT_ACTIONS:
-        out = tools.apply_layout(cards, 3, act)
+    for act in layout.LAYOUT_ACTIONS:
+        out = layout.apply_layout(cards, 3, act)
         assert no_overlap(out), act
         assert all(0 <= c["col"] and c["col"] + c["size_x"] <= 24 for c in out), act
 
@@ -111,7 +112,7 @@ def test_approve_applies_with_backup_and_undo_restores_every_position(svc, store
     assert p["draft_id"] not in mb.dashboards
     assert [b["name"] for b in store.backups_for(p["id"])] == ["layout_4"]
     svc.undo(alice, p["id"])
-    assert sorted(tools.signature(mb.dashboards[4]["dashcards"])) == sorted(tools.signature(live_before))
+    assert sorted(layout.signature(mb.dashboards[4]["dashcards"])) == sorted(layout.signature(live_before))
 
 
 def test_remove_takes_the_chart_off_this_dashboard_only_and_undo_puts_it_back(svc, mb, alice):
@@ -182,13 +183,13 @@ def test_multi_tab_move_does_not_disturb_the_other_tab(svc, mb, alice):
 
 def test_invalid_tab_references_are_refused_before_any_metabase_write(svc, mb, alice):
     d7 = mb.dashboards[7]
-    with pytest.raises(tools.LayoutValidationError, match="999"):
-        payload = {"dashcards": [dict(tools.clean_dashcards(d7["dashcards"])[0], dashboard_tab_id=999)]}
-        tools.validate_dashboard_payload(d7, dict(payload, tabs=tools.clean_tabs(d7["tabs"])))
-    with pytest.raises(tools.LayoutValidationError, match="no tabs"):
+    with pytest.raises(layout.LayoutValidationError, match="999"):
+        payload = {"dashcards": [dict(shapes.clean_dashcards(d7["dashcards"])[0], dashboard_tab_id=999)]}
+        layout.validate_dashboard_payload(d7, dict(payload, tabs=shapes.clean_tabs(d7["tabs"])))
+    with pytest.raises(layout.LayoutValidationError, match="no tabs"):
         d4 = mb.dashboards[4]
-        payload = {"dashcards": [dict(tools.clean_dashcards(d4["dashcards"])[0], dashboard_tab_id=10)], "tabs": []}
-        tools.validate_dashboard_payload(d4, payload)
+        payload = {"dashcards": [dict(shapes.clean_dashcards(d4["dashcards"])[0], dashboard_tab_id=10)], "tabs": []}
+        layout.validate_dashboard_payload(d4, payload)
     bad = svc.propose_layout(alice, 7, 71, "wider", "x")
     d7["dashcards"][1]["dashboard_tab_id"] = 999  # a broken tab reference in Metabase
     mb.writes.clear()
@@ -200,9 +201,9 @@ def test_invalid_tab_references_are_refused_before_any_metabase_write(svc, mb, a
 
 def test_chart_type_warnings(mb):
     two_columns = {"id": 1, "result_metadata": COLUMNS}
-    assert tools.display_warnings(two_columns, "bar") == [] and tools.display_warnings(two_columns, "table") == []
-    assert "slices" in tools.display_warnings(two_columns, "pie")[0]  # 12 rows from the fake
-    assert "mislead" in tools.display_warnings(two_columns, "line")[0]
-    assert "single value" in tools.display_warnings(two_columns, "scalar")[0]
-    assert "two numeric" in tools.display_warnings(two_columns, "scatter")[0]
-    assert tools.display_warnings({"id": 2}, "pie") == []
+    assert charts.display_warnings(two_columns, "bar") == [] and charts.display_warnings(two_columns, "table") == []
+    assert "slices" in charts.display_warnings(two_columns, "pie")[0]  # 12 rows from the fake
+    assert "mislead" in charts.display_warnings(two_columns, "line")[0]
+    assert "single value" in charts.display_warnings(two_columns, "scalar")[0]
+    assert "two numeric" in charts.display_warnings(two_columns, "scatter")[0]
+    assert charts.display_warnings({"id": 2}, "pie") == []

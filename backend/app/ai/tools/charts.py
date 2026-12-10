@@ -1,0 +1,104 @@
+"""Gemini tools: list and read charts, propose a title / chart type / description change."""
+
+import uuid
+
+from app.ai.tools.context import summary
+from app.changes.charts import ALLOWED_DISPLAY, display_warnings
+from app.integrations import metabase as m
+
+ALLOWED_FIELDS = ("display", "name", "description")
+
+
+def list_charts(ctx, dashboard_id):
+    if dashboard_id not in ctx.dashboard_ids:
+        return {"error": "The user does not have access to that dashboard."}
+    return {"dashboard_id": dashboard_id, "charts": list(ctx.charts_on(dashboard_id).values())}
+
+
+def get_chart(ctx, chart_id):
+    if not ctx.owns_chart(chart_id):
+        return {"error": "That chart is not on one of the user's dashboards."}
+    return summary(m.get_card(chart_id))
+
+
+def propose_change(ctx, chart_id, field, new_value):
+    if not ctx.owns_chart(chart_id):
+        return {"error": "That chart is not on one of the user's dashboards."}
+    if field not in ALLOWED_FIELDS:
+        return {"error": f"Changing '{field}' is not supported yet. Supported: {', '.join(ALLOWED_FIELDS)}."}
+    new_value = (new_value or "").strip()
+    if field == "display":
+        new_value = new_value.lower()
+        if new_value not in ALLOWED_DISPLAY:
+            return {
+                "error": f"'{new_value}' is not a known chart type. Use one of: {', '.join(sorted(ALLOWED_DISPLAY))}."
+            }
+    if field == "name" and not new_value:
+        return {"error": "A chart title cannot be empty."}
+    card = m.get_card(chart_id)
+    old = card.get(field)
+    if old == new_value:
+        return {"error": f"The chart's {field} is already '{new_value}'."}
+    pid = uuid.uuid4().hex[:8]
+    warnings = display_warnings(card, new_value) if field == "display" else []
+    ctx.proposals[pid] = {
+        "id": pid,
+        "user_id": ctx.user_id,
+        "chart_id": chart_id,
+        "field": field,
+        "warnings": warnings,
+        "dashboard_id": ctx.dashboard_of(chart_id),
+        "chart_name": card.get("name"),
+        "old": old,
+        "new": new_value,
+        "status": "pending",
+    }
+    return {
+        "status": "proposal_saved",
+        "proposal_id": pid,
+        "chart_id": chart_id,
+        "field": field,
+        "from": old,
+        "to": new_value,
+        "note": "Nothing has changed. Waiting for the user to approve.",
+    }
+
+
+DECLARATIONS = [  # what Gemini is told about these tools
+    {
+        "name": "list_charts",
+        "description": "List the charts on one of the user's dashboards (id, title, chart type, description).",
+        "parameters": {
+            "type": "object",
+            "properties": {"dashboard_id": {"type": "integer", "description": "The dashboard to look at."}},
+            "required": ["dashboard_id"],
+        },
+    },
+    {
+        "name": "get_chart",
+        "description": "Read one chart's current title, chart type and description.",
+        "parameters": {
+            "type": "object",
+            "properties": {"chart_id": {"type": "integer", "description": "The chart to read."}},
+            "required": ["chart_id"],
+        },
+    },
+    {
+        "name": "propose_change",
+        "description": (
+            "Propose ONE change to a chart. This does not change anything: the user must approve it first. "
+            "Allowed fields: display (chart type: "
+            + ", ".join(sorted(ALLOWED_DISPLAY))
+            + "), name (title), description."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "chart_id": {"type": "integer"},
+                "field": {"type": "string", "enum": list(ALLOWED_FIELDS)},
+                "new_value": {"type": "string", "description": "The new chart type, title or description."},
+            },
+            "required": ["chart_id", "field", "new_value"],
+        },
+    },
+]

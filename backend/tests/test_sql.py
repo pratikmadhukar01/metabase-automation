@@ -7,6 +7,7 @@ import pytest
 
 from app.ai import tools
 from app.ai.agent import Agent, Turn
+from app.integrations.shapes import native_sql
 from app.services.service import public
 from tests import fakes
 from tests.helpers import FakeModel, call, expect
@@ -106,7 +107,7 @@ def ran(mb, card_id):
 def test_preview_keeps_live_sql_and_test_runs_the_draft(svc, mb, alice, bob):
     p = svc.propose_sql(alice, 4, 42, TOP5, "Show only the top 5 payment modes", "show top 5")
     assert p["kind"] == "sql" and p["status"] == "pending" and p["draft_id"] in mb.cards
-    assert tools.native_sql(mb.cards[42]) == SQL42 and tools.native_sql(mb.cards[p["draft_id"]]) == TOP5
+    assert native_sql(mb.cards[42]) == SQL42 and native_sql(mb.cards[p["draft_id"]]) == TOP5
     assert ran(mb, p["draft_id"]) and p["warnings"] == []
     pub = public(p)
     assert pub["explain"] and "top 5" in pub["summary"] and pub["new"] == TOP5 and pub["old"] == SQL42
@@ -117,7 +118,7 @@ def test_preview_keeps_live_sql_and_test_runs_the_draft(svc, mb, alice, bob):
 def test_approve_saves_backup_changes_live_sql_keeps_variables(svc, store, mb, alice):
     p = svc.propose_sql(alice, 4, 42, TOP5, "top 5")
     out = svc.approve(alice, p["id"])
-    assert out["status"] == "applied" and tools.native_sql(mb.cards[42]) == TOP5
+    assert out["status"] == "applied" and native_sql(mb.cards[42]) == TOP5
     assert mb.cards[42]["dataset_query"]["native"]["template-tags"] == TAG  # variables survive
     assert set(mb.cards) == BASE  # draft deleted
     (b,) = store.backups_for(p["id"])
@@ -128,7 +129,7 @@ def test_undo_restores_and_refuses_if_changed_again(svc, mb, alice):
     p = svc.propose_sql(alice, 4, 42, TOP5, "top 5")
     svc.approve(alice, p["id"])
     svc.undo(alice, p["id"])
-    assert tools.native_sql(mb.cards[42]) == SQL42
+    assert native_sql(mb.cards[42]) == SQL42
     p2 = svc.propose_sql(alice, 4, 42, TOP5, "top 5")
     svc.approve(alice, p2["id"])
     mb.cards[42]["dataset_query"]["native"]["query"] = "SELECT 1 FROM orders WHERE 1=1 [[AND city = {{city}}]]"
@@ -145,7 +146,7 @@ def test_stale_sql_blocks_approve(svc, mb, alice):
 def test_reject_deletes_the_draft(svc, mb, alice):
     p = svc.propose_sql(alice, 4, 42, TOP5, "top 5")
     svc.reject(alice, p["id"])
-    assert set(mb.cards) == BASE and tools.native_sql(mb.cards[42]) == SQL42
+    assert set(mb.cards) == BASE and native_sql(mb.cards[42]) == SQL42
 
 
 BAD_SQL = {
@@ -190,7 +191,7 @@ def test_query_builder_chart_refused_and_newer_stages_shape_works(svc, mb, alice
     assert "COUNT(DISTINCT id)" in mb.cards[43]["dataset_query"]["stages"][0]["native"]
     assert mb.cards[43]["dataset_query"]["stages"][0]["template-tags"] == [dict(TAG["city"])]
     svc.undo(alice, p["id"])
-    assert tools.native_sql(mb.cards[43]) == SQL_NEW_SHAPE
+    assert native_sql(mb.cards[43]) == SQL_NEW_SHAPE
 
 
 def test_gemini_reads_sql_and_columns_but_never_data_rows(svc, mb, alice):
@@ -236,8 +237,8 @@ def test_new_chart_from_sql_is_added_with_the_same_filter_wiring(svc, store, mb,
     q = Agent(FakeModel(script)).handle(svc, alice, 4, "add a new chart with count of payment modes")["proposal"]
     assert q["kind"] == "duplicate_chart" and q["new_sql"] == COUNT_SQL and mb.dashboards[4]["dashcards"] == live
     new_card = store.get_proposal(q["id"])["new_card_id"]
-    assert tools.native_sql(mb.cards[new_card]) == COUNT_SQL and mb.cards[new_card]["name"] == "Count of payment modes"
-    assert mb.cards[new_card]["visualization_settings"] == {} and tools.native_sql(mb.cards[42]) == SQL42
+    assert native_sql(mb.cards[new_card]) == COUNT_SQL and mb.cards[new_card]["name"] == "Count of payment modes"
+    assert mb.cards[new_card]["visualization_settings"] == {} and native_sql(mb.cards[42]) == SQL42
     draft_dc = next(x for x in mb.dashboards[q["draft_id"]]["dashcards"] if x["card_id"] == new_card)
     assert draft_dc["parameter_mappings"][0]["card_id"] == new_card
     assert draft_dc["parameter_mappings"][0]["parameter_id"] == "p1"

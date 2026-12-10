@@ -1,0 +1,149 @@
+"""Gemini tools: propose a copy of a chart (or a new chart from a SQL chart), or a copy of the dashboard."""
+
+import uuid
+
+from app.ai.tools.sql import QB_MESSAGE, dashboard_tables, engine_of
+from app.changes.charts import ALLOWED_DISPLAY, display_warnings
+from app.changes.layout import signature
+from app.integrations import metabase as m
+from app.integrations.shapes import database_of, native_sql
+from app.safety import sqlcheck
+
+
+def propose_duplicate_chart(
+    ctx, chart_id, new_title=None, new_display=None, new_sql=None, explain=None, is_new_chart=False
+):
+    dashboard_id = ctx.dashboard_of(chart_id)
+    if dashboard_id is None:
+        return {"error": "That chart is not on one of the user's dashboards."}
+    new_display = (new_display or "").strip().lower() or None
+    if new_display and new_display not in ALLOWED_DISPLAY:
+        return {
+            "error": f"'{new_display}' is not a known chart type. Use one of: {', '.join(sorted(ALLOWED_DISPLAY))}."
+        }
+    card = m.get_card(chart_id)
+    title = (new_title or "").strip() or f"Copy of {card.get('name')}"
+    display = new_display or card.get("display")
+    new_sql = (new_sql or "").strip() or None
+    if is_new_chart and not new_sql:
+        return {
+            "error": (
+                "A new chart needs its own data, and the user has not said what it should show. "
+                "Do NOT guess. Ask the user ONE short "
+                "question: what should the chart show (what to count or add up, grouped by what)? Offer 2 or 3 concrete options "
+                "based on the columns from get_schema. Then call this tool again with new_sql."
+            )
+        }
+    if new_sql:
+        old = native_sql(card)
+        if old is None:
+            return {"error": QB_MESSAGE}
+        db = database_of(card)
+        err = sqlcheck.check(new_sql, old, dashboard_tables(ctx, dashboard_id).get(db, set()), engine_of(db))
+        if err:
+            return {"error": err}
+    dash = ctx.dashboard(dashboard_id)
+    pid = uuid.uuid4().hex[:8]
+    ctx.proposals[pid] = {
+        "id": pid,
+        "user_id": ctx.user_id,
+        "kind": "duplicate_chart",
+        "chart_id": chart_id,
+        "field": "duplicate",
+        "dashboard_id": dashboard_id,
+        "chart_name": card.get("name"),
+        "new_title": title,
+        "new_display": display,
+        "old_sig": signature(dash["dashcards"]),
+        "new_sql": new_sql,
+        "explain": (explain or "").strip()[:300],
+        "warnings": display_warnings(card, display) if display != card.get("display") and not new_sql else [],
+        "old": "Does not exist yet",
+        "new": f'A new chart "{title}" ({display}) added at the bottom of the dashboard',
+        "status": "pending",
+    }
+    return {
+        "status": "proposal_saved",
+        "proposal_id": pid,
+        "to": ctx.proposals[pid]["new"],
+        "note": "Nothing has changed. Waiting for the user to approve.",
+    }
+
+
+def propose_duplicate_dashboard(ctx, dashboard_id=None, new_name=None):
+    if dashboard_id is None or dashboard_id not in ctx.dashboard_ids:
+        return {"error": "The user does not have access to that dashboard."}
+    dash = ctx.dashboard(dashboard_id)
+    name = (new_name or "").strip() or f"Copy of {dash.get('name')}"
+    pid = uuid.uuid4().hex[:8]
+    ctx.proposals[pid] = {
+        "id": pid,
+        "user_id": ctx.user_id,
+        "kind": "duplicate_dashboard",
+        "chart_id": 0,
+        "field": "duplicate",
+        "dashboard_id": dashboard_id,
+        "chart_name": "New dashboard",
+        "new_title": name,
+        "old": "Does not exist yet",
+        "new": f'A new dashboard "{name}": a full copy with its own copies of the charts',
+        "status": "pending",
+    }
+    return {
+        "status": "proposal_saved",
+        "proposal_id": pid,
+        "to": ctx.proposals[pid]["new"],
+        "note": "Nothing has changed. Waiting for the user to approve.",
+    }
+
+
+DECLARATIONS = [  # what Gemini is told about these tools
+    {
+        "name": "propose_duplicate_chart",
+        "description": (
+            "Propose adding a COPY of an existing chart to the open dashboard, optionally with a new title, "
+            "a new chart type and, for a SQL chart, new SQL. This is also how a NEW chart is created: "
+            "copy the closest SQL chart and give the copy new SQL and a new title. "
+            "Nothing changes until the user approves."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "chart_id": {"type": "integer", "description": "The chart to copy."},
+                "new_title": {"type": "string", "description": "Title for the copy (optional)."},
+                "new_display": {
+                    "type": "string",
+                    "description": "Chart type for the copy (optional): " + ", ".join(sorted(ALLOWED_DISPLAY)),
+                },
+                "new_sql": {
+                    "type": "string",
+                    "description": (
+                        "Optional. Only for a SQL chart: the complete new SQL for the copy, which makes it a NEW "
+                        "chart with different data. Same rules as propose_sql (one SELECT, keep the {{variables}}, "
+                        "only tables from get_schema)."
+                    ),
+                },
+                "explain": {"type": "string", "description": "One short plain sentence: what the new chart shows."},
+                "is_new_chart": {
+                    "type": "boolean",
+                    "description": (
+                        "Set true when the user wants a NEW chart (not just a copy of an existing one). "
+                        "A new chart must come with new_sql, so first make sure you know what it should show."
+                    ),
+                },
+            },
+            "required": ["chart_id"],
+        },
+    },
+    {
+        "name": "propose_duplicate_dashboard",
+        "description": (
+            "Propose a full copy of the open dashboard as a NEW dashboard (with its own copies of the charts) for the user. "
+            "Nothing changes until the user approves."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {"new_name": {"type": "string", "description": "Name for the new dashboard (optional)."}},
+        },
+    },
+]

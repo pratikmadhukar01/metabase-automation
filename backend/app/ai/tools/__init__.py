@@ -1,0 +1,58 @@
+"""The tools Gemini is allowed to use. All are READ-ONLY or save a proposal; none writes to Metabase.
+
+Gemini sees TOOL_DECLARATIONS. When it asks for a tool, the backend calls run_tool(ctx, name, args).
+Ownership is enforced in every tool: a user can only reach charts on dashboards they own.
+One file per feature: charts, filters, layout, duplicate, sql.
+"""
+
+from app.ai.tools import charts, duplicate, filters, layout, sql
+from app.ai.tools.context import Context
+from app.integrations import metabase as m
+
+__all__ = ["Context", "TOOLS", "TOOL_DECLARATIONS", "run_tool"]
+
+TOOLS = {
+    "list_charts": charts.list_charts,
+    "get_chart": charts.get_chart,
+    "propose_change": charts.propose_change,
+    "get_sql": sql.get_sql,
+    "get_schema": sql.get_schema,
+    "propose_sql": sql.propose_sql,
+    "list_filters": filters.list_filters,
+    "propose_filter": filters.propose_filter,
+    "propose_layout": layout.propose_layout,
+    "propose_duplicate_chart": duplicate.propose_duplicate_chart,
+    "propose_duplicate_dashboard": duplicate.propose_duplicate_dashboard,
+}
+
+_BY_NAME = {d["name"]: d for mod in (charts, filters, layout, duplicate, sql) for d in mod.DECLARATIONS}
+# the order Gemini has always seen them in (changing it changes the prompt)
+TOOL_DECLARATIONS = [
+    _BY_NAME[name]
+    for name in (
+        "list_charts",
+        "get_chart",
+        "list_filters",
+        "propose_filter",
+        "propose_layout",
+        "propose_duplicate_chart",
+        "propose_duplicate_dashboard",
+        "get_sql",
+        "get_schema",
+        "propose_sql",
+        "propose_change",
+    )
+]
+
+
+def run_tool(ctx, name, args):
+    """Run a tool Gemini asked for. Unknown names are refused; errors go back to Gemini as text."""
+    fn = TOOLS.get(name)
+    if fn is None:
+        return {"error": f"Unknown tool '{name}'."}
+    try:
+        return fn(ctx, **(args or {}))
+    except TypeError as e:
+        return {"error": f"Bad arguments: {e}"}
+    except m.MetabaseError as e:
+        return {"error": f"Metabase error: {e}"}

@@ -65,16 +65,16 @@ Every change goes through: **preview (draft copy) -> approve or reject -> backup
 ## Safety rules (Done)
 | Rule | Where |
 |---|---|
-| Gemini can only read or propose. Only backend code writes, and only after Approve | app/ai/agent.py, app/changes/actions.py |
-| Ownership checked on every request (a user reaches only their own dashboards and charts) | app/services/service.py, app/ai/tools.py |
+| Gemini can only read or propose. Only backend code writes, and only after Approve | app/ai/agent.py, app/changes/ |
+| Ownership checked on every request (a user reaches only their own dashboards and charts) | app/services/service.py, app/ai/tools/ |
 | SQL checks: one SELECT only, no INSERT/UPDATE/DELETE/DROP/INTO, only tables already on the dashboard, no dangerous functions, `{{variables}}` kept, LIMIT capped | app/safety/sqlcheck.py |
-| SQL is test-run on the draft copy first; a failing query never reaches the user | app/changes/actions.py |
-| Stale check: Approve and Undo refuse if someone changed the item meanwhile | app/changes/actions.py, app/services/service.py |
-| A backup is saved in the database before every change; approve refuses to run without one | app/changes/actions.py, app/services/service.py |
+| SQL is test-run on the draft copy first; a failing query never reaches the user | app/changes/sql.py |
+| Stale check: Approve and Undo refuse if someone changed the item meanwhile | app/changes/, app/services/service.py |
+| A backup is saved in the database before every change; approve refuses to run without one | app/changes/, app/services/service.py |
 | Passwords hashed (PBKDF2), login lockout and chat rate limit (kept in the database), disabled users cannot sign in, chart names treated as data | app/core/security.py, app/services/service.py |
 | Every login and every change is in the audit log; every Gemini turn is traced | app/services/service.py, app/db/store.py |
 | Package versions pinned in requirements.txt | requirements.txt |
-| Gemini never gets delete, run-SQL or settings tools | app/ai/tools.py |
+| Gemini never gets delete, run-SQL or settings tools | app/ai/tools/ |
 
 ## What is remaining (Next)
 | Item | Status | Notes |
@@ -157,16 +157,21 @@ v1 baseline (cases 1-32 valid: SQL edit 2.5 calls / 6,600 tokens / 9 s), so the 
 ```
 frontend/index.html         the user interface (plain HTML/CSS/JS)
 backend/
-  app/                      the application. Layers call downward only: main -> services -> changes / ai -> integrations / db
+  app/                      the application. Each layer only calls the ones below it:
+                            main -> services -> ai -> changes -> integrations / safety / db
     main.py                 web layer (FastAPI routes), thin
     core/config.py          settings, read from .env
     core/security.py        password hashing
     services/service.py     all product rules: login, ownership, tokens, proposals, approve, undo, cleanup
-    changes/actions.py      the steps that change Metabase (preview, approve, undo); never given to Gemini
     ai/agent.py             the Gemini loop: Gemini picks tools, our backend runs them; removes ids from replies; records every step
     ai/contexts.py          what Gemini is sent, versioned (v1, v2)
-    ai/tools.py             tools Gemini may use (read or propose only)
+    ai/tools/               tools Gemini may use (read or propose only), one file per feature, plus Gemini's description of each
+                            charts.py, filters.py, layout.py, duplicate.py, sql.py; __init__.py lists them and runs them
+    changes/                the rules of each feature and the steps that change Metabase (preview, approve, undo);
+                            never given to Gemini. Same feature files as ai/tools/, plus drafts.py (preview copies).
+                            __init__.py sends each proposal to its feature
     integrations/metabase.py  Metabase REST client and token signing
+    integrations/shapes.py  what Metabase's data looks like (a chart's SQL, a dashboard's card list); no requests
     safety/sqlcheck.py      safety checks for SQL Gemini writes
     db/tables.py            the app database's tables (one place)
     db/store.py             reads and writes the app database (users, proposals, chat, audit, traces, backups, limits)

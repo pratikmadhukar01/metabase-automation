@@ -1,1 +1,60 @@
-"""The steps that change Metabase (preview, approve, undo). Never given to Gemini."""
+"""Backend-only steps that DO change Metabase. Never exposed to Gemini.
+
+preview -> (reject | approve) -> undo
+Each function works on a proposal dict and updates it in place; the caller saves it to the database.
+One file per feature (charts, filters, layout, duplicate, sql); this file sends each proposal to its feature.
+"""
+
+from app.changes import charts, duplicate, filters, layout, sql
+from app.changes.drafts import DASH_KINDS, discard_draft, no_backup
+from app.changes.filters import current_filter_text
+from app.changes.layout import LayoutValidationError, layout_matches
+
+__all__ = [
+    "DASH_KINDS",
+    "LayoutValidationError",
+    "approve",
+    "current_filter_text",
+    "discard_draft",
+    "layout_matches",
+    "preview",
+    "undo",
+]
+
+_PREVIEW = {
+    "sql": sql.preview_sql,
+    "filter": filters.preview_filter,
+    "layout": layout.preview_layout,
+    "duplicate_chart": duplicate.preview_duplicate_chart,
+    "duplicate_dashboard": duplicate.preview_duplicate_dashboard,
+}
+_APPROVE = {
+    "filter": filters.approve_filter,
+    "layout": layout.approve_layout,
+    "duplicate_chart": duplicate.approve_duplicate_chart,
+    "sql": sql.approve_sql,
+}
+_UNDO = {
+    "duplicate_chart": duplicate.undo_duplicate_chart,
+    "duplicate_dashboard": duplicate.undo_duplicate_dashboard,
+    "layout": layout.undo_layout,
+    "filter": filters.undo_filter,
+}
+
+
+def preview(p):
+    """Make the preview copy (the "After"). The live chart or dashboard is untouched."""
+    return _PREVIEW.get(p.get("kind"), charts.preview_chart)(p)
+
+
+def approve(p, backup=no_backup):
+    """Re-read the real item, save a backup with backup(name, state), then apply the change.
+    backup is given by the service (it saves to the database); without it nothing is changed."""
+    if p.get("kind") == "duplicate_dashboard":  # nothing live changes: the copy simply becomes a real dashboard
+        return duplicate.approve_duplicate_dashboard(p)
+    return _APPROVE.get(p.get("kind"), charts.approve_chart)(p, backup)
+
+
+def undo(p):
+    """Put back what approve changed (SQL changes use the chart undo)."""
+    return _UNDO.get(p.get("kind"), charts.undo_chart)(p)

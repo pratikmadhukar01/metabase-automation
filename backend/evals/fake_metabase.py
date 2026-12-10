@@ -7,8 +7,8 @@ reset() puts everything back before each case; `log` records every request.
 
 import copy
 
-from app.ai import tools
 from app.integrations import metabase as m
+from app.integrations import shapes
 
 DB = 2
 CITY_TAG = {"id": "t-city", "name": "city", "display-name": "City", "type": "text"}
@@ -252,7 +252,7 @@ def fake(method, path, **kw):
         if cid not in cards:
             raise m.MetabaseError(f"{method} {path} -> HTTP 404: Not found.")
         if len(p) > 3 and p[3] == "query":
-            sql = tools.native_sql(cards[cid])
+            sql = shapes.native_sql(cards[cid])
             cols = _columns(sql) if sql else [c["name"] for c in cards[cid]["result_metadata"]]
             return {"data": {"cols": [{"name": c} for c in cols], "rows": [[1] * len(cols)] * 4}}
         if len(p) > 3 and p[3] == "copy":

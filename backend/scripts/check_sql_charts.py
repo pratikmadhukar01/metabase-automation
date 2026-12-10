@@ -2,8 +2,8 @@
 
 import sys
 
-from app.ai import tools
 from app.integrations import metabase as m
+from app.integrations import shapes
 from app.safety import sqlcheck
 
 dash_id = int(sys.argv[1]) if len(sys.argv) > 1 else 4
@@ -12,7 +12,7 @@ for dc in m.get_dashboard(dash_id).get("dashcards", []):
     if not cid:
         continue
     card = m.get_card(cid)
-    sql = tools.native_sql(card)
+    sql = shapes.native_sql(card)
     shape = "classic" if (card.get("dataset_query") or {}).get("type") else "stages"
     print(
         f"chart {cid} {card.get('name')!r}: "

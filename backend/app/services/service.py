@@ -5,10 +5,11 @@ The web layer (app.py) only turns requests into calls to this class.
 
 import time
 
+from app import changes
 from app.ai import tools
-from app.changes import actions
 from app.core import security
 from app.integrations import metabase as m
+from app.integrations import shapes
 
 CHAT_LIMIT = 30  # chat messages per user per 10 minutes
 LOGIN_LIMIT = 5  # failed logins per username per minute, then locked for that minute
@@ -113,7 +114,7 @@ class Service:
             raise ServiceError(400, "entityId must be a number.")
         if entity_type == "dashboard":
             if not any(
-                k in actions.DASH_KINDS and i == entity_id for k, i in self.store.pending_drafts(user_id)
+                k in changes.DASH_KINDS and i == entity_id for k, i in self.store.pending_drafts(user_id)
             ):  # a draft dashboard under review
                 self.require_dashboard(user_id, entity_id)
             m.publish_dashboard(entity_id)
@@ -209,8 +210,8 @@ class Service:
         for older in self.store.pending_for(user_id, dashboard_id):
             self._close(older, "superseded")
         try:
-            actions.preview(p)
-        except tools.LayoutValidationError as e:
+            changes.preview(p)
+        except changes.LayoutValidationError as e:
             raise ServiceError(400, str(e))
         except m.QueryFailed as e:
             raise ServiceError(400, f"The new SQL does not run: {e}")
@@ -229,7 +230,7 @@ class Service:
 
     def _close(self, p, status):
         try:
-            actions.discard_draft(p)
+            changes.discard_draft(p)
         except m.MetabaseError:
             pass  # draft already gone; still close the proposal
         p["status"] = status
@@ -245,8 +246,8 @@ class Service:
     def approve(self, user_id, proposal_id):
         p = self._mine(user_id, proposal_id, {"pending"})
         try:
-            out = actions.approve(p, backup=lambda name, state: self.store.save_backup(p["id"], name, state))
-        except tools.LayoutValidationError as e:
+            out = changes.approve(p, backup=lambda name, state: self.store.save_backup(p["id"], name, state))
+        except changes.LayoutValidationError as e:
             raise ServiceError(400, str(e))
         except m.MetabaseError as e:
             raise ServiceError(502, f"Could not apply the change: {e}")
@@ -266,7 +267,7 @@ class Service:
             if p.get("kind") == "duplicate_dashboard":
                 current = p["new"]
             elif p.get("kind") in ("layout", "duplicate_chart"):
-                if not actions.layout_matches(p):
+                if not changes.layout_matches(p):
                     raise ServiceError(
                         409,
                         "This dashboard was rearranged again after your update, so Undo would overwrite "
@@ -274,9 +275,9 @@ class Service:
                     )
                 current = p["new"]
             elif p.get("kind") == "filter":
-                current = actions.current_filter_text(p)
+                current = changes.current_filter_text(p)
             elif p.get("kind") == "sql":
-                current = tools.native_sql(m.get_card(p["chart_id"]))
+                current = shapes.native_sql(m.get_card(p["chart_id"]))
             else:
                 current = m.get_card(p["chart_id"]).get(p["field"])
             if current != p["new"]:
@@ -285,8 +286,8 @@ class Service:
                     "This was changed again after your update, so Undo would overwrite "
                     "newer edits. Please change it manually.",
                 )
-            actions.undo(p)
-        except tools.LayoutValidationError as e:
+            changes.undo(p)
+        except changes.LayoutValidationError as e:
             raise ServiceError(400, str(e))
         except m.MetabaseError as e:
             raise ServiceError(502, f"Could not undo: {e}")
@@ -300,12 +301,12 @@ class Service:
     def charts(self, user_id, dashboard_id):
         """The charts on one of the user's dashboards (for the page's suggestions)."""
         self.require_dashboard(user_id, dashboard_id)
-        return tools.list_charts(self.context(user_id, [dashboard_id]), dashboard_id)["charts"]
+        return tools.charts.list_charts(self.context(user_id, [dashboard_id]), dashboard_id)["charts"]
 
     def filters(self, user_id, dashboard_id):
         """The filters on one of the user's dashboards (for the page's suggestions)."""
         self.require_dashboard(user_id, dashboard_id)
-        return tools.list_filters(self.context(user_id, [dashboard_id]), dashboard_id)["filters"]
+        return tools.filters.list_filters(self.context(user_id, [dashboard_id]), dashboard_id)["filters"]
 
     def messages(self, user_id, dashboard_id):
         """Saved chat for this dashboard, so a page reload does not lose the conversation."""

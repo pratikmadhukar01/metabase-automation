@@ -7,6 +7,8 @@ import jwt
 import requests
 from dotenv import load_dotenv
 
+from app.integrations import shapes
+
 load_dotenv()
 URL = os.environ.get("METABASE_URL", "http://localhost:3000").rstrip("/")
 API_KEY = os.environ.get("METABASE_API_KEY", "")
@@ -93,14 +95,12 @@ def update_dashboard(dashboard_id, fields):
 
 def create_dashboard_tab(dashboard_id, name, position=None):
     """Create a new tab on a Metabase dashboard first and return the created tab with its real ID."""
-    from app.ai import tools
-
     dash = get_dashboard(dashboard_id)
-    existing_tabs = tools.clean_tabs(dash.get("tabs") or [])
+    existing_tabs = shapes.clean_tabs(dash.get("tabs") or [])
     new_pos = len(existing_tabs) if position is None else position
     new_tab = {"id": -1, "name": name, "position": new_pos}
     payload = {
-        "dashcards": tools.clean_dashcards(dash.get("dashcards", [])),
+        "dashcards": shapes.clean_dashcards(dash.get("dashcards", [])),
         "tabs": existing_tabs + [new_tab],
     }
     update_dashboard(dashboard_id, payload)

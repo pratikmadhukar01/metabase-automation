@@ -1,0 +1,258 @@
+"""Dashboard layout on the 24-column grid: the grid rules, and preview -> approve -> undo."""
+
+from app.changes.drafts import _in_copy, discard_draft, no_backup
+from app.integrations import metabase as m
+from app.integrations.shapes import clean_dashcards, clean_tabs, dashcard_for_chart
+
+GRID = 24  # Metabase dashboards are 24 columns wide
+
+
+LAYOUT_ACTIONS = (
+    "move_to_top",
+    "move_up",
+    "move_down",
+    "move_left",
+    "move_right",
+    "wider",
+    "narrower",
+    "taller",
+    "shorter",
+    "full_width",
+    "remove",
+)
+
+
+class LayoutValidationError(ValueError):
+    """Raised when a dashboard layout payload has invalid tab references or card geometry."""
+
+
+def validate_dashboard_payload(dash, payload):
+    """Validate that every card and tab in `payload` is valid for `dash` before calling Metabase."""
+    dashboard_id = dash.get("id")
+    existing_tabs = dash.get("tabs") or []
+    valid_tab_ids = {t["id"] for t in existing_tabs if t.get("id") is not None}
+
+    if "tabs" in payload:
+        payload_tabs = payload.get("tabs")
+        if payload_tabs is None or not isinstance(payload_tabs, list):
+            raise LayoutValidationError(f"Dashboard {dashboard_id} tabs payload must be a list.")
+        if not existing_tabs and payload_tabs:
+            raise LayoutValidationError(
+                f"Dashboard {dashboard_id} has no tabs; cannot send non-empty tabs without creating them first."
+            )
+        for tab in payload_tabs:
+            tid = tab.get("id")
+            if tid is None or tid not in valid_tab_ids:
+                raise LayoutValidationError(
+                    f"Tab {tid} does not belong to dashboard {dashboard_id} (valid tab IDs: {sorted(valid_tab_ids)})."
+                )
+    elif existing_tabs:
+        raise LayoutValidationError(
+            f"Dashboard {dashboard_id} has existing tabs {sorted(valid_tab_ids)}; payload must include 'tabs'."
+        )
+
+    for dc in payload.get("dashcards", []):
+        card_label = dc.get("card_id") if dc.get("card_id") is not None else dc.get("id")
+        tab_id = dc.get("dashboard_tab_id")
+        if not existing_tabs:
+            if tab_id is not None:
+                raise LayoutValidationError(
+                    f"Card {card_label} references dashboard_tab_id={tab_id}, but dashboard {dashboard_id} has no tabs."
+                )
+        else:
+            if tab_id is None or tab_id not in valid_tab_ids:
+                raise LayoutValidationError(
+                    f"Card {card_label} references invalid dashboard_tab_id={tab_id} for dashboard {dashboard_id} "
+                    f"(valid tab IDs: {sorted(valid_tab_ids)})."
+                )
+        if dc.get("row", 0) < 0 or dc.get("col", 0) < 0 or dc.get("size_x", 0) < 1 or dc.get("size_y", 0) < 1:
+            raise LayoutValidationError(f"Card {card_label} has invalid grid dimensions or position.")
+        if dc["col"] + dc["size_x"] > GRID:
+            raise LayoutValidationError(f"Card {card_label} exceeds the {GRID}-column grid width.")
+
+
+def build_dashboard_layout_payload(dash, dashcards):
+    """Build and validate a complete PUT /api/dashboard/{id} layout payload preserving tabs and card settings."""
+    payload = {
+        "dashcards": clean_dashcards(dashcards),
+        "tabs": clean_tabs(dash.get("tabs") or []),
+    }
+    validate_dashboard_payload(dash, payload)
+    return payload
+
+
+def signature(dashcards):
+    """Where every card sits. Used to notice that somebody else rearranged the dashboard."""
+    return sorted([dc.get("id"), dc["row"], dc["col"], dc["size_x"], dc["size_y"]] for dc in dashcards)
+
+
+def overlaps(a, b):
+    return (
+        a["col"] < b["col"] + b["size_x"]
+        and b["col"] < a["col"] + a["size_x"]
+        and a["row"] < b["row"] + b["size_y"]
+        and b["row"] < a["row"] + a["size_y"]
+    )
+
+
+def apply_layout(dashcards, target_id, action):
+    """Return the dashboard's cards (clean copies) after one layout action on card `target_id`.
+    Other cards on the same tab stay where they are unless the moved card lands on them: then they are pushed down."""
+    cards = [dict(dc) for dc in clean_dashcards(dashcards)]
+    target = next(dc for dc in cards if dc["id"] == target_id)
+    target_tab = target.get("dashboard_tab_id")
+    others = [dc for dc in cards if dc is not target]
+    if action == "remove":
+        return others
+    same_tab_others = [o for o in others if o.get("dashboard_tab_id") == target_tab]
+    t = target
+    if action == "move_to_top":
+        t["row"], t["col"] = 0, 0
+    elif action in ("move_up", "move_down"):
+        if action == "move_up":
+            above = [
+                o
+                for o in same_tab_others
+                if o["row"] + o["size_y"] <= t["row"]
+                and o["col"] < t["col"] + t["size_x"]
+                and t["col"] < o["col"] + o["size_x"]
+            ]
+            t["row"] = max(above, key=lambda o: o["row"] + o["size_y"])["row"] if above else max(0, t["row"] - 4)
+        else:
+            below = [
+                o
+                for o in same_tab_others
+                if o["row"] >= t["row"] + t["size_y"]
+                and o["col"] < t["col"] + t["size_x"]
+                and t["col"] < o["col"] + o["size_x"]
+            ]
+            t["row"] = min(below, key=lambda o: o["row"])["row"] + 1 if below else t["row"] + 4
+    elif action == "move_left":
+        t["col"] = max(0, t["col"] - 6)
+    elif action == "move_right":
+        t["col"] = min(GRID - t["size_x"], t["col"] + 6)
+    elif action == "wider":
+        t["size_x"] = min(GRID, t["size_x"] + 4)
+        t["col"] = min(t["col"], GRID - t["size_x"])
+    elif action == "narrower":
+        t["size_x"] = max(4, t["size_x"] - 4)
+    elif action == "full_width":
+        t["col"], t["size_x"] = 0, GRID
+    elif action == "taller":
+        t["size_y"] += 2
+    elif action == "shorter":
+        t["size_y"] = max(2, t["size_y"] - 2)
+    placed = [t]
+    for o in sorted(same_tab_others, key=lambda d: (d["row"], d["col"])):
+        moved = True
+        while moved:
+            moved = False
+            for p in placed:
+                if overlaps(o, p):
+                    o["row"] = p["row"] + p["size_y"]
+                    moved = True
+        placed.append(o)
+    return cards
+
+
+def position_text(dc):
+    if dc is None:
+        return "Removed from this dashboard"
+    return f"{dc['size_x']} of {GRID} columns wide, {dc['size_y']} rows tall, at column {dc['col'] + 1}, row {dc['row'] + 1}"
+
+
+def add_dashcard(dashcards, card_id, like=None):
+    """The dashboard's cards plus one new card at the bottom (id -1 tells Metabase it is new)."""
+    cards = clean_dashcards(dashcards)
+    tab_id = (like or {}).get("dashboard_tab_id")
+    same_tab = [c for c in cards if c.get("dashboard_tab_id") == tab_id] if tab_id is not None else cards
+    bottom = max([c["row"] + c["size_y"] for c in same_tab], default=0)
+    sx = min(GRID, (like or {}).get("size_x", 12))
+    sy = (like or {}).get("size_y", 6)
+    mappings = [
+        dict(pm, card_id=card_id) for pm in (like or {}).get("parameter_mappings") or []
+    ]  # same filters as the source chart
+    new_card = {
+        "id": -1,
+        "card_id": card_id,
+        "row": bottom,
+        "col": 0,
+        "size_x": sx,
+        "size_y": sy,
+        "parameter_mappings": mappings,
+        "series": [],
+        "visualization_settings": {},
+    }
+    if tab_id is not None:
+        new_card["dashboard_tab_id"] = tab_id
+    cards.append(new_card)
+    return cards
+
+
+def preview_layout(p):
+    """Copy the dashboard, then rearrange the COPY. The live dashboard is untouched."""
+    live = m.get_dashboard(p["dashboard_id"])
+    live_target = dashcard_for_chart(live, p["chart_id"])
+    if live_target is None:
+        raise m.MetabaseError("That chart is no longer on the dashboard.")
+    # Validate tabs & geometry on the live dashboard before creating a draft in Metabase
+    build_dashboard_layout_payload(live, apply_layout(live["dashcards"], live_target["id"], p["layout_action"]))
+    draft = m.copy_dashboard(p["dashboard_id"], f"[Draft] {live.get('name', 'Dashboard')}")
+    p["draft_id"] = draft["id"]
+    p["draft_deep"] = bool(draft.get("deep_copy"))
+    try:
+        copy = m.get_dashboard(draft["id"])
+        target = _in_copy(live, copy, p["chart_id"])
+        moved = apply_layout(copy["dashcards"], target["id"], p["layout_action"])
+        payload = build_dashboard_layout_payload(copy, moved)
+        m.update_dashboard(draft["id"], payload)
+        m.publish_dashboard(draft["id"])
+    except Exception:
+        discard_draft(p)
+        raise
+    return {"draft_id": draft["id"]}
+
+
+def approve_layout(p, backup=no_backup):
+    fresh = m.get_dashboard(p["dashboard_id"])
+    if signature(fresh["dashcards"]) != p["old_sig"]:
+        return {
+            "status": "stale",
+            "message": "The dashboard layout was changed by someone else since the proposal. Please ask again.",
+        }
+    target = dashcard_for_chart(fresh, p["chart_id"])
+    if target is None:
+        return {"status": "stale", "message": "That chart is no longer on the dashboard."}
+    moved = apply_layout(fresh["dashcards"], target["id"], p["layout_action"])
+    payload = build_dashboard_layout_payload(fresh, moved)
+    p["before_state"] = {
+        "dashcards": clean_dashcards(fresh["dashcards"]),
+        "tabs": clean_tabs(fresh.get("tabs") or []),
+        "after_sig": signature(moved),
+    }
+    backup_id = backup(f"layout_{p['dashboard_id']}", p["before_state"])
+    m.update_dashboard(p["dashboard_id"], payload)
+    discard_draft(p)
+    p["status"] = "applied"
+    return {"status": "applied", "backup_id": backup_id}
+
+
+def layout_matches(p):
+    """True while the dashboard is still exactly as our approved change left it (so Undo is safe)."""
+    return signature(m.get_dashboard(p["dashboard_id"])["dashcards"]) == p["before_state"]["after_sig"]
+
+
+def undo_layout(p):
+    """Put the saved cards back. A card that was removed no longer has its id, so it is re-added with a new one."""
+    fresh = m.get_dashboard(p["dashboard_id"])
+    current_ids = {dc["id"] for dc in fresh["dashcards"]}
+    restored, fresh_id = [], -1
+    for dc in p["before_state"]["dashcards"]:
+        dc = dict(dc)
+        if dc["id"] not in current_ids:
+            dc["id"], fresh_id = fresh_id, fresh_id - 1
+        restored.append(dc)
+    payload = build_dashboard_layout_payload(fresh, restored)
+    m.update_dashboard(p["dashboard_id"], payload)
+    p["status"] = "undone"
+    return {"status": "undone"}

@@ -39,7 +39,7 @@ and only after **Approve** is it applied. A backup is saved first and **Undo** r
 - **History** shows every change made.
 
 **Help**
-- Ask "**What can you do?**", or open the **What I can do** list.
+- Ask "**What can you do?**", or click **Help** in the top bar.
 
 **Not possible yet**
 - Delete a chart completely
@@ -90,12 +90,12 @@ SELECT created_at, outcome, latency_ms, message, error FROM agent_traces ORDER B
 `scripts/import_sqlite.py` copied the old `app.db` and `backups/` folder in once (2026-12-10). Both can be deleted when you are happy.
 
 ## Demo script (5 minutes)
-1. Sign in as alice. The page shows only her dashboards, full width. Click **Ask AI** (bottom right) to open the chat drawer.
+1. Sign in as alice. The page shows only her dashboards, full width. Click **Ask AI** (top right) to open the assistant beside the dashboard.
 2. Ask: **"Change Monthly Revenue Trend to a line chart"** -> review screen -> Approve -> Undo.
 3. Ask: **"Set the City filter to Mumbai"** -> compare two dashboards -> Reject.
 4. Ask: **"In Sales by Payment Mode show only the top 5"** -> SQL diff (green = added, red = removed) -> Approve.
 5. Ask: **"Add a new chart with the count of payment modes"** -> new chart appears on the dashboard, same filters.
-6. Open **History** to show every change and the Undo button; open **What I can do** to show the full list.
+6. Open **History** to show every change and the Undo button; open **Help** to show the full list.
 
 ## What users can change (Done)
 | Area | What they can ask for | Example | Test |
@@ -108,7 +108,7 @@ SELECT created_at, outcome, latency_ms, message, error FROM agent_traces ORDER B
 | Copy a dashboard | Full copy as a new dashboard | "Make a copy of this dashboard" | test_duplicate |
 | Chart data (SQL charts) | Top N, grouping, extra columns, what is counted | "Show only the top 5 payment modes" | test_sql |
 | New chart | Copy of a SQL chart with new SQL and title; wired to the same filters | "Add a chart with count of payment modes" | test_sql |
-| Full-width dashboard UI | Chat is a drawer (Ask AI button), so the dashboard keeps its real layout. Filter, layout and copy previews use a **Now / After** switch at full width | (manual) |
+| Dashboard-first UI | One slim top bar; the dashboard fills the rest. The assistant, History and Help open in a side panel beside it. Review is a full-screen view with Approve / Reject always visible; dashboard previews use a **Now / After** switch | (manual) |
 | Dashboards with Dashboard Questions | Previews use a full draft copy automatically | (no change for the user) | test_sql |
 
 Every change goes through: **preview (draft copy) -> approve or reject -> backup -> undo**. Abandoned drafts are deleted after 60 minutes.

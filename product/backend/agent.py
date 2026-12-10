@@ -90,6 +90,17 @@ def _clean(text, limit=80):
     return re.sub(r"\s+", " ", str(text if text is not None else "")).strip()[:limit]
 
 
+_ID_IN_PARENS = re.compile(r"\s*\((?:chart\s+)?id[:\s#]*\d+\)", re.I)
+_ID_REF = re.compile(r"\b(?:chart\s+)?id[:\s#]*(\d+)\b", re.I)
+
+
+def scrub_reply(text, charts):
+    """Output guardrail: users never see internal ids. "(id 43)" is dropped; "chart id 43" becomes the chart's name."""
+    names = {c["id"]: _clean(c["name"]) for c in charts}
+    text = _ID_IN_PARENS.sub("", text or "")
+    return _ID_REF.sub(lambda mt: f'"{names[int(mt.group(1))]}"' if int(mt.group(1)) in names else "that chart", text)
+
+
 def system_prompt(dashboard_name, charts):
     lines = [f'- id {c["id"]}: "{_clean(c["name"])}" ({_clean(c["display"], 20)}), '
              f'description: {_clean(c["description"], 120) or "none"}' for c in charts]
@@ -106,6 +117,8 @@ What you can do:
 
 How to work:
 - The charts on this dashboard are listed below. Use them to find the chart the user means. If more than one chart could match, or the request is unclear, ask ONE short question instead of guessing.
+- If the message says "it" or "this chart" without naming a chart, and the earlier messages do not make clear which chart, ask which chart they mean. Never pick one yourself.
+- You cannot see the data itself (no numbers, no rows). If the user asks a question about the data (for example "which city sold most?"), say you cannot look up numbers, point to the chart that shows it, and OFFER to add a chart for it. Do not create the chart unless they ask for it.
 - Use get_chart if you need a chart's current values.
 - When the request is clear, call the matching propose tool (propose_change for type, title or description). Never say a change has been made; only the user can approve it.
 - If the user asks for something you cannot do (adding new filters, creating a brand new dashboard from scratch, deleting a chart everywhere, changing the data of query-builder charts, deleting, creating, other dashboards), say so briefly and say what you can do instead.
@@ -169,10 +182,11 @@ class Agent:
         charts = tools.list_charts(ctx, dashboard_id)["charts"]
         session = self.model.start(system_prompt(name, charts), _history(service, user_id, dashboard_id))
         turn = session.first()
+        steps = []                                               # every tool call, for evals and (later) traces
         for _ in range(MAX_STEPS):
             if not turn.calls:
-                return {"reply": turn.text or "Sorry, I did not catch that. Could you say it another way?",
-                        "proposal": None}
+                return {"reply": scrub_reply(turn.text, charts) or "Sorry, I did not catch that. Could you say it another way?",
+                        "proposal": None, "steps": steps}
             results = []
             for call in turn.calls:
                 args = _clean_args(call["args"])
@@ -182,14 +196,19 @@ class Agent:
                     try:
                         p = PROPOSERS[call["name"]](service, user_id, dashboard_id, args, message)
                     except ServiceError as e:                      # tell Gemini why, so it can ask the user or fix it
+                        steps.append({"tool": call["name"], "args": args, "error": e.message})
                         results.append({"name": call["name"], "response": {"error": e.message}})
                         continue
+                    steps.append({"tool": call["name"], "args": args, "error": None})
                     return {"reply": f"I've prepared a preview. {public(p)['summary'].rstrip('. ')}. "
                                      "Compare Before and After, then Approve or Reject.",
-                            "proposal": p}
-                results.append({"name": call["name"], "response": tools.run_tool(ctx, call["name"], args)})
+                            "proposal": p, "steps": steps}
+                response = tools.run_tool(ctx, call["name"], args)
+                steps.append({"tool": call["name"], "args": args, "error": response.get("error")})
+                results.append({"name": call["name"], "response": response})
             turn = session.send_results(results)
-        return {"reply": "Sorry, I could not work that out. Please try asking in a simpler way.", "proposal": None}
+        return {"reply": "Sorry, I could not work that out. Please try asking in a simpler way.", "proposal": None,
+                "steps": steps}
 
 
 # ---------------------------------------------------------------- entry point used by the web app

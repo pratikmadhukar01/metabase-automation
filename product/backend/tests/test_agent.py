@@ -141,6 +141,15 @@ def main():
     except ServiceError as e:
         assert e.status == 429
     print("11 service saves messages and returns the proposal; chat rate limit works")
+    # 12. output guardrail: internal ids never reach the user
+    out, _ = run([Turn(text="See Monthly Revenue Trend (id 41), or chart id 42.")])
+    assert "id" not in out["reply"].lower() and '"Sales by Payment Mode"' in out["reply"]
+    print("12 chart ids in Gemini's reply are removed or replaced by the chart name")
+
+    # 13. every tool call is recorded in steps
+    out, _ = run([call("get_chart", chart_id=41), call("propose_change", chart_id=41, field="name", new_value="Trend")])
+    assert [s["tool"] for s in out["steps"]] == ["get_chart", "propose_change"] and out["steps"][1]["error"] is None
+    print("13 steps record every tool call")
     print("\nALL AGENT TESTS PASSED")
 
 

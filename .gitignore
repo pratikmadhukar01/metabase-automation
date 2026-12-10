@@ -13,3 +13,6 @@ venv/
 __pycache__/
 *.pyc
 .pytest_cache/
+
+# eval results (local)
+product/backend/evals/results/

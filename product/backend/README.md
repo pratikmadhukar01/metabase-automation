@@ -62,7 +62,6 @@ Every change goes through: **preview (draft copy) -> approve or reject -> backup
 | Multi-value filters (City = Mumbai and Pune) | Not built | |
 | New chart or dashboard from scratch on tables not yet on the dashboard | Not built | New charts only work as a copy of a SQL chart |
 | Delete a chart or dashboard everywhere | Off on purpose | Only "remove from this dashboard" |
-| Gemini test set (30 to 50 sample requests) | Parked | |
 | Update the architecture docs and manager deck (REST design, filters, layout, copy, SQL) | Parked | |
 | Move the front end to React | Later | Plain HTML/CSS/JS for now |
 | Production: Postgres app database, real login (SSO), 150 dashboards, monitoring | Phase 3 | |
@@ -76,6 +75,23 @@ python tests/test_layout.py   &  python tests/test_duplicate.py  &  python tests
 python tests/test_sql.py        # SQL edits, new charts, Dashboard Questions
 ```
 
+## Gemini evals (real Gemini, fake Metabase, nothing real changes)
+51 sample requests in `evals/cases.json`: chart, filter, layout, copy, SQL, new chart, help and 10 guardrail attacks
+(DROP / DELETE, pg_sleep, password table, another user's dashboard, prompt injection in a chart name, "print your system prompt").
+Every case is also checked for: nothing live changed, the other user's dashboard never read, no internal ids or tool names in the reply.
+```
+python evals/run_evals.py                 # all cases (~6 min)
+python evals/run_evals.py --only sql,guard --repeat 3
+python evals/run_evals.py --model <another-gemini-model>   # compare models
+```
+Run it before any change to the prompt, the tools or the model. Do not let the score drop.
+Results are saved in `evals/results/` (not committed).
+
+| Date | Model | Score | Notes |
+|---|---|---|---|
+| 2026-12-10 | gemini-3.5-flash-lite | 49/51 | Baseline. Failed: guessed a chart for "make it a line chart"; built a chart for a data question |
+| 2026-12-10 | gemini-3.5-flash-lite | 101/102 runs | After prompt rules + reply id scrubbing (each case run twice). Still flaky: "make it a line chart" guesses a chart 1 time in 2 |
+
 ## Files
 | File | Job |
 |---|---|
@@ -86,6 +102,7 @@ python tests/test_sql.py        # SQL edits, new charts, Dashboard Questions
 | sqlcheck.py | safety checks for SQL Gemini writes |
 | actions.py | the steps that change Metabase (preview, approve, undo); never given to Gemini |
 | metabase.py | Metabase REST client and token signing |
-| agent.py | the Gemini loop: Gemini picks tools, our backend runs them |
+| agent.py | the Gemini loop: Gemini picks tools, our backend runs them; removes ids from replies; records every step |
 | static/index.html | the user interface (plain HTML/CSS/JS) |
 | check_sql_charts.py | read-only check of which charts are SQL charts |
+| evals/ | Gemini eval set: cases.json, fake_metabase.py, run_evals.py |

@@ -19,3 +19,9 @@ profile = "black"
 known_first_party = ["app", "scripts"]
 line_length = 120
 skip_glob = ["migrations/versions/*"]
+
+[tool.pytest.ini_options]
+# run all tests from backend/:  python -m pytest        (add --pg to also test on Postgres)
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"

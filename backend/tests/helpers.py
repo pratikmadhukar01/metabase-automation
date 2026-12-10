@@ -1,0 +1,44 @@
+"""Small helpers shared by the tests."""
+
+import pytest
+
+from app.ai.agent import Agent, Turn
+from app.services.service import ServiceError
+
+
+def expect(status, fn, *args, **kwargs):
+    """Call fn and check it is refused with this HTTP-style status. Returns the error message."""
+    with pytest.raises(ServiceError) as caught:
+        fn(*args, **kwargs)
+    assert caught.value.status == status, f"expected {status}, got {caught.value.status}: {caught.value.message}"
+    return caught.value.message
+
+
+class FakeModel:
+    """A scripted stand-in for Gemini: plays its turns in order and records what it was sent."""
+
+    def __init__(self, script):
+        self.script, self.system, self.history, self.declarations, self.results = list(script), None, None, None, []
+
+    def start(self, system, history, declarations=None):
+        self.system, self.history, self.declarations = system, history, declarations
+        return self
+
+    def first(self):
+        return self.script.pop(0)
+
+    def send_results(self, results):
+        self.results.append(results)
+        return self.script.pop(0)
+
+
+def call(name, **args):
+    """A model turn that calls one tool."""
+    return Turn(calls=[{"name": name, "args": args}])
+
+
+def run_agent(svc, store, user, dashboard_id, script, message="hi", version=None):
+    """One chat turn through the real agent loop with a scripted model. Returns (result, model)."""
+    store.add_message(user, dashboard_id, "user", message)
+    model = FakeModel(script)
+    return Agent(model, version).handle(svc, user, dashboard_id, message), model

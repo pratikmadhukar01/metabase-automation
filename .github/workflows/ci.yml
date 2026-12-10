@@ -41,4 +41,4 @@ jobs:
       - name: Code checks (flake8)
         run: python -m flake8 .
       - name: Tests (SQLite and Postgres)
-        run: python tests/run_all.py --pg
+        run: python -m pytest --pg

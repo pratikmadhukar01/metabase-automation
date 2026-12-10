@@ -96,8 +96,20 @@ Every change goes through: **preview (draft copy) -> approve or reject -> backup
 
 ## Run the tests (no Metabase or Gemini needed)
 ```
-python tests/run_all.py          # every test file; add --pg to also test on Postgres (database assistant_app_test)
-python tests/test_sql.py         # or one file on its own
+python -m pytest                       # all tests (about 15 s); add --pg to also test on Postgres (assistant_app_test)
+python -m pytest tests/test_sql.py     # one file
+python -m pytest -k undo               # only tests with "undo" in their name
+```
+Every test starts fresh: its own empty database and its own fake Metabase, so tests never depend on each other.
+Tests never reach the real Gemini (a guard in `tests/conftest.py` fails any test that tries).
+How the tests are organised:
+```
+tests/conftest.py    shared setup: users alice and bob, the database, the standard fake Metabase
+tests/fakes.py       ONE fake Metabase class; each test file passes in its own small sample data
+                     (test_contexts uses the realistic eval sample in evals/fake_metabase.py)
+tests/helpers.py     expect() for refusals, FakeModel (a scripted stand-in for Gemini)
+tests/test_*.py      one file per feature: flow (chart changes), filters, layout, duplicate, sql, agent, contexts,
+                     store_history (database, audit, traces)
 ```
 
 ## Code style and automatic checks
@@ -106,7 +118,7 @@ Install the developer tools once: `python -m pip install -r requirements-dev.txt
 python -m black .        # formats the code (never format by hand)
 python -m isort .        # sorts the imports
 python -m flake8 .       # finds mistakes: unused imports, undefined names, risky patterns
-python tests/run_all.py
+python -m pytest
 ```
 GitHub runs the same checks and all tests (with its own throwaway Postgres) on every push: see the **Actions** tab, or
 `.github/workflows/ci.yml`. Settings live in `pyproject.toml` (black, isort) and `.flake8`.
@@ -160,7 +172,7 @@ backend/
     db/store.py             reads and writes the app database (users, proposals, chat, audit, traces, backups, limits)
   scripts/                  one-off tools: seed (users), import_sqlite (one-time copy), check_sql_charts (read-only)
   migrations/, alembic.ini  database migrations (python -m alembic upgrade head)
-  tests/                    tests with a fake Metabase; tests/run_all.py runs them all
+  tests/                    tests (python -m pytest), all with a fake Metabase
   evals/                    Gemini eval set: cases.json, fake_metabase.py, run_evals.py
   pyproject.toml, .flake8, requirements-dev.txt   code style and developer tools
 ```

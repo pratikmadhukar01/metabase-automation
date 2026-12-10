@@ -13,6 +13,7 @@ All Gemini-specific code is in GeminiModel, so the loop can be tested with a fak
 import logging
 import os
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -24,6 +25,52 @@ from app.services.service import Service, ServiceError, public
 log = logging.getLogger(__name__)
 
 MAX_STEPS = 6  # most tool round-trips for one message
+TURN_SECONDS = 45  # most time one chat message may wait for Gemini, retries included (GEMINI_TIMEOUT in .env)
+RETRY_DELAYS = (2, 5)  # seconds to wait before each retry when Gemini is busy or slow
+
+
+class ModelUnavailable(Exception):
+    """Gemini could not answer. user_message is safe to show; the exception text is for logs and traces."""
+
+    kind = "unavailable"
+    user_message = "The assistant is temporarily unavailable. Please try again in a moment."
+
+
+class ModelBusy(ModelUnavailable):
+    kind = "busy"
+    user_message = "The AI is very busy right now. Please try again in a minute."
+
+
+class ModelQuota(ModelUnavailable):
+    kind = "quota"
+    user_message = "The AI usage limit has been reached for now. Please try again later."
+
+
+class ModelTimeout(ModelUnavailable):
+    kind = "timeout"
+    user_message = "The AI took too long to answer. Please try again."
+
+
+def classify(error: Exception) -> ModelUnavailable | None:
+    """Turn a Gemini library error into one of ours, or None if it is something else (a bug, a bad key...)."""
+    from google.genai import errors
+
+    try:
+        import httpx
+
+        timeouts: tuple[type[Exception], ...] = (httpx.TimeoutException, TimeoutError)
+    except ImportError:
+        timeouts = (TimeoutError,)
+    text = f"{type(error).__name__}: {str(error)[:300]}"
+    if isinstance(error, ModelUnavailable):
+        return error
+    if isinstance(error, timeouts):
+        return ModelTimeout(text)
+    if isinstance(error, errors.ServerError):  # 500, 503 "high demand", ...
+        return ModelBusy(text)
+    if isinstance(error, errors.ClientError) and error.code == 429:
+        return ModelQuota(text)
+    return None
 
 
 @dataclass
@@ -63,8 +110,9 @@ class GeminiModel:
         from google.genai import types
 
         self.types = types
-        self.client = genai.Client(api_key=api_key)
+        self.client = genai.Client(api_key=api_key)  # the library's own retries stay off: we retry below, on a deadline
         self.model = model
+        self.turn_seconds = float(os.environ.get("GEMINI_TIMEOUT") or TURN_SECONDS)
 
     def start(self, system: str, history: list[tuple[str, str]], declarations: list[JsonDict]) -> "GeminiSession":
         return GeminiSession(self, system, history, declarations)
@@ -84,11 +132,33 @@ class GeminiSession:
             temperature=0.2,
             automatic_function_calling=t.AutomaticFunctionCallingConfig(disable=True),  # we run the tools ourselves
         )
+        self.deadline = time.monotonic() + owner.turn_seconds  # one session = one chat message
+
+    def _generate(self) -> Any:
+        """One call to Gemini, never past the deadline. Busy or slow answers are retried while time is left."""
+        for attempt in range(len(RETRY_DELAYS) + 1):
+            left = self.deadline - time.monotonic()
+            if left < 1:
+                raise ModelTimeout(f"no time left for Gemini (attempt {attempt + 1})")
+            config = self.config.model_copy(update={"http_options": self.t.HttpOptions(timeout=int(left * 1000))})
+            try:
+                return self.owner.client.models.generate_content(
+                    model=self.owner.model, contents=self.contents, config=config
+                )
+            except Exception as e:
+                err = classify(e)
+                if err is None:
+                    raise
+                retryable = isinstance(err, (ModelBusy, ModelTimeout)) and attempt < len(RETRY_DELAYS)
+                wait = RETRY_DELAYS[attempt] if retryable else 0
+                if not retryable or self.deadline - time.monotonic() < wait + 3:
+                    raise err from e
+                log.info("Gemini %s, retrying in %ss: %s", err.kind, wait, err)
+                time.sleep(wait)
+        raise ModelTimeout("Gemini retries used up")
 
     def _ask(self) -> Turn:
-        resp = self.owner.client.models.generate_content(
-            model=self.owner.model, contents=self.contents, config=self.config
-        )
+        resp = self._generate()
         um = getattr(resp, "usage_metadata", None)
         usage = {
             "input": getattr(um, "prompt_token_count", 0) or 0,
@@ -266,7 +336,24 @@ def handle(service: Service, user_id: int, dashboard_id: int, message: str) -> J
             "error": f"Metabase: {str(e)[:500]}",
             "model": model,
         }
-    except Exception as e:  # model down, quota, bad reply...
+    except ModelUnavailable as e:  # busy, out of quota, too slow: expected now and then, no traceback needed
+        log.warning("chat turn failed: Gemini %s: %s", e.kind, e)
+        return {
+            "reply": e.user_message,
+            "proposal": None,
+            "error": f"{e.kind}: {str(e)[:500]}",
+            "model": model,
+        }
+    except Exception as e:  # a bad key, a bad reply, a bug...
+        err = classify(e)
+        if err is not None:
+            log.warning("chat turn failed: Gemini %s: %s", err.kind, err)
+            return {
+                "reply": err.user_message,
+                "proposal": None,
+                "error": f"{err.kind}: {str(err)[:500]}",
+                "model": model,
+            }
         log.exception("chat turn failed: %s", type(e).__name__)
         return {
             "reply": "The assistant is temporarily unavailable. Please try again in a moment.",

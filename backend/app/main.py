@@ -1,6 +1,7 @@
 """Web layer (FastAPI). Thin on purpose: every rule lives in service.py.
 
-Run from backend/:  uvicorn app.main:app --reload        then open http://localhost:8000
+Run from backend/:  python -m uvicorn app.main:app --reload --timeout-graceful-shutdown 5
+then open http://localhost:8000
 """
 
 import asyncio

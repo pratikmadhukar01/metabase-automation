@@ -84,3 +84,10 @@ type are kept out, so logs can be shared for debugging safely. Chat text stays o
 **Why:** `.env`, `app.db`, `backups/` and `venv/` are never committed. One developer works on this repository,
 so changes are pushed directly to `main` (no branches or pull requests). GitHub Actions still checks every push.
 **Cost:** if more people join, switch to pull requests with required checks.
+
+### 16. Every Gemini call has a deadline; busy and slow answers are retried
+**Why:** free Gemini models are often overloaded ("503 high demand"). Without a time limit a chat message waited
+forever, and the server could not even shut down. Now one message waits at most `GEMINI_TIMEOUT` seconds (45),
+busy or slow answers are retried twice within that time, quota errors are not retried, and the user gets a
+plain message saying which one happened.
+**Cost:** on a bad day a user waits up to 45 seconds before being told to try again. Next step: a fallback model.

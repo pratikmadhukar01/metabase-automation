@@ -22,7 +22,8 @@ All commands run from the `backend/` folder.
    Keep secrets only in `.env` (never in code, chat or git).
 3. `python -m alembic upgrade head` (creates or updates the app's tables in Postgres; safe to run again)
 4. `python -m scripts.seed` (creates the demo users alice and bob; passwords are shown once)
-5. `uvicorn app.main:app --reload`, then open http://localhost:8000
+5. `python -m uvicorn app.main:app --reload --timeout-graceful-shutdown 5`, then open http://localhost:8000
+   (`--timeout-graceful-shutdown 5`: Ctrl+C stops the server within seconds instead of waiting for open requests)
 6. Check a SQL chart can be read: `python -m scripts.check_sql_charts 4` (read-only)
 
 ## Database (Postgres)
@@ -135,6 +136,12 @@ GitHub runs the same checks and all tests (with its own throwaway Postgres) on e
 Type hints: every function in `app/` says what it takes and returns, for example
 `def approve(self, user_id: int, proposal_id: str) -> Proposal`. The common data shapes have names in
 `app/core/types.py`: `JsonDict` (JSON from Metabase), `Proposal` (a change), `ToolResult`, `BackupFn`.
+
+## When Gemini is busy, out of quota or slow
+One chat message waits at most `GEMINI_TIMEOUT` seconds (default 45) for Gemini, retries included.
+"Busy" (503) and slow answers are retried twice (after 2 s and 5 s) while time is left; a quota error (429) is not.
+The user then gets a clear message ("The AI is very busy right now...", "usage limit reached", "took too long"),
+and the trace's `error` starts with `busy:`, `quota:` or `timeout:`. Code: `app/ai/agent.py` (`GeminiSession._generate`).
 
 ## Logs
 The app writes one line per event to the console where it runs, for example:

@@ -151,6 +151,30 @@ class Service:
     def dashboards(self, user_id: int) -> list[JsonDict]:
         return self.store.user_dashboards(user_id)
 
+    def visible_dashboards(self, user_id: int) -> list[JsonDict]:
+        """The user's dashboards that still exist in Metabase (what the screen shows).
+        Deleted for good in Metabase: taken off the user's list. In Metabase's trash: hidden, and back if restored.
+        If Metabase cannot be asked, nothing is hidden or removed (an outage must not empty anyone's list)."""
+        mine = self.dashboards(user_id)
+        try:
+            alive = {d["id"] for d in m.mb("GET", "/api/dashboard/") if not d.get("archived")}
+        except m.MetabaseError as e:
+            log.warning("could not check which dashboards still exist: %s", e)
+            return mine
+        out = []
+        for d in mine:
+            if d["id"] in alive:
+                out.append(d)
+                continue
+            try:
+                m.get_dashboard(d["id"])  # still there: in the trash, so only hidden
+            except m.MetabaseError as e:
+                if "404" in str(e):
+                    self.store.remove_dashboard(user_id, d["id"])
+                    self.store.audit("dashboard_gone", user_id, d["id"], details={"name": d["name"]})
+                    log.info("dashboard %s was deleted in Metabase: removed from user %s", d["id"], user_id)
+        return out
+
     def require_dashboard(self, user_id: int, dashboard_id: int) -> None:
         if not self.store.owns_dashboard(user_id, dashboard_id):
             raise ServiceError(403, "You do not have access to that dashboard.")

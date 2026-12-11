@@ -106,6 +106,8 @@ class FakeMetabase:
             return copy.deepcopy(new)
         if p[1] == "card":
             return self._card(method, int(p[2]), p[3] if len(p) > 3 else None, j)
+        if p[1] == "dashboard" and len(p) == 2 and method == "GET":  # the list (like Metabase: not in the trash)
+            return [{"id": d["id"], "name": d.get("name")} for d in self.dashboards.values() if not d.get("archived")]
         if p[1] == "dashboard":
             return self._dashboard(method, int(p[2]), p[3:], j)
         raise m.MetabaseError(f"{method} {path} -> HTTP 404: the fake does not know this endpoint")

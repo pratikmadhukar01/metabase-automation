@@ -141,3 +141,24 @@ def test_chat_is_saved_and_foreign_or_empty_requests_refused(svc, store, sales, 
     expect(403, svc.charts, alice, 6)
     assert [x["role"] for x in svc.messages(alice, 4)][:2] == ["user", "assistant"]
     expect(403, svc.messages, alice, 6)
+
+
+def test_dashboards_deleted_or_trashed_in_metabase_disappear(svc, store, sales, alice):
+    store.add_dashboard(alice, 7, "Gone for good")
+    store.add_dashboard(alice, 8, "In the trash")
+    sales.dashboards[8] = {"id": 8, "name": "In the trash", "archived": True, "parameters": [], "dashcards": []}
+    assert [d["id"] for d in svc.visible_dashboards(alice)] == [4]
+    assert {d["id"] for d in store.user_dashboards(alice)} == {4, 8}  # deleted: off the list; trashed: kept
+    sales.dashboards[8]["archived"] = False  # restored from the trash
+    assert {d["id"] for d in svc.visible_dashboards(alice)} == {4, 8}
+
+
+def test_a_metabase_outage_hides_nothing(svc, store, sales, alice, monkeypatch):
+    store.add_dashboard(alice, 7, "Unknown")
+
+    def down(*a, **k):
+        raise m.MetabaseError("GET /api/dashboard/ -> connection refused")
+
+    monkeypatch.setattr(m, "mb", down)
+    assert {d["id"] for d in svc.visible_dashboards(alice)} == {4, 7}
+    assert {d["id"] for d in store.user_dashboards(alice)} == {4, 7}

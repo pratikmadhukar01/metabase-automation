@@ -149,7 +149,7 @@ def logout(request: Request) -> JsonDict:
 
 @app.get("/api/me")
 def me(user: JsonDict = Depends(current_user)) -> JsonDict:
-    return {"username": user["username"], "dashboards": service.dashboards(user["id"])}
+    return {"username": user["username"], "dashboards": service.visible_dashboards(user["id"])}
 
 
 @app.post("/api/embed/token")

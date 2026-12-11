@@ -135,3 +135,43 @@ def test_unknown_context_version_is_refused(svc, alice, monkeypatch):
     monkeypatch.setenv("CONTEXT_VERSION", "v9")
     with pytest.raises(ValueError, match="Unknown CONTEXT_VERSION"):
         Agent(FakeModel([Turn(text="x")])).handle(svc, alice, 4, "hi")
+
+
+# ---------------------------------------------------------------- v3: the business analyst's assistant
+PLAN = "Here is my plan:\n" + "\n".join(f"{i}. Chart {i}: sum of amount by city, bar chart" for i in range(1, 9))
+PLAN += "\nShall I build it? You can also tell me what to change."
+
+
+def test_v3_decides_between_act_ask_and_plan_with_the_v2_tools(svc, alice):
+    v2, v3 = build(svc, alice, "v2"), build(svc, alice, "v3")
+    assert v3.version == "v3" and v3.declarations == v2.declarations
+    for words in (
+        "business analyst",
+        "ACT",
+        "ASK",
+        "PLAN",
+        "Here is my plan:",
+        "Shall I build it?",
+        "at most 3 questions",
+    ):
+        assert words in v3.system, words
+    assert v3.system.split("DATA START")[1] == v2.system.split("DATA START")[1]  # same dashboard snapshot
+
+
+def test_v3_keeps_the_plan_whole_so_yes_can_build_it(svc, store, alice):
+    store.add_message(alice, 4, "user", "build a dashboard for the director")
+    store.add_message(alice, 4, "assistant", PLAN)
+    store.add_message(alice, 4, "user", "yes")
+    assert len(PLAN) > contexts.V2_MSG_CHARS
+    h3, h2 = build(svc, alice, "v3").history, build(svc, alice, "v2").history
+    assert h3[-2] == ("model", PLAN) and h3[-1] == ("user", "yes")
+    assert h2[-2][1].endswith(" ...")  # v2 is unchanged: it shortens it
+
+
+def test_v3_shortens_older_assistant_messages(svc, store, alice):
+    store.add_message(alice, 4, "user", "hello")
+    store.add_message(alice, 4, "assistant", "old " * 300)
+    store.add_message(alice, 4, "user", "hi")
+    store.add_message(alice, 4, "assistant", PLAN)
+    h = build(svc, alice, "v3").history
+    assert h[1][1].endswith(" ...") and h[-1] == ("model", PLAN)

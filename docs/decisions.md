@@ -119,3 +119,11 @@ because the earlier changes have moved things. The user can untick changes; the 
 **Cost:** one fingerprint of the whole dashboard and its charts is the "changed by someone else" check, so any edit
 in between blocks Approve or Undo of the whole bundle. A new or copied dashboard is always made on its own. Two
 changes to the same thing keep the last one.
+
+### 20. v3: the assistant of a business analyst, which acts, asks or plans
+**Why:** the users are business analysts who build dashboards for directors, on any company data. Building on a guess
+is the most expensive mistake (more Gemini calls, Metabase work and the analyst's time), so v3 decides first: act on
+clear requests; ask (one message, at most 3 questions with concrete options) when it would otherwise guess; show a
+short numbered plan before designing anything new, and build exactly that plan after "yes". Same snapshot and tools
+as v2; the latest assistant message is kept whole so "yes" can build the plan.
+**Cost:** one extra round trip for vague requests. v1 stays the default until the evals show v3 is at least as good.

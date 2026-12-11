@@ -241,8 +241,9 @@ Gemini calls and the tokens used, so versions can be compared on real traffic to
 |---|---|---|
 | v1 | Long rules + chart names, 11 tools, last 10 raw messages. Gemini fetches SQL, columns, filters with extra calls | ~2,500 tokens, 3-5 calls for SQL / new charts |
 | v2 | Short fixed rules (cacheable), a DATA block (charts with SQL/query-builder kind, columns, linked filters, position; filters with values; tables; SQL), RECENT CHANGES with their result (approved / rejected / undone), last 6 short messages, 16 tools | ~1,850 tokens, aims at 1 call |
+| v3 | A business analyst's assistant for any data. Same snapshot and tools as v2, plus a rule to **act, ask or plan**: act on clear requests; ask (at most 3 questions, with options) when it would guess; show a numbered plan before designing something new and build only after "yes". The latest assistant message (a plan) is kept whole | like v2, plus a little for the plan |
 
-Compare: `python evals/run_evals.py --context v1` and `--context v2` (the report shows calls, tokens and seconds per category).
+Compare: `python evals/run_evals.py --context v1`, `--context v2` and `--context v3` (the report shows calls, tokens and seconds per category).
 Switch only if v2 scores at least as well. Status 2026-12-10: v2 built and unit-tested; the Gemini key ran out of quota during the
 v1 baseline (cases 1-32 valid: SQL edit 2.5 calls / 6,600 tokens / 9 s), so the v1-vs-v2 comparison is still to run.
 
@@ -259,7 +260,7 @@ backend/
     core/types.py           names for common data shapes (JsonDict, Proposal, ...) used in type hints
     services/service.py     all product rules: login, ownership, tokens, proposals, approve, undo, cleanup
     ai/agent.py             the Gemini loop: Gemini picks tools, our backend runs them; removes ids from replies; records every step
-    ai/contexts.py          what Gemini is sent, versioned (v1, v2)
+    ai/contexts.py          what Gemini is sent, versioned (v1, v2, v3)
     ai/tools/               tools Gemini may use (read or propose only), one file per feature, plus Gemini's description of each
                             charts.py, filters.py, layout.py, duplicate.py, sql.py; __init__.py lists them and runs them
     changes/                the rules of each feature and the steps that change Metabase (preview, approve, undo);

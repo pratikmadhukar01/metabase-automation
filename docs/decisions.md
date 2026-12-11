@@ -127,3 +127,11 @@ clear requests; ask (one message, at most 3 questions with concrete options) whe
 short numbered plan before designing anything new, and build exactly that plan after "yes". Same snapshot and tools
 as v2; the latest assistant message is kept whole so "yes" can build the plan.
 **Cost:** one extra round trip for vague requests. v1 stays the default until the evals show v3 is at least as good.
+
+### 21. Big removals ask "are you sure?" first, in code
+**Why:** "remove all charts" went straight to a preview, which is easy to approve by mistake, and the analyst loses
+what the dashboard shows. Removing 3 or more charts, or the last charts on a dashboard, now stops before any preview
+and asks in the chat, listing the charts. The preview is built only when the assistant's previous message was that
+question, naming every chart now removed, and it is under 15 minutes old: so a "yes" cannot be stretched to more
+charts, and "no" changes nothing. This is enforced in `app/changes/removals.py` and `Service.start_changes`,
+whatever Gemini does (the prompt only helps). Every removal, big or small, shows a red warning in the preview.

@@ -113,7 +113,7 @@ SELECT created_at, outcome, latency_ms, message, error FROM agent_traces ORDER B
 | Chart type | bar, line, area, row, pie, scatter, combo, table, scalar, funnel, waterfall (with warnings when it does not fit) | "Make Monthly Revenue an area chart" | test_flow, test_layout |
 | Title / description | Rename a chart, set its description | "Rename it to Revenue by Month" | test_flow |
 | Filter value | Set or clear a filter's default (text, number, date) | "Set City to Mumbai" | test_filters |
-| Layout | Move, resize, full width, remove from this dashboard (chart is kept) | "Make the trend chart full width" | test_layout |
+| Layout | Move, resize, full width, remove from this dashboard (chart is kept). Removing 3+ charts, or every chart, asks "are you sure?" in the chat first (enforced in code), and the preview warns in red | "Make the trend chart full width" | test_layout, test_removals |
 | Copy a chart | Add a copy to the dashboard (new title or type) | "Copy the pie as a bar chart" | test_duplicate |
 | Copy a dashboard | Full copy as a new dashboard | "Make a copy of this dashboard" | test_duplicate |
 | Chart data (SQL charts) | Top N, grouping, extra columns, what is counted | "Show only the top 5 payment modes" | test_sql |

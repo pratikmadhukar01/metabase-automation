@@ -13,5 +13,6 @@ per-file-ignores =
     tests/*.py: E402
     # reuses another test file's fixture by importing it (pytest's normal way)
     tests/test_bundle.py: E402, F811
+    tests/test_removals.py: F811
     evals/*.py: E402
     migrations/env.py: E402

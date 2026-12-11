@@ -26,10 +26,10 @@ BACKEND = Path(__file__).resolve().parent.parent
 
 
 def postgres_url():
-    from dotenv import load_dotenv
+    from dotenv import dotenv_values
 
-    load_dotenv(BACKEND / ".env")
-    base = os.environ.get("DATABASE_URL", "")
+    # only the database address: loading all of .env would leak settings (CONTEXT_VERSION, the Gemini key) into tests
+    base = os.environ.get("DATABASE_URL") or dotenv_values(BACKEND / ".env").get("DATABASE_URL") or ""
     if not base.startswith("postgresql"):
         pytest.fail("--pg needs a Postgres DATABASE_URL (in .env or the environment)")
     return base.rsplit("/", 1)[0] + "/assistant_app_test"

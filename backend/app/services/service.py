@@ -14,6 +14,7 @@ from app.ai import tools
 from app.changes import bundle as bundles
 from app.changes import dashboard as dashboard_changes
 from app.changes import query as query_changes
+from app.changes import removals
 from app.core import security
 from app.core.types import JsonDict, Proposal
 from app.db.store import Store
@@ -46,6 +47,10 @@ class ChatAgent(Protocol):
     """What chat() needs from the AI side (app.ai.agent in the app, a fake in tests)."""
 
     def handle(self, service: "Service", user_id: int, dashboard_id: int, message: str) -> JsonDict: ...
+
+
+class ConfirmFirst(Exception):
+    """The changes need the user's "yes" in the chat before a preview is built. str(e) is the question."""
 
 
 class ServiceError(Exception):
@@ -89,6 +94,7 @@ def _public_one(p: Proposal) -> JsonDict:
         "status": p["status"],
         "created_at": p.get("created_at"),
         "warnings": p.get("warnings") or [],
+        "removes": len(removals.removed_charts(p.get("items") or [p])),  # charts taken off: the preview warns in red
         "new_dashboard_id": p.get("new_dashboard_id"),
         "explain": p.get("explain"),
         "new_sql": p.get("new_sql"),
@@ -337,6 +343,7 @@ class Service:
         if not items:
             raise ServiceError(400, "There is nothing to change.")
         items = _last_of_each(items)
+        self._confirm_big_removal(user_id, dashboard_id, items)
         if len(items) == 1:
             return self._start_preview(user_id, dashboard_id, items[0], request_text)
         if len(items) > bundles.MAX_ITEMS:
@@ -362,6 +369,23 @@ class Service:
             "status": "pending",
         }
         return self._start_preview(user_id, dashboard_id, p, request_text)
+
+    def _confirm_big_removal(self, user_id: int, dashboard_id: int, items: list[Proposal]) -> None:
+        """Taking many (or all) charts off a dashboard needs a "yes" in the chat first: raises ConfirmFirst with the
+        question. It goes ahead when the assistant's last message was that question about the same charts (or more),
+        asked within removals.CONFIRM_SECONDS: i.e. the user answered yes and Gemini proposed the removals again."""
+        removed = removals.removed_charts(items)
+        if not removed:
+            return
+        on_dashboard = removals.chart_ids_on(m.get_dashboard(dashboard_id))
+        if not removals.is_big(removed, on_dashboard):
+            return
+        replies = [x for x in self.store.messages(user_id, dashboard_id, 4) if x["role"] == "assistant"]
+        if replies and removals.answers(replies[-1], removed):  # the user just answered our question
+            self.store.audit("removal_confirmed", user_id, dashboard_id, details={"charts": sorted(removed)})
+            return
+        self.store.audit("removal_confirm_asked", user_id, dashboard_id, details={"charts": sorted(removed)})
+        raise ConfirmFirst(removals.question(removed, on_dashboard))
 
     def propose_many(self, user_id: int, dashboard_id: int, calls: list[JsonDict], request_text: str = "") -> Proposal:
         """Several propose_ tool calls ({"tool": ..., **args}) previewed together (the dev test door uses this)."""
@@ -434,6 +458,9 @@ class Service:
         except m.MetabaseError as e:
             log.error("preview failed (%s proposal): %s", p.get("kind") or "chart", e)  # full error, for the developer
             raise ServiceError(502, f"Could not build the preview: {e}")
+        removed = removals.removed_charts(p.get("items") or [p])
+        if removed:  # shown at the top of the preview, whatever the size
+            p["warnings"] = [removals.warning(removed)] + list(p.get("warnings") or [])
         self.store.save_proposal(p)
         log.info(
             "proposed %s proposal=%s user=%s dashboard=%s draft=%s",

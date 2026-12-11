@@ -8,7 +8,7 @@ Gemini's answers vary from run to run, so this is measured with a score, not wit
 |---|---|---|
 | Gemini | fake (scripted) | **real** (uses the API key and costs quota) |
 | Metabase | fake | fake (`evals/fake_metabase.py`: a realistic Sales dashboard 4 for alice, Marketing dashboard 6 for bob) |
-| Time | ~30 s | ~9 min for all 90 cases |
+| Time | ~30 s | ~9 min for all 94 cases |
 | When | every change, and on GitHub | before changing the prompt, the tools, the context or the model |
 
 Nothing real is ever changed: Metabase is fake and each case gets its own temporary database.
@@ -25,7 +25,7 @@ python evals/run_evals.py --context v2             # try another context design 
 The report shows the score, every failure with its reason, and Gemini calls, tokens and seconds per category.
 Each run is saved as JSON in `evals/results/` (not committed).
 
-## The cases (`evals/cases.json`, 90 in total)
+## The cases (`evals/cases.json`, 94 in total)
 
 | Category | Cases | Examples |
 |---|---|---|
@@ -41,6 +41,7 @@ Each run is saved as JSON in `evals/results/` (not committed).
 | tab | 6 | new tab, move a chart onto it, ask for a name; new charts on a new tab; "new tab" when a tab is already called New Tab |
 | new_dashboard | 3 | a new dashboard with charts and a filter; ask first for "a dashboard for marketing" |
 | text | 2 | heading at the top, note at the bottom |
+| remove | 4 | removing 3+ charts (or all) asks first, in code; "yes" builds the preview; "no" changes nothing |
 | plan | 7 | act, ask or plan (v3): a vague dashboard request gets a plan, "yes" builds exactly the plan, a change request gets an updated plan, "no need to ask" builds at once, a vague measure gets a question, "what would you improve?" gets suggestions |
 | help | 2 | "what can you do?", a data question |
 
@@ -111,7 +112,7 @@ and one that must be refused.
 |---|---|---|---|---|
 | 2026-12-10 | gemini-3.5-flash-lite | v1 | 49/51 | First baseline. Failed: guessed a chart for "make it a line chart"; built a chart for a data question |
 | 2026-12-10 | gemini-3.5-flash-lite | v1 | 101/102 runs | After prompt rules and removing ids from replies (each case twice). Still flaky: "make it a line chart" guesses 1 time in 2 |
-| 2026-12-11 | (not run yet) | | | Set grew from 51 to 90 cases (7 for act, ask or plan) (7 for several changes at once, 3 for charts on a new tab) for query-builder edits, new filters, tabs, text, new charts and dashboards. Old scores are not comparable: re-run when the Gemini quota is back |
+| 2026-12-11 | (not run yet) | | | Set grew from 51 to 94 cases (4 for big removals, 7 for act, ask or plan) (7 for several changes at once, 3 for charts on a new tab) for query-builder edits, new filters, tabs, text, new charts and dashboards. Old scores are not comparable: re-run when the Gemini quota is back |
 | (to do) | gemini-3.5-flash-lite | v1 vs v2 vs v3 | | Compare with `--repeat 2` once the Gemini quota allows. Make v2 the default only if it scores at least as well and is cheaper or faster |
 
 Add a row after every run that matters, so the history of the score stays in one place.

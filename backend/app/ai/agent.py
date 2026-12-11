@@ -22,7 +22,7 @@ from typing import Any, Protocol
 from app.ai import contexts, tools
 from app.core.types import JsonDict
 from app.integrations import metabase as m
-from app.services.service import Service, ServiceError, public
+from app.services.service import ConfirmFirst, Service, ServiceError, public
 
 log = logging.getLogger(__name__)
 
@@ -274,7 +274,11 @@ class Agent:
 
         def preview(text: str | None) -> JsonDict:
             """Preview what was prepared; the reply says what to look at (plus Gemini's own words, e.g. a question)."""
-            p = service.start_changes(user_id, dashboard_id, prepared, message)
+            try:
+                p = service.start_changes(user_id, dashboard_id, prepared, message)
+            except ConfirmFirst as e:  # a big removal: ask the user first (no extra Gemini call)
+                steps.append({"tool": "confirm", "args": {}, "error": None})
+                return done(reply=str(e), proposal=None)
             n = len(p.get("items") or []) or 1
             head = (
                 f"I've prepared a preview of {n} changes. Compare Before and After, then Approve or Reject them together."

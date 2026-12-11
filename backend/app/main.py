@@ -25,7 +25,7 @@ from app.core.logs import request_id, setup_logging
 from app.core.types import JsonDict
 from app.db.store import Store
 from app.integrations import metabase as m
-from app.services.service import Service, ServiceError, public
+from app.services.service import ConfirmFirst, Service, ServiceError, public
 
 setup_logging()
 log = logging.getLogger(__name__)
@@ -84,6 +84,11 @@ async def request_log(request: Request, call_next: Callable[[Request], Awaitable
 @app.exception_handler(ServiceError)
 async def on_service_error(request: Request, exc: ServiceError) -> JSONResponse:
     return JSONResponse({"detail": exc.message}, status_code=exc.status)
+
+
+@app.exception_handler(ConfirmFirst)
+async def on_confirm_first(request: Request, exc: ConfirmFirst) -> JSONResponse:
+    return JSONResponse({"detail": str(exc)}, status_code=409)
 
 
 @app.exception_handler(m.MetabaseError)

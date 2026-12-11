@@ -99,3 +99,12 @@ would fail often and could not be checked. Instead `app/integrations/mbql.py` tu
 against the table, builds the real query, and test-runs it on a draft copy like SQL changes.
 **Cost:** only what the description can say: no joins, custom columns, several steps or more than one metric. Those
 charts say so, and their title, type and layout can still be changed.
+
+### 18. New filters, tabs, text and dashboards: one small description, applied the same way to draft and live
+**Why:** each of these changes is described in a few fields (for example "a filter on payment_mode"). One function
+turns that into the dashboard Metabase should save, and the same function runs on the draft copy and on the live
+dashboard, so the preview and the result always match. A new filter connects itself: to query-builder charts on the
+same table (by column) and to SQL charts that have a `{{variable}}` with the column's name. New charts are
+query-builder charts, built only from tables the dashboard already uses.
+**Cost:** SQL charts without a matching variable are not filtered (the preview says which). Metabase deletes a tab
+together with its cards, so Undo of a new tab moves the cards back first, then removes the tab.

@@ -2,10 +2,11 @@
 
 preview -> (reject | approve) -> undo
 Each function works on a proposal dict and updates it in place; the caller saves it to the database.
-One file per feature (charts, filters, layout, duplicate, sql, query); this file sends each proposal to its feature.
+One file per feature (charts, filters, layout, duplicate, sql, query, dashboard, build);
+this file sends each proposal to its feature.
 """
 
-from app.changes import charts, duplicate, filters, layout, query, sql
+from app.changes import build, charts, dashboard, duplicate, filters, layout, query, sql
 from app.changes.drafts import DASH_KINDS, discard_draft, no_backup
 from app.changes.filters import current_filter_text
 from app.changes.layout import LayoutValidationError, layout_matches
@@ -25,6 +26,9 @@ __all__ = [
 _PREVIEW = {
     "sql": sql.preview_sql,
     "query": query.preview_query,
+    "dashboard_edit": dashboard.preview_edit,
+    "new_chart": build.preview_new_chart,
+    "new_dashboard": build.preview_new_dashboard,
     "filter": filters.preview_filter,
     "layout": layout.preview_layout,
     "duplicate_chart": duplicate.preview_duplicate_chart,
@@ -36,12 +40,18 @@ _APPROVE = {
     "duplicate_chart": duplicate.approve_duplicate_chart,
     "sql": sql.approve_sql,
     "query": query.approve_query,
+    "dashboard_edit": dashboard.approve_edit,
+    "new_chart": build.approve_new_chart,
+    "new_dashboard": build.approve_new_dashboard,
 }
 _UNDO = {
     "duplicate_chart": duplicate.undo_duplicate_chart,
     "duplicate_dashboard": duplicate.undo_duplicate_dashboard,
     "layout": layout.undo_layout,
     "filter": filters.undo_filter,
+    "dashboard_edit": dashboard.undo_edit,
+    "new_chart": duplicate.undo_duplicate_chart,
+    "new_dashboard": duplicate.undo_duplicate_dashboard,
 }
 
 

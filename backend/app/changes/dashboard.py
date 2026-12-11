@@ -1,0 +1,270 @@
+"""Changes to the dashboard itself (kind "dashboard_edit"): add a filter, connect a filter to charts, add a tab,
+add a heading or text box. Preview on a draft copy -> approve (backup first) -> undo.
+
+Every change is a small description in p["edit"]; apply_edit() turns it into the dashboard Metabase should save. The
+same function runs on the draft copy (preview) and on the live dashboard (approve), so both always match.
+"""
+
+import uuid
+from collections.abc import Callable
+from typing import Any
+
+from app.changes.drafts import _in_copy, discard_draft, no_backup
+from app.changes.layout import GRID, signature
+from app.core.types import BackupFn, JsonDict, Proposal
+from app.integrations import mbql
+from app.integrations import metabase as m
+from app.integrations.shapes import clean_dashcards, clean_tabs, dashcard_for_chart, native_sql, template_tags
+
+FIRST_TAB = "Overview"  # name of the first tab when a dashboard without tabs gets its first extra tab
+PARAM_TYPES = {"text": ("string/=", "string"), "number": ("number/=", "number"), "date": ("date/all-options", "date")}
+TAG_FITS = {"text": ("text",), "number": ("number",), "date": ("date",)}  # SQL variable types per filter kind
+
+Finder = Callable[[int], JsonDict | None]  # chart id -> its dashcard on the dashboard being changed
+
+
+# ---------------------------------------------------------------- filters <-> charts
+def column_info(field: JsonDict, table_id: int) -> JsonDict:
+    """What a filter needs to know about its column."""
+    return {
+        "name": field["name"],
+        "id": field["id"],
+        "table_id": table_id,
+        "base_type": field.get("base_type") or "type/*",
+        "kind": mbql.kind_of(field),
+    }
+
+
+def link_target(card: JsonDict, column: JsonDict) -> list[Any] | None:
+    """How a filter on this column reaches this chart, or None if it cannot.
+    Query-builder chart on the same table: the column itself. SQL chart: a {{variable}} with the column's name
+    (text/number/date variable), or a field-filter variable on that exact column."""
+    if native_sql(card) is not None:
+        for tag in template_tags(card):
+            name = tag.get("name")
+            if not name:
+                continue
+            if tag.get("type") == "dimension" and column["id"] in _ints(tag.get("dimension")):
+                return ["dimension", ["template-tag", name]]
+            if tag.get("type") in TAG_FITS[column["kind"]] and name.lower() == column["name"].lower():
+                return ["variable", ["template-tag", name]]
+        return None
+    if mbql.table_of(card) == column["table_id"]:
+        return ["dimension", ["field", column["id"], {"base-type": column["base_type"]}], {"stage-number": 0}]
+    return None
+
+
+def _ints(value: Any) -> list[int]:
+    if isinstance(value, list):
+        return [x for v in value for x in _ints(v)]
+    return [value] if isinstance(value, int) and not isinstance(value, bool) else []
+
+
+def linkable(dash: JsonDict, column: JsonDict) -> tuple[list[str], list[str]]:
+    """(names of charts a filter on this column can reach, names of charts it cannot)."""
+    yes: list[str] = []
+    no: list[str] = []
+    for dc in dash.get("dashcards", []):
+        card = dc.get("card") or {}
+        if card.get("id"):
+            (yes if link_target(card, column) else no).append(card.get("name") or "a chart")
+    return yes, no
+
+
+def new_param(name: str, column: JsonDict, default: Any = None) -> JsonDict:
+    ptype, section = PARAM_TYPES[column["kind"]]
+    slug = "".join(ch if ch.isalnum() else "_" for ch in name.lower()).strip("_") or "filter"
+    p = {"id": uuid.uuid4().hex[:8], "name": name, "slug": slug, "type": ptype, "sectionId": section}
+    if default not in (None, "", []):
+        p["default"] = default
+    return p
+
+
+def _link_all(dashcards: list[JsonDict], cards: dict[int, JsonDict], param_id: str, column: JsonDict) -> None:
+    """Add a mapping for this filter to every card it can reach (cards: dashcard id -> chart)."""
+    for dc in dashcards:
+        card = cards.get(dc["id"])
+        target = link_target(card, column) if card else None
+        if card is None or target is None:
+            continue
+        maps = [pm for pm in dc.get("parameter_mappings") or [] if pm.get("parameter_id") != param_id]
+        dc["parameter_mappings"] = maps + [{"parameter_id": param_id, "card_id": card["id"], "target": target}]
+
+
+# ---------------------------------------------------------------- the edits
+def apply_edit(dash: JsonDict, edit: JsonDict, find: Finder) -> JsonDict:
+    """The full PUT body (parameters, dashcards, tabs) for `dash` after one edit. Pure: nothing is sent."""
+    params = [dict(p) for p in dash.get("parameters") or []]
+    tabs = clean_tabs(dash.get("tabs") or [])
+    cards = {dc["id"]: dc.get("card") or {} for dc in dash.get("dashcards", [])}
+    dashcards = clean_dashcards(dash.get("dashcards", []))
+    for dc in dashcards:
+        dc["parameter_mappings"] = [dict(pm) for pm in dc.get("parameter_mappings") or []]
+    kind = edit["type"]
+    if kind == "add_filter":
+        if any(p.get("slug") == edit["param"]["slug"] for p in params):
+            raise m.MetabaseError(f"The dashboard already has a filter called {edit['param']['name']}.")
+        params.append(dict(edit["param"]))
+        _link_all(dashcards, cards, edit["param"]["id"], edit["column"])
+    elif kind == "connect_filter":
+        if not any(p.get("id") == edit["param_id"] for p in params):
+            raise m.MetabaseError("That filter is no longer on the dashboard.")
+        _link_all(dashcards, cards, edit["param_id"], edit["column"])
+    elif kind == "add_tab":
+        tabs, dashcards = _add_tab(tabs, dashcards, edit, find)
+    elif kind == "add_text":
+        dashcards = _add_text(tabs, dashcards, edit)
+    else:
+        raise ValueError(f"unknown dashboard edit {kind}")
+    _check_grid(dashcards)
+    return {"parameters": params, "dashcards": dashcards, "tabs": tabs}
+
+
+def _add_tab(
+    tabs: list[JsonDict], dashcards: list[JsonDict], edit: JsonDict, find: Finder
+) -> tuple[list[JsonDict], list[JsonDict]]:
+    if any(t.get("name", "").lower() == edit["name"].lower() for t in tabs):
+        raise m.MetabaseError(f"There is already a tab called {edit['name']}.")
+    if not tabs:  # Metabase needs every card on a tab once tabs exist: the current cards go on a first tab
+        tabs = [{"id": -1, "name": FIRST_TAB, "position": 0}]
+        for dc in dashcards:
+            dc["dashboard_tab_id"] = -1
+    new_id = min([t["id"] for t in tabs if isinstance(t.get("id"), int)] + [0]) - 1
+    tabs = tabs + [{"id": new_id, "name": edit["name"], "position": len(tabs)}]
+    found = [find(cid) for cid in edit.get("move_chart_ids") or []]
+    move_ids = {f["id"] for f in found if f is not None}
+    row = 0
+    for dc in sorted(dashcards, key=lambda d: (d["row"], d["col"])):
+        if dc["id"] in move_ids:
+            dc["dashboard_tab_id"], dc["row"], dc["col"] = new_id, row, 0
+            row += dc["size_y"]
+    return tabs, dashcards
+
+
+def _add_text(tabs: list[JsonDict], dashcards: list[JsonDict], edit: JsonDict) -> list[JsonDict]:
+    tab_id = None
+    if tabs:
+        wanted = (edit.get("tab") or "").lower()
+        tab = next((t for t in tabs if t.get("name", "").lower() == wanted), tabs[0])
+        tab_id = tab["id"]
+    same_tab = [dc for dc in dashcards if dc.get("dashboard_tab_id") == tab_id]
+    height = 1 if edit["style"] == "heading" else min(4, 1 + edit["text"].count("\n") + len(edit["text"]) // 120)
+    if edit["position"] == "top":
+        row = 0
+        for dc in same_tab:
+            dc["row"] += height
+    else:
+        row = max([dc["row"] + dc["size_y"] for dc in same_tab], default=0)
+    box: JsonDict = {
+        "id": -1,
+        "card_id": None,
+        "row": row,
+        "col": 0,
+        "size_x": GRID,
+        "size_y": height,
+        "parameter_mappings": [],
+        "visualization_settings": {
+            "virtual_card": {
+                "name": None,
+                "display": edit["style"],
+                "visualization_settings": {},
+                "dataset_query": {},
+                "archived": False,
+            },
+            "text": edit["text"],
+        },
+    }
+    if tab_id is not None:
+        box["dashboard_tab_id"] = tab_id
+    return dashcards + [box]
+
+
+def _check_grid(dashcards: list[JsonDict]) -> None:
+    for dc in dashcards:
+        if dc["row"] < 0 or dc["col"] < 0 or dc["size_x"] < 1 or dc["size_y"] < 1 or dc["col"] + dc["size_x"] > GRID:
+            raise m.MetabaseError("The new layout does not fit the dashboard grid.")
+
+
+# ---------------------------------------------------------------- noticing other people's edits
+def structure(dash: JsonDict) -> JsonDict:
+    """Filters, tabs, filter links and card places: if any of these changed, a proposal is stale."""
+    links = sorted(
+        [dc.get("id"), pm.get("parameter_id")]
+        for dc in dash.get("dashcards", [])
+        for pm in dc.get("parameter_mappings") or []
+    )
+    return {
+        "params": sorted(str(p.get("id")) for p in dash.get("parameters") or []),
+        "tabs": sorted(str(t.get("name")) for t in dash.get("tabs") or []),
+        "links": links,
+        "cards": signature(dash.get("dashcards", [])),
+    }
+
+
+def matches(p: Proposal) -> bool:
+    """True while the dashboard is exactly as our approved change left it (so Undo is safe)."""
+    return structure(m.get_dashboard(p["dashboard_id"])) == p["before_state"]["after_sig"]
+
+
+# ---------------------------------------------------------------- preview / approve / undo
+def preview_edit(p: Proposal) -> JsonDict:
+    live = m.get_dashboard(p["dashboard_id"])
+    if structure(live) != p["old_sig"]:
+        raise m.MetabaseError("The dashboard was changed by someone else. Please ask again.")
+    apply_edit(live, p["edit"], lambda cid: dashcard_for_chart(live, cid))  # fails here, before any copy is made
+    draft = m.copy_dashboard(p["dashboard_id"], f"[Draft] {live.get('name', 'Dashboard')}")
+    p["draft_id"] = draft["id"]
+    p["draft_deep"] = bool(draft.get("deep_copy"))
+    try:
+        copy = m.get_dashboard(draft["id"])
+        m.update_dashboard(draft["id"], apply_edit(copy, p["edit"], lambda cid: _in_copy(live, copy, cid)))
+        m.publish_dashboard(draft["id"])
+    except Exception:
+        discard_draft(p)
+        raise
+    return {"draft_id": draft["id"]}
+
+
+def approve_edit(p: Proposal, backup: BackupFn = no_backup) -> JsonDict:
+    fresh = m.get_dashboard(p["dashboard_id"])
+    if structure(fresh) != p["old_sig"]:
+        return {
+            "status": "stale",
+            "message": "The dashboard was changed by someone else since the proposal. Please ask again.",
+        }
+    payload = apply_edit(fresh, p["edit"], lambda cid: dashcard_for_chart(fresh, cid))
+    p["before_state"] = {
+        "parameters": fresh.get("parameters") or [],
+        "dashcards": clean_dashcards(fresh.get("dashcards", [])),
+        "tabs": clean_tabs(fresh.get("tabs") or []),
+    }
+    backup_id = backup(f"dashboard_{p['dashboard_id']}", p["before_state"])
+    m.update_dashboard(p["dashboard_id"], payload)
+    p["before_state"]["after_sig"] = structure(m.get_dashboard(p["dashboard_id"]))
+    discard_draft(p)
+    p["status"] = "applied"
+    return {"status": "applied", "backup_id": backup_id}
+
+
+def undo_edit(p: Proposal) -> JsonDict:
+    """Put filters, tabs and cards back. Cards Metabase renumbered (tabs removed) come back as new cards."""
+    fresh = m.get_dashboard(p["dashboard_id"])
+    current = {dc["id"] for dc in fresh.get("dashcards", [])}
+    restored, new_id = [], -1
+    for dc in p["before_state"]["dashcards"]:
+        dc = dict(dc)
+        if dc["id"] not in current:
+            dc["id"], new_id = new_id, new_id - 1
+        restored.append(dc)
+    before_tabs = p["before_state"]["tabs"]
+    now_tabs = clean_tabs(fresh.get("tabs") or [])
+    if before_tabs and len(now_tabs) > len(before_tabs):
+        # Metabase deletes a tab together with the cards on it: move the cards back first, then drop the tab
+        m.update_dashboard(p["dashboard_id"], {"dashcards": restored, "tabs": now_tabs})
+        restored = clean_dashcards(m.get_dashboard(p["dashboard_id"]).get("dashcards", []))
+    m.update_dashboard(
+        p["dashboard_id"],
+        {"parameters": p["before_state"]["parameters"], "dashcards": restored, "tabs": before_tabs},
+    )
+    p["status"] = "undone"
+    return {"status": "undone"}

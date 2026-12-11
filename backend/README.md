@@ -18,16 +18,21 @@ and only after **Approve** is it applied. A backup is saved first and **Undo** r
 
 **Filters**
 - **Set or clear a filter's default value** (text, number or date). Example: "Set City to Mumbai".
+- **Add a new filter**: a list of values or a date range. Example: "Add a filter for payment mode". It is connected to every chart that can use it.
+- **Connect a filter** to the charts it does not filter yet. Example: "Make the City filter work on all charts".
 
 **Layout**
 - **Move a chart** up, down, left or right.
 - **Resize a chart**, or make it **full width**.
 - **Remove a chart from the dashboard** (the chart itself stays saved in Metabase).
+- **Add a tab**, and move charts onto it. Example: "Add a tab called Trends and move the monthly chart there".
+- **Add a heading or a note**. Example: "Add a heading at the top: Sales at a glance".
 
-**Copies and new charts**
+**New charts and dashboards**
 - **Copy a chart**, with a new title or chart type.
 - **Copy a whole dashboard** (the copy becomes theirs).
-- **Add a new chart** based on an existing SQL chart. Example: "Add a chart with count of payment modes".
+- **Add a brand new chart** from a table the dashboard uses. Example: "Add a pie chart of orders by payment mode".
+- **Build a new dashboard** with its own charts, filters and heading. Example: "Build me a dashboard for payments". The AI asks what it should show if that is not clear.
 
 **Data**
 - **Change what a chart shows**: top 5, group by, add a column, count something else.
@@ -43,11 +48,10 @@ and only after **Approve** is it applied. A backup is saved first and **Undo** r
 - Ask "**What can you do?**", or click **Help** in the top bar.
 
 **Not possible yet**
-- Delete a chart completely
-- Add a new filter
-- Filters with several values (Mumbai and Pune)
+- Delete a chart or dashboard completely
+- Filters with several default values (Mumbai and Pune)
 - Query-builder charts with joins or custom columns (their title, type and layout still work)
-- Build a chart from tables not already on the dashboard
+- Use tables the dashboard does not already use
 
 **More documentation** (in the `docs/` folder):
 | Doc | Read it to learn |
@@ -108,6 +112,9 @@ SELECT created_at, outcome, latency_ms, message, error FROM agent_traces ORDER B
 | Copy a chart | Add a copy to the dashboard (new title or type) | "Copy the pie as a bar chart" | test_duplicate |
 | Copy a dashboard | Full copy as a new dashboard | "Make a copy of this dashboard" | test_duplicate |
 | Chart data (SQL charts) | Top N, grouping, extra columns, what is counted | "Show only the top 5 payment modes" | test_sql |
+| New filter / connect filter | List of values (text, number) or date range on a column; linked to query-builder charts on that table and SQL charts with a matching {{variable}} | "Add a filter for payment mode" | test_build |
+| Tabs, headings, notes | New tab (charts can be moved onto it), heading or text box at the top or bottom | "Add a tab called Trends" | test_build |
+| New chart / new dashboard | Built from a table with metric, group by, filters, sort, top N; a new dashboard gets up to 6 charts, filters and a heading | "Build me a dashboard for payments" | test_build |
 | Chart data (query-builder charts) | Metric (count, sum, average, min, max, distinct), group by (dates by day to year), filters, sort, top N | "Show total amount per city, top 2 only" | test_query |
 | New chart | Copy of a SQL chart with new SQL and title; wired to the same filters | "Add a chart with count of payment modes" | test_sql |
 | Dashboard-first UI | One slim top bar; the dashboard fills the rest. The assistant, History and Help open in a side panel beside it. Review is a full-screen view with Approve / Reject always visible; dashboard previews use a **Now / After** switch | (manual) |
@@ -135,13 +142,14 @@ Every change goes through: **preview (draft copy) -> approve or reject -> backup
 | Item | Status | Notes |
 |---|---|---|
 | Test SQL edits and new charts on the real Metabase | Done (2026-12-10) | Preview, approve and undo work on dashboard 4, also through Gemini. Fixed: Gemini guessed the dashboard id (now always the open one). `sqlglot` must be installed (`pip install -r requirements.txt`), or SQL editing is off |
-| Connect the City filter to the charts on dashboard 4 (in Metabase) | **Do first** | No chart on dashboard 4 is linked to the City filter, so filter changes have no effect and new charts have no filter link to copy |
+| Connect the City filter to the charts on dashboard 4 | **Do first** | No chart is linked to it yet. Now one chat message does it: "Make the City filter work on all charts" (tested on a copy: reaches all 4 charts) |
 | Read-only database user for Metabase | Done (2026-12-11) | `metabase_reader`; Metabase's "Analytics DB" connection uses it. If you add tables as another user than `admin`, grant SELECT to `metabase_reader` |
 | Rotate secrets that were pasted in chat (embedding secret, API key); reset alice and bob passwords | Not done | |
 | Edit the data of query-builder charts (group by, filter, metric) | Done (2026-12-11) | Tested on the real chart "new query builder title". Not for charts with joins, custom columns or several steps |
-| Add a brand new filter to a dashboard | Not built | |
+| Add a brand new filter, tab, heading or note | Done (2026-12-11) | Tested on a copy of dashboard 4: preview, approve and exact undo |
 | Multi-value filters (City = Mumbai and Pune) | Not built | |
-| New chart or dashboard from scratch on tables not yet on the dashboard | Not built | New charts only work as a copy of a SQL chart |
+| New chart or dashboard from scratch | Done (2026-12-11) | Query-builder charts on tables the dashboard already uses; up to 6 charts per new dashboard |
+| New charts or dashboards on tables the dashboard does not use | Not built | Needs a rule for which tables each user may see |
 | Delete a chart or dashboard everywhere | Off on purpose | Only "remove from this dashboard" |
 | Update the architecture docs and manager deck (REST design, filters, layout, copy, SQL) | Parked | |
 | Move the front end to React | Later | Plain HTML/CSS/JS for now |
@@ -226,7 +234,7 @@ Gemini calls and the tokens used, so versions can be compared on real traffic to
 | Version | What Gemini gets | Size per call |
 |---|---|---|
 | v1 | Long rules + chart names, 11 tools, last 10 raw messages. Gemini fetches SQL, columns, filters with extra calls | ~2,500 tokens, 3-5 calls for SQL / new charts |
-| v2 | Short fixed rules (cacheable), a DATA block (charts with SQL/query-builder kind, columns, linked filters, position; filters with values; tables; SQL), RECENT CHANGES with their result (approved / rejected / undone), last 6 short messages, 9 tools | ~1,850 tokens, aims at 1 call |
+| v2 | Short fixed rules (cacheable), a DATA block (charts with SQL/query-builder kind, columns, linked filters, position; filters with values; tables; SQL), RECENT CHANGES with their result (approved / rejected / undone), last 6 short messages, 16 tools | ~1,850 tokens, aims at 1 call |
 
 Compare: `python evals/run_evals.py --context v1` and `--context v2` (the report shows calls, tokens and seconds per category).
 Switch only if v2 scores at least as well. Status 2026-12-10: v2 built and unit-tested; the Gemini key ran out of quota during the

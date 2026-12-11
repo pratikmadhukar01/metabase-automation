@@ -72,3 +72,14 @@ def database_of(card: JsonDict) -> int | None:
 
 def dashcard_for_chart(dash: JsonDict, chart_id: int) -> JsonDict | None:
     return next((dc for dc in dash.get("dashcards", []) if (dc.get("card") or {}).get("id") == chart_id), None)
+
+
+def template_tags(card: JsonDict) -> list[JsonDict]:
+    """The {{variables}} of a SQL chart (classic shape: a dict by name; newer shape: a list)."""
+    dq = card.get("dataset_query") or {}
+    tags = (dq.get("native") or {}).get("template-tags") if dq.get("type") == "native" else None
+    if tags is None and dq.get("stages"):
+        tags = dq["stages"][-1].get("template-tags")
+    if isinstance(tags, dict):
+        return [dict(v, name=v.get("name") or k) for k, v in tags.items()]
+    return list(tags or [])

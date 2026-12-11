@@ -1,0 +1,210 @@
+"""Things built from scratch (no SQL, no copying): a new chart on the dashboard ("new_chart") and a whole new
+dashboard with its own charts and filters ("new_dashboard"). Charts are query-builder charts made from the simple
+description in app/integrations/mbql.py.
+
+new_chart:     preview = the chart is made and test-run, and shown on a draft copy of the dashboard.
+               approve = it is added to the live dashboard (undo = the chart-copy undo: remove it, delete the chart).
+new_dashboard: preview = the dashboard itself, made in the same collection. approve = it becomes the user's.
+"""
+
+from typing import Any
+
+from app.changes.dashboard import _link_all, column_info, new_param
+from app.changes.drafts import _drop_draft_dashboard, discard_draft, no_backup
+from app.changes.layout import GRID, add_dashcard, build_dashboard_layout_payload, signature
+from app.core.types import BackupFn, JsonDict, Proposal
+from app.integrations import mbql
+from app.integrations import metabase as m
+from app.integrations.shapes import clean_dashcards
+
+GRAPH_DISPLAYS = ("bar", "line", "area", "row", "combo", "scatter", "waterfall")
+CHART_W, CHART_H = 12, 6  # two charts per row
+
+
+def table_fields(database_id: int, table_id: int) -> list[JsonDict]:
+    table = next((t for t in m.db_metadata(database_id).get("tables", []) if t.get("id") == table_id), None)
+    if table is None:
+        raise m.MetabaseError("That table is no longer in the database.")
+    return table.get("fields") or []
+
+
+def viz_for(display: str, spec: JsonDict) -> JsonDict:
+    """Axis / slice settings so the chart draws the right columns."""
+    dims, metrics = mbql.result_columns(spec)
+    if not (dims and metrics):
+        return {}
+    if display == "pie":
+        return {"pie.dimension": dims[0], "pie.metric": metrics[0]}
+    if display in GRAPH_DISPLAYS:
+        return {"graph.dimensions": dims, "graph.metrics": metrics}
+    return {}
+
+
+def make_card(spec_item: JsonDict, collection_id: int | None) -> tuple[JsonDict, list[str]]:
+    """Create one chart in Metabase from {title, display, database_id, table_id, query}; test-run it.
+    Returns (card, warnings). The caller deletes the card if anything later fails."""
+    fields = table_fields(spec_item["database_id"], spec_item["table_id"])
+    spec = mbql.check(spec_item["query"], fields)
+    body = {
+        "name": spec_item["title"],
+        "display": spec_item["display"],
+        "type": "question",
+        "dataset_query": mbql.build(spec, spec_item["table_id"], spec_item["database_id"], fields),
+        "visualization_settings": viz_for(spec_item["display"], spec),
+        "collection_id": collection_id,
+    }
+    card = m.mb("POST", "/api/card", json=body)
+    warnings = []
+    ran = m.run_card(card["id"])
+    if ran["rows"] == 0:
+        warnings.append(f'"{spec_item["title"]}" shows no data (its query returns no rows).')
+    return card, warnings
+
+
+def _mappings_for(dash: JsonDict, card: JsonDict, fields: list[JsonDict], table_id: int) -> list[JsonDict]:
+    """Connect the dashboard's existing filters to a new chart when the filter's name matches one of its columns."""
+    by_name = {f["name"].lower(): f for f in fields}
+    holder: list[JsonDict] = [{"id": -1, "parameter_mappings": []}]
+    for prm in dash.get("parameters") or []:
+        f = by_name.get(str(prm.get("slug") or "").lower()) or by_name.get(str(prm.get("name") or "").lower())
+        if f is not None:
+            _link_all(holder, {-1: card}, prm["id"], column_info(f, table_id))
+    return list(holder[0]["parameter_mappings"])
+
+
+def _like(dash: JsonDict, card: JsonDict, p: Proposal) -> JsonDict:
+    """Where the new chart goes: the bottom of the first tab, connected to matching filters."""
+    tabs = dash.get("tabs") or []
+    fields = table_fields(p["database_id"], p["table_id"])
+    return {
+        "dashboard_tab_id": tabs[0]["id"] if tabs else None,
+        "size_x": CHART_W,
+        "size_y": CHART_H,
+        "parameter_mappings": _mappings_for(dash, card, fields, p["table_id"]),
+    }
+
+
+# ---------------------------------------------------------------- a new chart on this dashboard
+def preview_new_chart(p: Proposal) -> JsonDict:
+    live = m.get_dashboard(p["dashboard_id"])
+    card, p["warnings"] = make_card(
+        {k: p[k] for k in ("database_id", "table_id")}
+        | {"title": p["new_title"], "display": p["new_display"], "query": p["new_query"]},
+        live.get("collection_id"),
+    )
+    p["new_card_id"] = card["id"]
+    try:
+        draft = m.copy_dashboard(p["dashboard_id"], f"[Draft] {live.get('name', 'Dashboard')}")
+        p["draft_id"] = draft["id"]
+        p["draft_deep"] = bool(draft.get("deep_copy"))
+        copy = m.get_dashboard(draft["id"])
+        added = add_dashcard(copy["dashcards"], card["id"], like=_like(copy, card, p))
+        m.update_dashboard(draft["id"], build_dashboard_layout_payload(copy, added))
+        m.publish_dashboard(draft["id"])
+    except Exception:
+        discard_draft(p)
+        raise
+    return {"draft_id": p["draft_id"]}
+
+
+def approve_new_chart(p: Proposal, backup: BackupFn = no_backup) -> JsonDict:
+    fresh = m.get_dashboard(p["dashboard_id"])
+    if signature(fresh["dashcards"]) != p["old_sig"]:
+        return {
+            "status": "stale",
+            "message": "The dashboard was changed by someone else since the proposal. Please ask again.",
+        }
+    card = m.get_card(p["new_card_id"])
+    payload = build_dashboard_layout_payload(
+        fresh, add_dashcard(fresh["dashcards"], card["id"], like=_like(fresh, card, p))
+    )
+    p["before_state"] = {"dashcards": clean_dashcards(fresh["dashcards"]), "new_card_id": p["new_card_id"]}
+    backup_id = backup(f"new_chart_{p['dashboard_id']}", p["before_state"])
+    m.update_dashboard(p["dashboard_id"], payload)
+    p["before_state"]["after_sig"] = signature(m.get_dashboard(p["dashboard_id"])["dashcards"])
+    _drop_draft_dashboard(p, keep=[p["new_card_id"]])  # the chart stays: it is on the live dashboard now
+    p["draft_id"] = None
+    p["status"] = "applied"
+    return {"status": "applied", "backup_id": backup_id}
+
+
+# ---------------------------------------------------------------- a whole new dashboard
+def preview_new_dashboard(p: Proposal) -> JsonDict:
+    live = m.get_dashboard(p["dashboard_id"])
+    collection_id = live.get("collection_id")
+    made: list[int] = []
+    try:
+        dash = m.mb("POST", "/api/dashboard", json={"name": p["new_title"], "collection_id": collection_id})
+        p["draft_id"] = p["new_dashboard_id"] = dash["id"]
+        dashcards: list[JsonDict] = []
+        cards: dict[int, JsonDict] = {}
+        warnings: list[str] = []
+        row = 0
+        if p.get("heading"):
+            dashcards.append(_heading(p["heading"], -100))
+            row = 1
+        charts = p.get("new_charts") or []
+        for i, item in enumerate(charts):
+            card, w = make_card(item, collection_id)
+            made.append(card["id"])
+            warnings += w
+            width = GRID if len(charts) == 1 or (i == len(charts) - 1 and i % 2 == 0) else CHART_W
+            dc_id = -(i + 1)
+            dashcards.append(
+                {"id": dc_id, "card_id": card["id"], "row": row + (i // 2) * CHART_H, "col": (i % 2) * CHART_W,
+                 "size_x": width, "size_y": CHART_H, "parameter_mappings": [], "visualization_settings": {}}
+            )  # fmt: skip
+            cards[dc_id] = card
+        params = []
+        for f in p.get("new_filters") or []:
+            col = f["column"]
+            prm = new_param(f["name"], col)
+            params.append(prm)
+            _link_all(dashcards, cards, prm["id"], col)
+        m.update_dashboard(dash["id"], {"dashcards": dashcards, "parameters": params})
+        m.publish_dashboard(dash["id"])
+        p["warnings"] = warnings
+    except Exception:
+        for cid in made:
+            try:
+                m.delete_card(cid)
+            except m.MetabaseError:
+                pass
+        if p.get("draft_id"):
+            try:
+                m.delete_dashboard(p["draft_id"])
+            except m.MetabaseError:
+                pass
+            p["draft_id"] = p["new_dashboard_id"] = None
+        raise
+    return {"draft_id": p["draft_id"]}
+
+
+def _heading(text: str, dc_id: int) -> JsonDict:
+    return {
+        "id": dc_id,
+        "card_id": None,
+        "row": 0,
+        "col": 0,
+        "size_x": GRID,
+        "size_y": 1,
+        "parameter_mappings": [],
+        "visualization_settings": {
+            "virtual_card": {
+                "name": None,
+                "display": "heading",
+                "visualization_settings": {},
+                "dataset_query": {},
+                "archived": False,
+            },
+            "text": text,
+        },
+    }
+
+
+def approve_new_dashboard(p: Proposal, backup: Any = None) -> JsonDict:
+    """Nothing live changes: the previewed dashboard simply stays and becomes the user's (done by the service)."""
+    p["before_state"] = {"new_dashboard_id": p["new_dashboard_id"]}
+    p["draft_id"] = None
+    p["status"] = "applied"
+    return {"status": "applied", "new_dashboard_id": p["new_dashboard_id"]}

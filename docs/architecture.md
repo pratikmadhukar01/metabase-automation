@@ -101,6 +101,9 @@ Each feature has two files with the same name: the **tool** Gemini calls to prop
 | copy a dashboard (`duplicate_dashboard`) | `duplicate.py` | `duplicate.py` | the copy itself (on Approve it becomes the user's) |
 | SQL of a SQL chart (`sql`) | `sql.py` | `sql.py` (undo uses `charts.py`) | a draft chart with the new SQL, test-run first |
 | data of a query-builder chart (`query`) | `query.py` | `query.py` (undo uses `charts.py`) | a draft chart with the new query, test-run first |
+| new filter, connect filter, tab, heading/text (`dashboard_edit`) | `build.py` | `dashboard.py` | a draft copy of the dashboard with the change |
+| new chart from scratch (`new_chart`) | `build.py` | `build.py` (undo uses `duplicate.py`) | the new chart, test-run, on a draft copy of the dashboard |
+| new dashboard from scratch (`new_dashboard`) | `build.py` | `build.py` (undo uses `duplicate.py`) | the new dashboard itself (on Approve it becomes the user's) |
 
 `changes/__init__.py` sends each proposal to its feature, and `changes/drafts.py` deletes draft copies.
 

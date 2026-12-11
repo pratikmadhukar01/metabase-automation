@@ -10,6 +10,7 @@ from typing import Any, Protocol
 
 from app import changes
 from app.ai import tools
+from app.changes import dashboard as dashboard_changes
 from app.changes import query as query_changes
 from app.core import security
 from app.core.types import JsonDict, Proposal
@@ -20,6 +21,7 @@ from app.integrations import shapes
 
 log = logging.getLogger(__name__)
 
+NEW_DASHBOARD_KINDS = ("duplicate_dashboard", "new_dashboard")  # on Approve these become the user's dashboards
 CHAT_LIMIT = 30  # chat messages per user per 10 minutes
 LOGIN_LIMIT = 5  # failed logins per username per minute, then locked for that minute
 FIELD_LABEL = {
@@ -31,6 +33,9 @@ FIELD_LABEL = {
     "duplicate": "copy",
     "sql": "SQL query",
     "query": "chart data",
+    "dashboard": "dashboard",
+    "new_chart": "new chart",
+    "new_dashboard": "new dashboard",
 }
 
 
@@ -74,10 +79,10 @@ def public(p: Proposal) -> JsonDict:
             if p.get("kind") == "sql"
             else (
                 f'{p.get("chart_name")}: {p["new"]}'
-                if p.get("kind") in ("duplicate_chart", "duplicate_dashboard", "query")
+                if p.get("kind") in ("duplicate_chart", "duplicate_dashboard", "query", "new_chart", "new_dashboard")
                 else (
                     f'{p.get("chart_name")}: "{p["old"]}" -> "{p["new"]}"'
-                    if p.get("kind") in ("filter", "layout")
+                    if p.get("kind") in ("filter", "layout", "dashboard_edit")
                     else f'{p.get("chart_name") or "Chart " + str(p["chart_id"])}: {label} "{p["old"]}" -> "{p["new"]}"'
                 )
             )
@@ -216,6 +221,17 @@ class Service:
             raise ServiceError(400, res["error"])
         return self._start_preview(user_id, dashboard_id, ctx.proposals[res["proposal_id"]], request_text)
 
+    def propose_tool(
+        self, user_id: int, dashboard_id: int, tool: str, args: JsonDict, request_text: str = ""
+    ) -> Proposal:
+        """Any propose_* tool on the open dashboard (used for the build tools: filters, tabs, text, new charts)."""
+        self.require_dashboard(user_id, dashboard_id)
+        ctx = self.context(user_id, [dashboard_id])
+        res = tools.run_tool(ctx, tool, dict(args, dashboard_id=dashboard_id))
+        if "error" in res:
+            raise ServiceError(400, res["error"])
+        return self._start_preview(user_id, dashboard_id, ctx.proposals[res["proposal_id"]], request_text)
+
     def propose_duplicate_chart(
         self,
         user_id: int,
@@ -318,7 +334,7 @@ class Service:
         if out["status"] == "stale":
             self._close(p, "stale")
             raise ServiceError(409, out["message"])
-        if p.get("kind") == "duplicate_dashboard":  # the copy now belongs to this user
+        if p.get("kind") in NEW_DASHBOARD_KINDS:  # the new dashboard now belongs to this user
             self.store.add_dashboard(user_id, p["new_dashboard_id"], p["new_title"])
         p["decided_at"] = time.time()
         self.store.update_proposal(p)
@@ -335,9 +351,17 @@ class Service:
     def undo(self, user_id: int, proposal_id: str) -> Proposal:
         p = self._mine(user_id, proposal_id, {"applied"})
         try:
-            if p.get("kind") == "duplicate_dashboard":
+            if p.get("kind") in NEW_DASHBOARD_KINDS:
                 current = p["new"]
-            elif p.get("kind") in ("layout", "duplicate_chart"):
+            elif p.get("kind") == "dashboard_edit":
+                if not dashboard_changes.matches(p):
+                    raise ServiceError(
+                        409,
+                        "This dashboard was changed again after your update, so Undo would overwrite "
+                        "newer edits. Please change it manually.",
+                    )
+                current = p["new"]
+            elif p.get("kind") in ("layout", "duplicate_chart", "new_chart"):
                 if not changes.layout_matches(p):
                     raise ServiceError(
                         409,
@@ -365,7 +389,7 @@ class Service:
         except m.MetabaseError as e:
             log.error("undo failed proposal=%s: %s", p["id"], e)
             raise ServiceError(502, f"Could not undo: {e}")
-        if p.get("kind") == "duplicate_dashboard":
+        if p.get("kind") in NEW_DASHBOARD_KINDS:
             self.store.remove_dashboard(user_id, p["new_dashboard_id"])
         p["decided_at"] = time.time()
         self.store.update_proposal(p)

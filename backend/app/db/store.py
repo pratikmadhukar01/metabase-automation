@@ -46,6 +46,12 @@ PROPOSAL_FIELDS = (
     "draft_deep",
     "old_query",
     "new_query",
+    "edit",
+    "database_id",
+    "table_id",
+    "new_charts",
+    "new_filters",
+    "heading",
 )
 
 

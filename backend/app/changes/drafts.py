@@ -17,6 +17,9 @@ DASH_KINDS = (
     "layout",
     "duplicate_chart",
     "duplicate_dashboard",
+    "dashboard_edit",
+    "new_chart",
+    "new_dashboard",
 )  # proposals whose preview is a draft copy of the whole dashboard
 
 
@@ -59,7 +62,7 @@ def discard_draft(p: Proposal) -> None:
     kind, errors = p.get("kind"), []
     if p.get("draft_id"):
         try:
-            if kind == "duplicate_dashboard":
+            if kind in ("duplicate_dashboard", "new_dashboard"):
                 m.delete_dashboard_with_cards(p["draft_id"])
             elif _is_dash_draft(p):
                 _drop_draft_dashboard(p, keep=[p.get("new_card_id")])
@@ -68,7 +71,7 @@ def discard_draft(p: Proposal) -> None:
         except m.MetabaseError as e:
             errors.append(e)
         p["draft_id"] = None
-    if kind == "duplicate_chart" and p.get("new_card_id"):
+    if kind in ("duplicate_chart", "new_chart") and p.get("new_card_id"):
         try:
             m.delete_card(p["new_card_id"])
         except m.MetabaseError as e:

@@ -15,11 +15,12 @@ import logging
 import os
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from app.ai import contexts, tools
-from app.core.types import JsonDict
+from app.core.types import JsonDict, Proposal
 from app.integrations import metabase as m
 from app.services.service import Service, ServiceError, public
 
@@ -207,7 +208,7 @@ def scrub_reply(text: str | None, charts: list[JsonDict]) -> str:
 
 # every tool that creates a proposal: it gets the open dashboard, Gemini's arguments and the user's message.
 # The dashboard always comes from the page the user has open, never from Gemini.
-PROPOSERS = {
+PROPOSERS: dict[str, Callable[..., Proposal]] = {
     "propose_change": lambda s, u, d, a, msg: s.propose(
         u, d, a.get("chart_id"), a.get("field"), a.get("new_value"), request_text=msg
     ),
@@ -216,6 +217,16 @@ PROPOSERS = {
     ),
     "propose_query": lambda s, u, d, a, msg: s.propose_query(
         u, d, a.get("chart_id"), a.get("query"), a.get("explain"), request_text=msg
+    ),
+    "propose_add_filter": lambda s, u, d, a, msg, n="propose_add_filter": s.propose_tool(u, d, n, a, request_text=msg),
+    "propose_connect_filter": lambda s, u, d, a, msg, n="propose_connect_filter": s.propose_tool(
+        u, d, n, a, request_text=msg
+    ),
+    "propose_add_tab": lambda s, u, d, a, msg, n="propose_add_tab": s.propose_tool(u, d, n, a, request_text=msg),
+    "propose_add_text": lambda s, u, d, a, msg, n="propose_add_text": s.propose_tool(u, d, n, a, request_text=msg),
+    "propose_new_chart": lambda s, u, d, a, msg, n="propose_new_chart": s.propose_tool(u, d, n, a, request_text=msg),
+    "propose_new_dashboard": lambda s, u, d, a, msg, n="propose_new_dashboard": s.propose_tool(
+        u, d, n, a, request_text=msg
     ),
     "propose_filter": lambda s, u, d, a, msg: s.propose_filter(
         u, d, a.get("filter_name"), a.get("new_value"), request_text=msg

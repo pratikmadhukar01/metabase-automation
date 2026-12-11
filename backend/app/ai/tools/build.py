@@ -1,0 +1,466 @@
+"""Gemini tools for building: add a filter, connect a filter, add a tab, add a heading/text, a new chart from scratch,
+a new dashboard from scratch. All only save a proposal; app/changes/dashboard.py and build.py do the work.
+
+Tables: only tables the open dashboard already uses (by its SQL or query-builder charts) may be used.
+"""
+
+import uuid
+from typing import Any
+
+from app.ai.tools.context import Context
+from app.ai.tools.sql import dashboard_tables
+from app.changes.charts import ALLOWED_DISPLAY
+from app.changes.dashboard import column_info, linkable, new_param, structure
+from app.changes.filters import DATE_VALUES, find_param
+from app.changes.layout import signature
+from app.core.types import JsonDict, ToolResult
+from app.integrations import mbql
+from app.integrations import metabase as m
+from app.integrations.shapes import dashcard_for_chart, database_of
+
+MAX_NEW_CHARTS = 6
+MAX_TEXT = 500
+TEXT_STYLES = ("heading", "text")
+
+
+# ---------------------------------------------------------------- tables the dashboard uses
+def dashboard_table_list(ctx: Context, dashboard_id: int) -> list[JsonDict]:
+    """[{database_id, table_id, name, fields}] for every table a chart on this dashboard reads."""
+    wanted: dict[int, set[Any]] = {}  # database -> table ids and lower-case names
+    for cid in ctx.charts_on(dashboard_id):
+        card = m.get_card(cid)
+        db, table = database_of(card), mbql.table_of(card)
+        if db is not None and table is not None:
+            wanted.setdefault(db, set()).add(table)
+    for db, names in dashboard_tables(ctx, dashboard_id).items():
+        wanted.setdefault(db, set()).update(names)
+    out = []
+    for db, keys in wanted.items():
+        for t in m.db_metadata(db).get("tables", []):
+            if t.get("id") in keys or (t.get("name") or "").lower() in keys:
+                out.append({"database_id": db, "table_id": t["id"], "name": t["name"], "fields": t.get("fields") or []})
+    return out
+
+
+def _columns(t: JsonDict) -> list[JsonDict]:
+    return [{"name": f["name"], "kind": mbql.kind_of(f)} for f in t["fields"]]
+
+
+def _find_table(ctx: Context, dashboard_id: int, table: str | None) -> JsonDict | str:
+    tables = dashboard_table_list(ctx, dashboard_id)
+    if not tables:
+        return "This dashboard's charts use no tables I can read, so nothing new can be built here."
+    if not table and len(tables) == 1:
+        return tables[0]
+    found = next((t for t in tables if t["name"].lower() == str(table or "").lower()), None)
+    return found or f"Unknown table '{table}'. Use one of: {', '.join(t['name'] for t in tables)}."
+
+
+def _find_column(ctx: Context, dashboard_id: int, column: str | None, table: str | None) -> JsonDict | str:
+    """column_info for a column of a dashboard table (searching every table if none is named)."""
+    tables = dashboard_table_list(ctx, dashboard_id)
+    if table:
+        t = _find_table(ctx, dashboard_id, table)
+        if isinstance(t, str):
+            return t
+        tables = [t]
+    for t in tables:
+        f = next((f for f in t["fields"] if f["name"].lower() == str(column or "").strip().lower()), None)
+        if f is not None:
+            return column_info(f, t["table_id"])
+    names = sorted({f["name"] for t in tables for f in t["fields"]})
+    return f"Unknown column '{column}'. Columns: {', '.join(names)}."
+
+
+def get_tables(ctx: Context, dashboard_id: int) -> ToolResult:
+    if dashboard_id not in ctx.dashboard_ids:
+        return {"error": "The user does not have access to that dashboard."}
+    tables = dashboard_table_list(ctx, dashboard_id)
+    if not tables:
+        return {"error": "This dashboard's charts use no tables I can read."}
+    return {"tables": [{"table": t["name"], "columns": _columns(t)} for t in tables]}
+
+
+def _save(ctx: Context, dashboard_id: int, **fields: Any) -> ToolResult:
+    pid = uuid.uuid4().hex[:8]
+    ctx.proposals[pid] = {
+        "id": pid,
+        "user_id": ctx.user_id,
+        "chart_id": 0,
+        "dashboard_id": dashboard_id,
+        "warnings": [],
+        "status": "pending",
+        **fields,
+    }
+    return {
+        "status": "proposal_saved",
+        "proposal_id": pid,
+        "note": "Nothing has changed. Waiting for the user to approve.",
+    }
+
+
+def _owned(ctx: Context, dashboard_id: int | None) -> JsonDict | None:
+    return None if dashboard_id is None or dashboard_id not in ctx.dashboard_ids else ctx.dashboard(dashboard_id)
+
+
+def _edit(ctx: Context, dashboard_id: int, dash: JsonDict, edit: JsonDict, name: str, old: str, new: str) -> ToolResult:
+    return _save(
+        ctx, dashboard_id, kind="dashboard_edit", field="dashboard", chart_name=name, edit=edit,
+        old_sig=structure(dash), old=old, new=new,
+    )  # fmt: skip
+
+
+def _names(items: list[str]) -> str:
+    return ", ".join(items[:6]) + (f" and {len(items) - 6} more" if len(items) > 6 else "")
+
+
+# ---------------------------------------------------------------- filters
+def propose_add_filter(
+    ctx: Context, dashboard_id: int | None = None, column: str | None = None, label: str | None = None,
+    table: str | None = None, default: str | None = None,
+) -> ToolResult:  # fmt: skip
+    dash = _owned(ctx, dashboard_id)
+    if dash is None or dashboard_id is None:
+        return {"error": "The user does not have access to that dashboard."}
+    col = _find_column(ctx, dashboard_id, column, table)
+    if isinstance(col, str):
+        return {"error": col}
+    name = (label or "").strip()[:60] or col["name"].replace("_", " ").capitalize()
+    if find_param(dash, name) is not None:
+        return {"error": f"There is already a filter called {name}. To change its value use propose_filter."}
+    value: Any = None
+    if default not in (None, ""):
+        if col["kind"] == "date":
+            key = str(default).lower().replace(" ", "").replace("_", "").replace("-", "")
+            if key not in DATE_VALUES:
+                return {"error": f"For a date filter use one of: {', '.join(sorted(DATE_VALUES))}."}
+            value = DATE_VALUES[key]
+        else:
+            value = [str(default)]
+    yes, no = linkable(dash, col)
+    if not yes:
+        return {
+            "error": f"No chart on this dashboard can be filtered by {col['name']}, so the filter would do nothing."
+        }
+    prm = new_param(name, col, value)
+    kind = {"date": "a date filter (any range)", "number": "a number filter", "text": "a list of values"}[col["kind"]]
+    out = _edit(
+        ctx, dashboard_id, dash, {"type": "add_filter", "param": prm, "column": col}, "New filter",
+        f"No {name} filter",
+        f'A "{name}" filter ({kind}), connected to {len(yes)} of {len(yes) + len(no)} charts: {_names(yes)}'
+        + (f". Default: {default}" if value is not None else ""),
+    )  # fmt: skip
+    if no:
+        ctx.proposals[out["proposal_id"]]["warnings"] = [
+            f"These charts cannot use this filter and will not change: {_names(no)}."
+        ]
+    return out
+
+
+def propose_connect_filter(
+    ctx: Context, dashboard_id: int | None = None, filter_name: str | None = None, column: str | None = None
+) -> ToolResult:
+    dash = _owned(ctx, dashboard_id)
+    if dash is None or dashboard_id is None:
+        return {"error": "The user does not have access to that dashboard."}
+    prm = find_param(dash, filter_name)
+    if prm is None:
+        names = [p.get("name") for p in dash.get("parameters") or []]
+        return {"error": f"No filter called '{filter_name}'. Filters: {', '.join(map(str, names)) or 'none'}."}
+    col = _find_column(ctx, dashboard_id, column or prm.get("slug") or prm.get("name"), None)
+    if isinstance(col, str):
+        return {"error": col + " Say which column this filter should use."}
+    linked = {
+        dc["id"]
+        for dc in dash["dashcards"]
+        for pm in dc.get("parameter_mappings") or []
+        if pm.get("parameter_id") == prm["id"]
+    }
+    yes, _ = linkable(dash, col)
+    already = [(dc.get("card") or {}).get("name") for dc in dash["dashcards"] if dc["id"] in linked]
+    if not yes or len(already) >= len(yes):
+        return {"error": "This filter is already connected to every chart that can use it." if yes else
+                f"No chart on this dashboard can be filtered by {col['name']}."}  # fmt: skip
+    return _edit(
+        ctx, dashboard_id, dash, {"type": "connect_filter", "param_id": prm["id"], "column": col}, f"{prm.get('name')} filter",
+        f"Connected to {len(already)} charts" + (f": {_names([str(a) for a in already])}" if already else ""),
+        f"Connected to {len(yes)} charts: {_names(yes)}",
+    )  # fmt: skip
+
+
+# ---------------------------------------------------------------- tabs and text
+def propose_add_tab(
+    ctx: Context, dashboard_id: int | None = None, name: str | None = None, chart_ids: list[int] | None = None
+) -> ToolResult:
+    dash = _owned(ctx, dashboard_id)
+    if dash is None or dashboard_id is None:
+        return {"error": "The user does not have access to that dashboard."}
+    name = (name or "").strip()[:40]
+    if not name:
+        return {"error": "The new tab needs a name."}
+    tabs = [t.get("name") for t in dash.get("tabs") or []]
+    if any(str(t).lower() == name.lower() for t in tabs):
+        return {"error": f"There is already a tab called {name}."}
+    ids = [int(c) for c in chart_ids or []]
+    moved = []
+    for cid in ids:
+        dc = dashcard_for_chart(dash, cid)
+        if dc is None:
+            return {"error": f"Chart {cid} is not on this dashboard."}
+        moved.append((dc.get("card") or {}).get("name") or "a chart")
+    old = "Tabs: " + ", ".join(map(str, tabs)) if tabs else "No tabs"
+    new = "Tabs: " + ", ".join(map(str, tabs or ["Overview (all current charts)"])) + f", {name}"
+    new += f" (with {_names(moved)} moved there)" if moved else " (empty)"
+    return _edit(ctx, dashboard_id, dash, {"type": "add_tab", "name": name, "move_chart_ids": ids}, "New tab", old, new)
+
+
+def propose_add_text(
+    ctx: Context, dashboard_id: int | None = None, text: str | None = None, style: str | None = "heading",
+    position: str | None = "top", tab: str | None = None,
+) -> ToolResult:  # fmt: skip
+    dash = _owned(ctx, dashboard_id)
+    if dash is None or dashboard_id is None:
+        return {"error": "The user does not have access to that dashboard."}
+    text = (text or "").strip()
+    style = (style or "heading").lower()
+    position = (position or "top").lower()
+    if not text:
+        return {"error": "What should the text say?"}
+    if len(text) > MAX_TEXT:
+        return {"error": f"Keep the text under {MAX_TEXT} characters."}
+    if style not in TEXT_STYLES or position not in ("top", "bottom"):
+        return {"error": "style must be heading or text; position must be top or bottom."}
+    word = "Heading" if style == "heading" else "Text box"
+    edit = {"type": "add_text", "text": text, "style": style, "position": position, "tab": tab}
+    return _edit(ctx, dashboard_id, dash, edit, word, "Not there yet", f'{word} "{text[:120]}" at the {position}')
+
+
+# ---------------------------------------------------------------- new charts and dashboards
+def _chart_spec(ctx: Context, dashboard_id: int, item: Any) -> JsonDict | str:
+    """A checked {title, display, database_id, table_id, query} or an error text."""
+    if not isinstance(item, dict):
+        return "Each chart must be an object with title, display, table and query."
+    t = _find_table(ctx, dashboard_id, item.get("table"))
+    if isinstance(t, str):
+        return t
+    title = str(item.get("title") or "").strip()[:100]
+    if not title:
+        return "Each new chart needs a title."
+    display = str(item.get("display") or "bar").lower()
+    if display not in ALLOWED_DISPLAY:
+        return f"Unknown chart type '{display}'. Use one of: {', '.join(ALLOWED_DISPLAY)}."
+    try:
+        spec = mbql.check(item.get("query"), t["fields"])
+    except mbql.QueryError as e:
+        return f'"{title}": {e}'
+    return {"title": title, "display": display, "database_id": t["database_id"], "table_id": t["table_id"],
+            "query": spec, "words": mbql.describe(spec)}  # fmt: skip
+
+
+def propose_new_chart(
+    ctx: Context, dashboard_id: int | None = None, title: str | None = None, display: str | None = None,
+    table: str | None = None, query: JsonDict | None = None, explain: str | None = None,
+) -> ToolResult:  # fmt: skip
+    dash = _owned(ctx, dashboard_id)
+    if dash is None or dashboard_id is None:
+        return {"error": "The user does not have access to that dashboard."}
+    spec = _chart_spec(ctx, dashboard_id, {"title": title, "display": display, "table": table, "query": query})
+    if isinstance(spec, str):
+        return {"error": spec}
+    return _save(
+        ctx, dashboard_id, kind="new_chart", field="new_chart", chart_name=spec["title"], new_title=spec["title"],
+        new_display=spec["display"], new_query=spec["query"], database_id=spec["database_id"], table_id=spec["table_id"],
+        old_sig=signature(dash["dashcards"]), explain=(explain or "").strip()[:300], old="Does not exist yet",
+        new=f'A new {spec["display"]} chart "{spec["title"]}": {spec["words"]}',
+    )  # fmt: skip
+
+
+def propose_new_dashboard(
+    ctx: Context, dashboard_id: int | None = None, name: str | None = None, charts: list[Any] | None = None,
+    filters: list[Any] | None = None, heading: str | None = None,
+) -> ToolResult:  # fmt: skip
+    dash = _owned(ctx, dashboard_id)
+    if dash is None or dashboard_id is None:
+        return {"error": "The user does not have access to that dashboard."}
+    name = (name or "").strip()[:100]
+    if not name:
+        return {"error": "The new dashboard needs a name."}
+    charts = charts or []
+    if not charts:
+        return {"error": "Say which charts the new dashboard should have (at least one). Ask the user if unsure."}
+    if len(charts) > MAX_NEW_CHARTS:
+        return {"error": f"At most {MAX_NEW_CHARTS} charts at once. More can be added afterwards."}
+    specs = []
+    for item in charts:
+        spec = _chart_spec(ctx, dashboard_id, item)
+        if isinstance(spec, str):
+            return {"error": spec}
+        specs.append(spec)
+    new_filters = []
+    for f in filters or []:
+        column = f.get("column") if isinstance(f, dict) else f
+        col = _find_column(ctx, dashboard_id, column, f.get("table") if isinstance(f, dict) else None)
+        if isinstance(col, str):
+            return {"error": col}
+        label = (f.get("label") if isinstance(f, dict) else None) or col["name"].replace("_", " ").capitalize()
+        new_filters.append({"name": str(label)[:60], "column": col})
+    lines = [f'{s["title"]} ({s["display"]}): {s["words"]}' for s in specs]
+    new = f'A new dashboard "{name}" with {len(specs)} chart{"s" if len(specs) > 1 else ""}: ' + "; ".join(lines)
+    if new_filters:
+        new += ". Filters: " + ", ".join(str(f["name"]) for f in new_filters)
+    return _save(
+        ctx, dashboard_id, kind="new_dashboard", field="new_dashboard", chart_name="New dashboard", new_title=name,
+        new_charts=[{k: s[k] for k in ("title", "display", "database_id", "table_id", "query")} for s in specs],
+        new_filters=new_filters, heading=(heading or "").strip()[:200] or None, old="Does not exist yet", new=new,
+    )  # fmt: skip
+
+
+# ---------------------------------------------------------------- what Gemini is told
+_QUERY = {
+    "type": "object",
+    "description": "What the chart shows: metric (count, sum, avg, min, max, distinct, rows), column, group_by "
+    "[{column, unit}], filters [{column, op, values, unit}], sort {by, direction}, limit. Same shape as get_query.",
+    "properties": {
+        "metric": {"type": "string", "enum": list(mbql.METRICS)},
+        "column": {"type": "string"},
+        "group_by": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"column": {"type": "string"}, "unit": {"type": "string"}},
+                "required": ["column"],
+            },
+        },
+        "filters": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "column": {"type": "string"}, "op": {"type": "string"},
+                    "values": {"type": "array", "items": {"type": "string"}}, "unit": {"type": "string"},
+                },
+                "required": ["column", "op"],
+            },
+        },
+        "sort": {"type": "object", "properties": {"by": {"type": "string"}, "direction": {"type": "string"}}},
+        "limit": {"type": "integer"},
+    },
+    "required": ["metric"],
+}  # fmt: skip
+_DASH = {"type": "integer", "description": "The dashboard (always the open one)."}
+
+DECLARATIONS = [
+    {
+        "name": "get_tables",
+        "description": "List the tables this dashboard's charts use (SQL and query-builder), with column names and kinds "
+        "(text, number, date). New filters, charts and dashboards can only use these.",
+        "parameters": {"type": "object", "properties": {"dashboard_id": _DASH}, "required": ["dashboard_id"]},
+    },
+    {
+        "name": "propose_add_filter",
+        "description": "Propose a NEW dashboard filter on one column (for example payment_mode, or a date range on created_at). "
+        "It is connected to every chart that can use it. To change the value of an EXISTING filter use propose_filter.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "dashboard_id": _DASH,
+                "column": {"type": "string", "description": "Column from get_tables."},
+                "label": {"type": "string", "description": "Name shown on the filter, e.g. Payment mode."},
+                "table": {"type": "string", "description": "Only if several tables have this column."},
+                "default": {"type": "string", "description": "Optional starting value. Dates: past7days, thismonth, ..."},
+            },
+            "required": ["dashboard_id", "column"],
+        },
+    },
+    {
+        "name": "propose_connect_filter",
+        "description": "Propose connecting an EXISTING filter to the charts it does not filter yet.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "dashboard_id": _DASH,
+                "filter_name": {"type": "string"},
+                "column": {"type": "string", "description": "Column the filter means, if not the filter's own name."},
+            },
+            "required": ["dashboard_id", "filter_name"],
+        },
+    },
+    {
+        "name": "propose_add_tab",
+        "description": "Propose a new tab on the dashboard, optionally moving some charts onto it.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "dashboard_id": _DASH,
+                "name": {"type": "string"},
+                "chart_ids": {"type": "array", "items": {"type": "integer"}, "description": "Charts to move to the new tab."},
+            },
+            "required": ["dashboard_id", "name"],
+        },
+    },
+    {
+        "name": "propose_add_text",
+        "description": "Propose a heading or a text box (a note) on the dashboard.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "dashboard_id": _DASH,
+                "text": {"type": "string"},
+                "style": {"type": "string", "enum": list(TEXT_STYLES)},
+                "position": {"type": "string", "enum": ["top", "bottom"]},
+                "tab": {"type": "string", "description": "Tab name, if the dashboard has tabs."},
+            },
+            "required": ["dashboard_id", "text"],
+        },
+    },
+    {
+        "name": "propose_new_chart",
+        "description": "Propose a brand NEW chart on this dashboard, built from a table in get_tables (no SQL needed). "
+        "If the user has not said what it should show, ask first.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "dashboard_id": _DASH,
+                "title": {"type": "string"},
+                "display": {"type": "string", "description": "bar, line, area, row, pie, table, scalar, ..."},
+                "table": {"type": "string"},
+                "query": _QUERY,
+                "explain": {"type": "string", "description": "One short sentence: what the chart shows."},
+            },
+            "required": ["dashboard_id", "title", "display", "table", "query"],
+        },
+    },
+    {
+        "name": "propose_new_dashboard",
+        "description": f"Propose a brand NEW dashboard with up to {MAX_NEW_CHARTS} new charts (and optional filters and "
+        "heading), built from tables in get_tables. Ask the user what it should show if they have not said.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "dashboard_id": _DASH,
+                "name": {"type": "string"},
+                "charts": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "title": {"type": "string"}, "display": {"type": "string"},
+                            "table": {"type": "string"}, "query": _QUERY,
+                        },
+                        "required": ["title", "display", "table", "query"],
+                    },
+                },
+                "filters": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {"column": {"type": "string"}, "label": {"type": "string"}},
+                        "required": ["column"],
+                    },
+                },
+                "heading": {"type": "string"},
+            },
+            "required": ["dashboard_id", "name", "charts"],
+        },
+    },
+]  # fmt: skip

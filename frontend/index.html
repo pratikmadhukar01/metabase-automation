@@ -268,7 +268,7 @@
         <select id="devField">
           <option value="display">chart type</option><option value="name">title</option><option value="description">description</option>
           <option value="filter">filter (City=Mumbai)</option><option value="layout">layout (full_width, move_up, remove...)</option>
-          <option value="sql">SQL (value = new SQL)</option><option value="query">query-builder data (value = JSON)</option><option value="new_chart">new chart (value = Title ||| SQL)</option>
+          <option value="sql">SQL (value = new SQL)</option><option value="query">query-builder data (value = JSON)</option><option value="build">build (value = JSON with "tool")</option><option value="new_chart">new chart (value = Title ||| SQL)</option>
           <option value="duplicate_chart">duplicate chart (value = new title)</option><option value="duplicate_dashboard">duplicate dashboard (value = name)</option>
         </select>
         <input id="devValue" placeholder="new value" style="width:200px">
@@ -335,10 +335,11 @@ function ago(epoch) {
 }
 function kindLabel(p) {
   const k = p.kind || 'chart';
-  return { sql: 'Data (SQL)', query: 'Data', filter: 'Filter', layout: 'Layout', duplicate_dashboard: 'New dashboard' }[k]
+  return { sql: 'Data (SQL)', query: 'Data', filter: 'Filter', layout: 'Layout', duplicate_dashboard: 'New dashboard',
+           new_dashboard: 'New dashboard', new_chart: 'New chart', dashboard_edit: p.chart_name || 'Dashboard' }[k]
       || (k === 'duplicate_chart' ? (p.new_sql ? 'New chart' : 'Chart copy') : 'Chart');
 }
-const DASH_KINDS = ['filter', 'layout', 'duplicate_chart', 'duplicate_dashboard'];       // these preview as a whole dashboard
+const DASH_KINDS = ['filter', 'layout', 'duplicate_chart', 'duplicate_dashboard', 'dashboard_edit', 'new_chart', 'new_dashboard'];       // these preview as a whole dashboard
 
 /* ---------------------------------------------------------------- Metabase guest embed (it renews its own token via /api/embed/token) */
 async function loadEmbed() {
@@ -422,8 +423,9 @@ function ideas() {
   const first = c.find(x => x.display !== 'scalar') || c[0], last = c[c.length - 1];
   const out = {
     'Charts': [`Change "${first.name}" to a line chart`, `Rename "${last.name}" to `, `Add a description to "${c[0].name}": `],
-    'Data': [`In "${first.name}", show only the top 5`, `Add a new chart based on "${first.name}" that shows a count of `, `Change "${first.name}" to group by `],
-    'Filters': f.length ? [`Set the ${f[0].name} filter to `, `Clear the ${f[0].name} filter`] : [],
+    'Data': [`In "${first.name}", show only the top 5`, `Add a new chart that shows `, `Change "${first.name}" to group by `],
+    'Filters': [...(f.length ? [`Set the ${f[0].name} filter to `] : []), 'Add a filter for ', 'Add a date range filter'],
+    'Build': ['Add a new tab called ', 'Add a heading at the top: ', 'Build me a new dashboard that shows '],
     'Layout': [`Make "${c[0].name}" full width`, `Move "${last.name}" to the top`, `Remove "${last.name}" from this dashboard`],
     'Copies': [`Copy "${first.name}" as a table`, `Make a copy of this dashboard`],
   };
@@ -446,8 +448,9 @@ function renderGuide() {
   const all = ideas(), g = $('guide'); g.innerHTML = '';
   const info = {
     'Charts': 'Change the chart type (bar, line, area, pie, table and more), the title or the description.',
-    'Data': 'Change what a chart shows: top 5, group by, totals or averages, filters. Or add a new chart based on an existing SQL chart. Only tables already on this dashboard are used.',
-    'Filters': 'Set or clear the default value of a filter.',
+    'Data': 'Change what a chart shows: top 5, group by, totals or averages, filters. Or add a brand new chart. Only tables already on this dashboard are used.',
+    'Filters': 'Add a new filter (a list of values or a date range), connect a filter to more charts, or set or clear its default value.',
+    'Build': 'Add a tab, a heading or a note, or build a whole new dashboard with its own charts. Only tables this dashboard already uses.',
     'Layout': 'Move or resize a chart, make it full width, or remove it from this dashboard (the chart itself is kept).',
     'Copies': 'Copy a chart onto this dashboard, or copy the whole dashboard.',
   };
@@ -457,7 +460,7 @@ function renderGuide() {
     g.appendChild(card);
   });
   const soon = el('div', 'item soon'); soon.append(el('h4', '', 'Not possible yet'),
-    el('p', '', 'Deleting a chart completely, adding a new filter, filters with several values, and charts that use joins or custom columns.'));
+    el('p', '', 'Deleting a chart or dashboard completely, filters with several default values, tables this dashboard does not use, and charts that use joins or custom columns.'));
   g.appendChild(soon);
 }
 function setBusy(on) { state.busy = on; $('sendBtn').disabled = on; $('msg').disabled = on; }
@@ -522,7 +525,8 @@ function openReview(p) {
   const box = $('changeBox'); box.innerHTML = '';
   const isDash = DASH_KINDS.includes(p.kind);
   const what = {filter: 'Default value', layout: 'Size and position', duplicate_chart: p.new_sql ? 'A new chart with its own data' : 'A new copy on this dashboard',
-                duplicate_dashboard: 'A new dashboard', query: p.explain || 'What the chart shows'}[p.kind] || p.field_label || p.field;
+                duplicate_dashboard: 'A new dashboard', query: p.explain || 'What the chart shows',
+                new_chart: p.explain || 'A new chart on this dashboard', new_dashboard: 'A new dashboard', dashboard_edit: p.chart_name}[p.kind] || p.field_label || p.field;
   if (p.kind === 'sql') {
     const [oldBox, newBox] = sqlDiff(p.old || '', p.new || '');
     box.append(row('What changes', p.explain || 'The SQL query'), rowNode('Now', oldBox), rowNode('After', newBox));
@@ -538,7 +542,7 @@ function openReview(p) {
   $('compare').classList.toggle('flip', isDash); $('seg').hidden = !isDash;
   if (isDash) setView('after'); else $('compare').querySelectorAll('figure').forEach(f => f.classList.remove('off'));
   $('capBefore').textContent = isDash ? 'Now (live dashboard)' : 'Now (live chart)';
-  $('capAfter').textContent = p.kind === 'duplicate_dashboard' ? 'The new dashboard (preview)' : 'After change (preview)';
+  $('capAfter').textContent = ['duplicate_dashboard', 'new_dashboard'].includes(p.kind) ? 'The new dashboard (preview)' : 'After change (preview)';
   if (isDash) {
     mount($('beforeHolder'), 'metabase-dashboard', 'dashboard-id', p.dashboard_id, false);
     mount($('afterHolder'), 'metabase-dashboard', 'dashboard-id', p.draft_id, false);

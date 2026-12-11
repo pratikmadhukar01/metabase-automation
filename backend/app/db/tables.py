@@ -64,7 +64,7 @@ change_proposals = Table(
     Column("chart_id", Integer, nullable=False),
     Column(
         "kind", String(40), nullable=False
-    ),  # chart, sql, query, filter, layout, duplicate_chart, duplicate_dashboard
+    ),  # chart, sql, query, filter, layout, duplicate_chart, duplicate_dashboard, dashboard_edit, new_chart, new_dashboard
     Column("field", String(40), nullable=False),
     Column("request_text", Text),
     Column("details", Json, nullable=False),  # old / new values and everything needed to apply it

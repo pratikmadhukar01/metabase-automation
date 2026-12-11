@@ -57,6 +57,7 @@ class FakeMetabase:
         self.metadata = metadata or {"tables": []}  # what /api/database/<id>/metadata returns
         self.rows = rows  # rows a chart query returns
         self.log, self.writes, self.embedding_calls = [], [], []
+        self.created = []  # ('card' or 'dashboard', id) made with POST
         self._next = {"id": next_id, "dc": 5000}
 
     # ---- helpers for tests
@@ -93,6 +94,16 @@ class FakeMetabase:
             self.writes.append((method, path))
         if p[1] == "database":
             return copy.deepcopy(self.metadata) if len(p) > 3 else {"id": 2, "engine": "postgres"}
+        if p[1] in ("card", "dashboard") and len(p) == 2 and method == "POST":  # create a new chart / dashboard
+            new = {"id": self._new("id"), "description": None, **copy.deepcopy(j)}
+            if p[1] == "card":
+                new.setdefault("visualization_settings", {})
+                self.cards[new["id"]] = new
+            else:
+                new.update(parameters=[], dashcards=[], tabs=[])
+                self.dashboards[new["id"]] = new
+            self.created.append((p[1], new["id"]))
+            return copy.deepcopy(new)
         if p[1] == "card":
             return self._card(method, int(p[2]), p[3] if len(p) > 3 else None, j)
         if p[1] == "dashboard":
@@ -166,6 +177,8 @@ class FakeMetabase:
                 x["id"] = self._new("dc")
             merged = dict(old.get(x["id"], {}), **x)
             merged.setdefault("dashboard_tab_id", None)
+            if "tabs" in j and not j["tabs"]:  # like Metabase: no tabs left, so no card is on a tab
+                merged["dashboard_tab_id"] = None
             new.append(merged)
         d["dashcards"] = new
 

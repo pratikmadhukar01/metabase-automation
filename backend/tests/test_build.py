@@ -1,0 +1,285 @@
+"""Building: new filters, connecting a filter, new tabs, headings/text, new charts and new dashboards from scratch.
+The formats were first checked on the real Metabase (v0.65); here it is the fake."""
+
+import copy
+
+import pytest
+
+from app.ai.agent import Turn
+from app.integrations import mbql
+from app.integrations.shapes import native_sql
+from app.services.service import public
+from tests import fakes
+from tests.helpers import call, expect, run_agent
+
+FIELDS = [
+    {"id": 72, "name": "id", "base_type": "type/Integer"},
+    {"id": 73, "name": "city", "base_type": "type/Text"},
+    {"id": 74, "name": "payment_mode", "base_type": "type/Text"},
+    {"id": 75, "name": "amount", "base_type": "type/Decimal"},
+    {"id": 76, "name": "created_at", "base_type": "type/Date"},
+]
+SQL = "SELECT SUM(amount) AS revenue FROM orders WHERE 1=1 [[AND city = {{city}}]]"
+CITY_TAG = {"city": {"name": "city", "id": "t1", "type": "text", "display-name": "City"}}
+QB = mbql.build(mbql.check({"metric": "avg", "column": "amount", "group_by": ["city"]}, FIELDS), 9, 2, FIELDS)
+COUNT = {"metric": "count", "group_by": ["payment_mode"]}
+
+
+def sql_card(cid, name, tags=None):
+    dq = {"type": "native", "database": 2, "native": {"query": SQL, "template-tags": copy.deepcopy(tags or {})}}
+    return fakes.card(cid, name, "scalar", dataset_query=dq)
+
+
+@pytest.fixture
+def mb(monkeypatch):
+    cards = {
+        41: sql_card(41, "Revenue", CITY_TAG),
+        42: sql_card(42, "Revenue (no variable)"),
+        50: fakes.card(50, "Avg by city", "bar", dataset_query=copy.deepcopy(QB)),
+    }
+    dashboards = {
+        4: {
+            "id": 4,
+            "name": "Sales",
+            "collection_id": 5,
+            "parameters": [{"id": "pcity", "name": "City", "slug": "city", "type": "string/=", "sectionId": "string"}],
+            "dashcards": [fakes.dashcard(i, cid, row=(i - 1) * 4) for i, cid in ((1, 41), (2, 42), (3, 50))],
+        },
+        6: {"id": 6, "name": "Other", "parameters": [], "dashcards": []},
+    }
+    metadata = {"tables": [{"id": 9, "name": "orders", "fields": FIELDS}]}
+    return fakes.use(monkeypatch, fakes.FakeMetabase(cards, dashboards, metadata=metadata))
+
+
+def build(svc, user, tool, **args):
+    return svc.propose_tool(user, 4, tool, args, "test")
+
+
+def links(mb, did, param_id):
+    """{chart id: target} for one filter on one dashboard."""
+    return {
+        dc["card_id"]: pm["target"]
+        for dc in mb.dashboards[did]["dashcards"]
+        for pm in dc.get("parameter_mappings") or []
+        if pm["parameter_id"] == param_id
+    }
+
+
+# ---------------------------------------------------------------- filters
+def test_new_filter_connects_the_charts_that_can_use_it(svc, store, mb, alice):
+    p = build(svc, alice, "propose_add_filter", column="payment_mode", label="Payment mode")
+    assert p["kind"] == "dashboard_edit" and p["draft_id"] in mb.dashboards
+    assert [x["name"] for x in mb.dashboards[4]["parameters"]] == ["City"]  # live untouched
+    assert "1 of 3 charts" in public(p)["new"] and any("cannot use this filter" in w for w in p["warnings"])
+    svc.approve(alice, p["id"])
+    prm = mb.dashboards[4]["parameters"][-1]
+    assert (prm["name"], prm["type"], prm["slug"]) == ("Payment mode", "string/=", "payment_mode")
+    assert links(mb, 4, prm["id"]) == {
+        50: ["dimension", ["field", 74, {"base-type": "type/Text"}], {"stage-number": 0}]
+    }
+    assert p["draft_id"] not in mb.dashboards and store.backups_for(p["id"])
+    svc.undo(alice, p["id"])
+    assert [x["name"] for x in mb.dashboards[4]["parameters"]] == ["City"] and not links(mb, 4, prm["id"])
+
+
+def test_date_range_filter_with_a_default(svc, mb, alice):
+    p = build(svc, alice, "propose_add_filter", column="created_at", label="Order date", default="past 30 days")
+    svc.approve(alice, p["id"])
+    prm = mb.dashboards[4]["parameters"][-1]
+    assert prm["type"] == "date/all-options" and prm["default"] == "past30days"
+    assert list(links(mb, 4, prm["id"])) == [50]
+
+
+def test_connect_existing_filter_reaches_sql_variables_and_query_builder_charts(svc, mb, alice):
+    p = build(svc, alice, "propose_connect_filter", filter_name="City")
+    assert public(p)["old"] == "Connected to 0 charts" and "2 charts" in public(p)["new"]
+    svc.approve(alice, p["id"])
+    got = links(mb, 4, "pcity")
+    assert got[41] == ["variable", ["template-tag", "city"]]
+    assert got[50][0] == "dimension" and got[50][1][1] == 73 and 42 not in got
+    svc.undo(alice, p["id"])
+    assert not links(mb, 4, "pcity")
+
+
+FILTER_REFUSALS = {
+    "unknown column": ({"column": "price"}, "Unknown column"),
+    "exists already": ({"column": "city", "label": "City"}, "already a filter"),
+    "bad date default": ({"column": "created_at", "default": "someday"}, "date filter"),
+}
+
+
+@pytest.mark.parametrize("name", FILTER_REFUSALS)
+def test_filter_refusals_create_nothing(svc, mb, alice, name):
+    args, words = FILTER_REFUSALS[name]
+    assert words in expect(400, build, svc, alice, "propose_add_filter", **args)
+    assert set(mb.dashboards) == {4, 6} and not mb.writes
+
+
+# ---------------------------------------------------------------- tabs and text
+def test_first_tab_puts_current_charts_on_overview_and_moves_chosen_ones(svc, mb, alice):
+    p = build(svc, alice, "propose_add_tab", name="Trends", chart_ids=[50])
+    assert public(p)["new"] == "Tabs: Overview (all current charts), Trends (with Avg by city moved there)"
+    svc.approve(alice, p["id"])
+    tabs = {t["name"]: t["id"] for t in mb.dashboards[4]["tabs"]}
+    assert list(tabs) == ["Overview", "Trends"]
+    where = {dc["card_id"]: dc["dashboard_tab_id"] for dc in mb.dashboards[4]["dashcards"]}
+    assert where == {41: tabs["Overview"], 42: tabs["Overview"], 50: tabs["Trends"]}
+    assert mb.place(4, 50)[0] == 0  # top of the new tab
+    svc.undo(alice, p["id"])
+    assert mb.dashboards[4]["tabs"] == [] and all(
+        dc.get("dashboard_tab_id") is None for dc in mb.dashboards[4]["dashcards"]
+    )
+
+
+def test_tab_names_must_be_new(svc, mb, alice):
+    mb.dashboards[4]["tabs"] = [{"id": 7, "name": "Trends", "position": 0}]
+    for dc in mb.dashboards[4]["dashcards"]:
+        dc["dashboard_tab_id"] = 7
+    assert "already a tab" in expect(400, build, svc, alice, "propose_add_tab", name="trends")
+
+
+def test_heading_at_the_top_pushes_charts_down_and_undo_removes_it(svc, mb, alice):
+    before = {c: mb.place(4, c) for c in (41, 42, 50)}
+    p = build(svc, alice, "propose_add_text", text="Sales at a glance")
+    svc.approve(alice, p["id"])
+    box = next(dc for dc in mb.dashboards[4]["dashcards"] if dc["card_id"] is None)
+    assert box["visualization_settings"]["text"] == "Sales at a glance"
+    assert box["visualization_settings"]["virtual_card"]["display"] == "heading" and box["row"] == 0
+    assert all(mb.place(4, c)[0] == before[c][0] + 1 for c in before)
+    svc.undo(alice, p["id"])
+    assert all(dc["card_id"] for dc in mb.dashboards[4]["dashcards"]) and {c: mb.place(4, c) for c in before} == before
+
+
+def test_text_box_at_the_bottom(svc, mb, alice):
+    p = build(svc, alice, "propose_add_text", text="Numbers are in rupees.", style="text", position="bottom")
+    svc.approve(alice, p["id"])
+    box = next(dc for dc in mb.dashboards[4]["dashcards"] if dc["card_id"] is None)
+    assert box["row"] == 12 and box["visualization_settings"]["virtual_card"]["display"] == "text"
+
+
+def test_stale_dashboard_blocks_approve_and_undo(svc, mb, alice):
+    p = build(svc, alice, "propose_add_text", text="Hello")
+    mb.dashboards[4]["parameters"].append({"id": "x", "name": "Someone else's", "slug": "x", "type": "string/="})
+    expect(409, svc.approve, alice, p["id"])
+    mb.dashboards[4]["parameters"].pop()
+    p2 = build(svc, alice, "propose_add_text", text="Hello")
+    svc.approve(alice, p2["id"])
+    mb.dashboards[4]["dashcards"][0]["row"] += 10
+    expect(409, svc.undo, alice, p2["id"])
+
+
+# ---------------------------------------------------------------- new chart from scratch
+def test_new_chart_is_built_test_run_and_wired_to_matching_filters(svc, store, mb, alice):
+    q = {"metric": "sum", "column": "amount", "group_by": ["payment_mode"]}
+    p = build(svc, alice, "propose_new_chart", title="Amount by payment mode", display="pie", table="orders", query=q)
+    card = mb.cards[p["new_card_id"]]
+    assert (
+        native_sql(card) is None
+        and mbql.describe(mbql.read(card["dataset_query"], FIELDS)) == "Sum of amount by payment_mode"
+    )
+    assert card["visualization_settings"] == {"pie.dimension": "payment_mode", "pie.metric": "sum"}
+    assert card["collection_id"] == 5 and ("POST", f"/api/card/{card['id']}/query") in mb.log
+    assert card["id"] in mb.card_ids(p["draft_id"]) and card["id"] not in mb.card_ids(4)
+    svc.approve(alice, p["id"])
+    assert card["id"] in mb.card_ids(4) and p["draft_id"] not in mb.dashboards
+    assert links(mb, 4, "pcity")[card["id"]][1][1] == 73  # the City filter reaches the new chart
+    svc.undo(alice, p["id"])
+    assert card["id"] not in mb.cards and card["id"] not in mb.card_ids(4)
+
+
+def test_rejecting_a_new_chart_deletes_it(svc, mb, alice):
+    p = build(svc, alice, "propose_new_chart", title="Orders", display="bar", table="orders", query=COUNT)
+    svc.reject(alice, p["id"])
+    assert set(mb.cards) == {41, 42, 50} and set(mb.dashboards) == {4, 6}
+
+
+def test_new_chart_mistakes_are_explained(svc, mb, alice):
+    assert "Unknown table" in expect(
+        400, build, svc, alice, "propose_new_chart", title="x", display="bar", table="users", query=COUNT
+    )
+    assert "Unknown column" in expect(
+        400,
+        build,
+        svc,
+        alice,
+        "propose_new_chart",
+        title="x",
+        display="bar",
+        table="orders",
+        query={"metric": "sum", "column": "price"},
+    )
+    assert "chart type" in expect(
+        400, build, svc, alice, "propose_new_chart", title="x", display="map3d", table="orders", query=COUNT
+    )
+    assert not mb.writes
+
+
+# ---------------------------------------------------------------- new dashboard from scratch
+CHARTS = [
+    {"title": "Orders by mode", "display": "bar", "table": "orders", "query": COUNT},
+    {"title": "Amount by month", "display": "line", "table": "orders",
+     "query": {"metric": "sum", "column": "amount", "group_by": [{"column": "created_at", "unit": "month"}]}},
+    {"title": "Total amount", "display": "scalar", "table": "orders", "query": {"metric": "sum", "column": "amount"}},
+]  # fmt: skip
+
+
+def test_new_dashboard_preview_approve_undo(svc, store, mb, alice, bob):
+    p = build(
+        svc, alice, "propose_new_dashboard", name="Payments", charts=CHARTS, heading="Payments overview",
+        filters=[{"column": "city"}, {"column": "created_at", "label": "Order date"}],
+    )  # fmt: skip
+    did = p["new_dashboard_id"]
+    dash = mb.dashboards[did]
+    assert dash["name"] == "Payments" and dash["collection_id"] == 5 and p["draft_id"] == did
+    assert [x["name"] for x in dash["parameters"]] == ["City", "Order date"]
+    charts = [dc for dc in dash["dashcards"] if dc["card_id"]]
+    assert [mb.cards[dc["card_id"]]["name"] for dc in charts] == [c["title"] for c in CHARTS]
+    assert [(dc["col"], dc["size_x"]) for dc in charts] == [(0, 12), (12, 12), (0, 24)]  # last odd chart is full width
+    assert all(len(dc["parameter_mappings"]) == 2 for dc in charts)
+    assert svc.embed_token(alice, "dashboard", did)
+    expect(403, svc.embed_token, bob, "dashboard", did)
+    assert did not in [d["id"] for d in svc.dashboards(alice)]
+    svc.approve(alice, p["id"])
+    assert did in [d["id"] for d in svc.dashboards(alice)] and did in mb.dashboards
+    svc.undo(alice, p["id"])
+    assert did not in mb.dashboards and did not in [d["id"] for d in svc.dashboards(alice)]
+    assert set(mb.cards) == {41, 42, 50}
+
+
+def test_rejecting_a_new_dashboard_deletes_it_and_its_charts(svc, mb, alice):
+    p = build(svc, alice, "propose_new_dashboard", name="Payments", charts=CHARTS[:1])
+    svc.reject(alice, p["id"])
+    assert set(mb.dashboards) == {4, 6} and set(mb.cards) == {41, 42, 50}
+
+
+def test_new_dashboard_refusals(svc, mb, alice):
+    assert "at least one" in expect(400, build, svc, alice, "propose_new_dashboard", name="Empty", charts=[])
+    assert "At most" in expect(400, build, svc, alice, "propose_new_dashboard", name="Big", charts=CHARTS * 3)
+    bad = [dict(CHARTS[0], query={"metric": "avg", "column": "city"})]
+    assert "not a number" in expect(400, build, svc, alice, "propose_new_dashboard", name="Bad", charts=bad)
+    expect(403, svc.propose_tool, alice, 6, "propose_new_dashboard", {"name": "x", "charts": CHARTS})
+    assert not mb.writes
+
+
+# ---------------------------------------------------------------- through the Gemini loop
+def test_gemini_reads_tables_then_adds_a_tab(svc, store, mb, alice):
+    script = [
+        call("get_tables"),
+        Turn(calls=[{"name": "propose_add_tab", "args": {"name": "Trends"}}]),
+        Turn(text="unused"),
+    ]
+    out, model = run_agent(svc, store, alice, 4, script, "add a tab called Trends", version="v2")
+    tables = model.results[0][0]["response"]["tables"]
+    assert tables[0]["table"] == "orders" and {"name": "created_at", "kind": "date"} in tables[0]["columns"]
+    assert out["proposal"]["kind"] == "dashboard_edit" and "Trends" in out["proposal"]["new"]
+    names = {d["name"] for d in model.declarations}
+    assert {"propose_add_filter", "propose_new_dashboard", "propose_add_text"} <= names
+
+
+def test_gemini_new_dashboard_error_goes_back_to_gemini(svc, store, mb, alice):
+    script = [
+        Turn(calls=[{"name": "propose_new_dashboard", "args": {"name": "Marketing", "charts": []}}]),
+        Turn(text="What should it show?"),
+    ]
+    out, model = run_agent(svc, store, alice, 4, script, "build me a new dashboard for marketing", version="v1")
+    assert "at least one" in model.results[0][0]["response"]["error"] and out["proposal"] is None

@@ -225,6 +225,15 @@ def dev_propose(body: DevProposeBody, user: JsonDict = Depends(current_user)) ->
         p = service.propose_query(
             user["id"], body.dashboard_id, body.chart_id, spec, "Data changed (dev test)", "dev test"
         )
+    elif body.field == "build":
+        try:
+            spec = json.loads(body.new_value)
+        except ValueError:
+            raise HTTPException(400, 'value must be JSON like {"tool": "propose_add_tab", "name": "Trends"}')
+        tool = str(spec.pop("tool", ""))
+        if not tool.startswith("propose_"):
+            raise HTTPException(400, "tool must be one of the propose_ tools")
+        p = service.propose_tool(user["id"], body.dashboard_id, tool, spec, "dev test")
     elif body.field == "new_chart":
         title, _, sql = body.new_value.partition("|||")
         p = service.propose_duplicate_chart(

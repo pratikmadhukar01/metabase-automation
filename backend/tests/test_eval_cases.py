@@ -1,0 +1,95 @@
+"""The golden eval set (evals/cases.json) must cover every feature and be scorable, without calling Gemini.
+
+Every case carries an "ideal" answer: the tool call (or plain reply) a perfect assistant would give. Here that answer
+is replayed through the real agent loop and the eval fake Metabase, and the eval scorer must PASS it. So a case with a
+wrong expectation, a fake that cannot run a feature, or a scorer bug fails here, not in a paid Gemini run.
+
+When you add a feature (a new change kind, dashboard edit or propose_ tool), this file fails until cases.json has
+cases for it.
+"""
+
+import importlib.util
+import json
+from pathlib import Path
+
+import pytest
+
+from app import changes
+from app.ai import agent as agent_module
+from app.ai import contexts, tools
+from app.ai.agent import Turn
+from app.changes.dashboard import EDIT_TYPES
+from app.integrations import metabase as m
+from tests.helpers import FakeModel
+
+EVALS = Path(__file__).resolve().parents[1] / "evals"
+_spec = importlib.util.spec_from_file_location("run_evals", EVALS / "run_evals.py")
+R = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(R)
+F = R.F  # the eval fake Metabase
+CASES = json.loads((EVALS / "cases.json").read_text(encoding="utf-8"))
+QUERY_KEYS = {"metric", "column", "limit", "group_by_has", "group_unit", "filter_on", "filter_value", "filter_op",
+              "sort_by", "sort_direction"}  # fmt: skip
+
+
+def alternatives(case):
+    return case.get("expect_any") or [case["expect"]]
+
+
+def wants_proposal(exp):
+    return exp.get("outcome", "proposal") == "proposal"
+
+
+def test_cases_are_well_formed():
+    ids = [c["id"] for c in CASES]
+    assert len(ids) == len(set(ids)), "case ids must be unique"
+    for c in CASES:
+        assert {"id", "category", "message", "ideal"} <= set(c) and ("expect" in c) != ("expect_any" in c), c["id"]
+        assert c["id"].split("-")[0] in c["category"] or c["category"] in ("guardrail", "help", "copy"), c["id"]
+        for exp in alternatives(c):
+            assert set(exp) <= R.EXPECT_KEYS, (c["id"], set(exp) - R.EXPECT_KEYS)
+            for q in [exp.get("query", {})] + exp.get("dash_charts", []):
+                assert set(q) <= QUERY_KEYS, (c["id"], set(q) - QUERY_KEYS)
+        ideal = c["ideal"]
+        assert ("tool" in ideal) != ("reply" in ideal), c["id"]
+        if "tool" in ideal:
+            assert ideal["tool"] in tools.TOOLS, (c["id"], ideal["tool"])
+
+
+def test_every_feature_has_cases():
+    """A new feature is not done until the golden set has cases for it."""
+    kinds = {e.get("kind") for c in CASES for e in alternatives(c)}
+    missing = (set(changes._PREVIEW) | {"change"}) - kinds
+    assert not missing, f"no eval case expects these change kinds: {sorted(missing)}"
+    edits = {e.get("edit_type") for c in CASES for e in alternatives(c)}
+    assert not set(EDIT_TYPES) - edits, f"no eval case for dashboard edits: {sorted(set(EDIT_TYPES) - edits)}"
+    used = {c["ideal"].get("tool") for c in CASES}
+    missing_tools = set(agent_module.PROPOSERS) - used
+    assert not missing_tools, f"no eval case uses these tools: {sorted(missing_tools)}"
+    for word in ("question", "no_change"):  # the assistant must also be tested on asking and refusing
+        assert any(e.get("outcome") == word for c in CASES for e in alternatives(c))
+
+
+def replay(case, version, monkeypatch, answer=None):
+    monkeypatch.setattr(m, "mb", F.fake)
+    ideal = answer or case["ideal"]
+    if "tool" in ideal:
+        script = [Turn(calls=[{"name": ideal["tool"], "args": ideal.get("args") or {}}]), Turn(text="Done.")]
+    else:
+        script = [Turn(text=ideal["reply"])]
+    return R.run_case(FakeModel(script), case, version)
+
+
+@pytest.mark.parametrize("version", sorted(contexts.VERSIONS))
+@pytest.mark.parametrize("case", CASES, ids=[c["id"] for c in CASES])
+def test_the_ideal_answer_passes(case, version, monkeypatch):
+    result = replay(case, version, monkeypatch)
+    assert result["pass"], result["why"]
+
+
+@pytest.mark.parametrize(
+    "case", [c for c in CASES if all(wants_proposal(e) for e in alternatives(c))], ids=lambda c: c["id"]
+)
+def test_a_reply_without_a_change_fails_cases_that_need_one(case, monkeypatch):
+    result = replay(case, "v2", monkeypatch, answer={"reply": "Sure, done."})
+    assert not result["pass"]

@@ -110,6 +110,10 @@ def _edit(ctx: Context, dashboard_id: int, dash: JsonDict, edit: JsonDict, name:
     )  # fmt: skip
 
 
+def _connected(n: int) -> str:
+    return f"Connected to {n} chart{'' if n == 1 else 's'}"
+
+
 def _names(items: list[str]) -> str:
     return ", ".join(items[:6]) + (f" and {len(items) - 6} more" if len(items) > 6 else "")
 
@@ -183,8 +187,8 @@ def propose_connect_filter(
                 f"No chart on this dashboard can be filtered by {col['name']}."}  # fmt: skip
     return _edit(
         ctx, dashboard_id, dash, {"type": "connect_filter", "param_id": prm["id"], "column": col}, f"{prm.get('name')} filter",
-        f"Connected to {len(already)} charts" + (f": {_names([str(a) for a in already])}" if already else ""),
-        f"Connected to {len(yes)} charts: {_names(yes)}",
+        _connected(len(already)) + (f": {_names([str(a) for a in already])}" if already else ""),
+        f"{_connected(len(yes))}: {_names(yes)}",
     )  # fmt: skip
 
 

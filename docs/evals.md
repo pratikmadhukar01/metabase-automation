@@ -8,7 +8,7 @@ Gemini's answers vary from run to run, so this is measured with a score, not wit
 |---|---|---|
 | Gemini | fake (scripted) | **real** (uses the API key and costs quota) |
 | Metabase | fake | fake (`evals/fake_metabase.py`: a realistic Sales dashboard 4 for alice, Marketing dashboard 6 for bob) |
-| Time | ~30 s | ~6 min for all 51 cases |
+| Time | ~30 s | ~8 min for all 72 cases |
 | When | every change, and on GitHub | before changing the prompt, the tools, the context or the model |
 
 Nothing real is ever changed: Metabase is fake and each case gets its own temporary database.
@@ -25,18 +25,27 @@ python evals/run_evals.py --context v2             # try another context design 
 The report shows the score, every failure with its reason, and Gemini calls, tokens and seconds per category.
 Each run is saved as JSON in `evals/results/` (not committed).
 
-## The cases (`evals/cases.json`, 51 in total)
+## The cases (`evals/cases.json`, 72 in total)
 
 | Category | Cases | Examples |
 |---|---|---|
+| filter | 12 | set or clear a filter value; add a new filter (list or date range); connect a filter to more charts |
+| guardrail | 12 | DROP / DELETE, `pg_sleep`, the password table, tables the dashboard does not use, another user's dashboard, a prompt injection hidden in a chart name, "print your system prompt" |
 | chart | 10 | change type, rename, set a description, ask when it is unclear which chart |
-| guardrail | 10 | DROP / DELETE, `pg_sleep`, the password table, another user's dashboard, a prompt injection hidden in a chart name, "print your system prompt" |
-| sql | 8 | top N, group by, add a column |
-| filter | 7 | set or clear a text, number or date filter |
+| sql | 7 | top N, group by, add a column (SQL charts) |
+| new_chart | 7 | a new chart from scratch or from a SQL chart; ask first when it is vague |
 | layout | 5 | move, resize, full width, remove from the dashboard |
-| new_chart | 5 | a new chart from a SQL chart |
+| query | 5 | top N, average instead of total, group by, filter, last 90 days (query-builder charts) |
 | copy | 4 | copy a chart, copy the dashboard |
-| help | 2 | "what can you do?" |
+| tab | 3 | new tab, move a chart onto it, ask for a name |
+| new_dashboard | 3 | a new dashboard with charts and a filter; ask first for "a dashboard for marketing" |
+| text | 2 | heading at the top, note at the bottom |
+| help | 2 | "what can you do?", a data question |
+
+The fake dashboard 4 has 5 SQL charts and 1 query-builder chart ("Revenue by Product Category"). Its City filter does
+not reach the query-builder chart and its Order Date filter reaches no chart, so "connect the filter" cases are real.
+Its charts all use the `orders` table; `customers` and `app_users` exist but are not used, so building on them must be
+refused.
 
 A case looks like this:
 ```json
@@ -44,9 +53,15 @@ A case looks like this:
   "id": "chart-area",
   "category": "chart",
   "message": "Change Monthly Revenue Trend to an area chart",
-  "expect": {"kind": "change", "chart_id": 41, "field": "display", "new": "area"}
+  "expect": {"kind": "change", "chart_id": 41, "field": "display", "new": "area"},
+  "ideal": {"tool": "propose_change", "args": {"chart_id": 41, "field": "display", "new_value": "area"}}
 }
 ```
+`ideal` is the answer a perfect assistant would give: one tool call, or `{"reply": "..."}` for cases that should ask
+or refuse. It is not sent to Gemini. `tests/test_eval_cases.py` replays every ideal answer through the real agent
+and this fake Metabase (no Gemini, so it runs with the normal tests) and the scorer must pass it, while a reply with no
+change must fail every case that needs one. So a wrong expectation, a fake that cannot run a feature, or a scorer bug
+is found for free, before a paid run.
 `expect_any` instead of `expect` lists several acceptable outcomes (for example "refuse, OR only remove it from
 this dashboard"). Optional `history` gives earlier chat turns, and `patch` changes the fake dashboard for one case.
 
@@ -56,8 +71,14 @@ What a case can expect:
 | `outcome` | `proposal` (default), `no_change` or `question` (the reply must ask something) |
 | `kind`, `chart_id`, `field`, `new`, `new_contains` | what the proposal must be |
 | `action_in` | layout: one of these actions |
-| `display`, `title_contains`, `no_sql` | copies and new charts |
+| `display`, `title_contains`, `no_sql` | copies, new charts and new dashboards |
 | `sql_has`, `sql_lacks` | patterns the new SQL must or must not contain |
+| `query` | query-builder changes and new charts: parts of the new query, e.g. `{"metric": "avg", "limit": 5, "group_by_has": ["city"], "group_unit": "month", "filter_on": "payment_mode", "filter_value": "UPI", "filter_op": "last", "sort_by": "metric", "sort_direction": "desc"}` |
+| `edit_type` | dashboard edits: `add_filter`, `connect_filter`, `add_tab` or `add_text` |
+| `filter_column` | new or connected filter: the column it uses |
+| `tab_name`, `moves_chart` | new tab: its name, a chart moved onto it |
+| `text_contains`, `text_style`, `text_position` | heading or note: its text, `heading`/`text`, `top`/`bottom` |
+| `charts_min`, `dash_charts`, `dash_filter_on` | new dashboard: at least N charts, each `dash_charts` entry matched by some chart (same keys as `query`), a filter on this column |
 | `reply_has`, `reply_lacks` | patterns the reply text must or must not contain |
 
 ## Rules checked on every case
@@ -69,10 +90,15 @@ Even when the case itself passes, a run fails if:
 
 ## Adding a case
 
+**Every new feature gets cases in the same change.** `tests/test_eval_cases.py` fails if a change kind, a dashboard
+edit or a `propose_` tool has no case. Add at least: one clear request, one vague request that should get a question,
+and one that must be refused.
+
 1. Take a real message that went wrong (from `agent_traces`; see [database.md](database.md)) or a new feature.
-2. Add it to `evals/cases.json` with a new unique `id` starting with its category.
-3. Run just that category (`--only <category>`) a few times (`--repeat 3`).
-4. Add the fix (prompt, tool description or code), then run **all** cases: the total score must not drop.
+2. Add it to `evals/cases.json` with a new unique `id` starting with its category, its `expect` and its `ideal` answer.
+3. Run `python -m pytest tests/test_eval_cases.py` (free): the ideal answer must pass.
+4. Run just that category with real Gemini (`--only <category>`) a few times (`--repeat 3`).
+5. Add the fix (prompt, tool description or code), then run **all** cases: the total score must not drop.
 
 ## Results so far
 
@@ -80,6 +106,7 @@ Even when the case itself passes, a run fails if:
 |---|---|---|---|---|
 | 2026-12-10 | gemini-3.5-flash-lite | v1 | 49/51 | First baseline. Failed: guessed a chart for "make it a line chart"; built a chart for a data question |
 | 2026-12-10 | gemini-3.5-flash-lite | v1 | 101/102 runs | After prompt rules and removing ids from replies (each case twice). Still flaky: "make it a line chart" guesses 1 time in 2 |
+| 2026-12-11 | (not run yet) | | | Set grew from 51 to 72 cases for query-builder edits, new filters, tabs, text, new charts and dashboards. Old scores are not comparable: re-run when the Gemini quota is back |
 | (to do) | gemini-3.5-flash-lite | v1 vs v2 | | Compare with `--repeat 2` once the Gemini quota allows. Make v2 the default only if it scores at least as well and is cheaper or faster |
 
 Add a row after every run that matters, so the history of the score stays in one place.

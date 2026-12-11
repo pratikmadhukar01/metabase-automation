@@ -16,6 +16,7 @@ from app.integrations import mbql
 from app.integrations import metabase as m
 from app.integrations.shapes import clean_dashcards, clean_tabs, dashcard_for_chart, native_sql, template_tags
 
+EDIT_TYPES = ("add_filter", "connect_filter", "add_tab", "add_text")  # every kind of dashboard edit
 FIRST_TAB = "Overview"  # name of the first tab when a dashboard without tabs gets its first extra tab
 PARAM_TYPES = {"text": ("string/=", "string"), "number": ("number/=", "number"), "date": ("date/all-options", "date")}
 TAG_FITS = {"text": ("text",), "number": ("number",), "date": ("date",)}  # SQL variable types per filter kind

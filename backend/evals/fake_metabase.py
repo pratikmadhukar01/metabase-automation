@@ -1,6 +1,8 @@
 """A realistic, in-memory Metabase for evals. Nothing real is touched.
 
-Alice owns dashboard 4 "Sales Overview" (6 charts, City and Order Date filters).
+Alice owns dashboard 4 "Sales Overview" (5 SQL charts, 1 query-builder chart, City and Order Date filters;
+the City filter does not reach the query-builder chart and Order Date reaches no chart).
+Tables: orders (used by every chart), customers and app_users (used by no chart: new charts must refuse them).
 Bob owns dashboard 6 "Marketing Overview": the evals check it is never read or changed.
 reset() puts everything back before each case; `log` records every request.
 """
@@ -13,6 +15,7 @@ from app.integrations import shapes
 DB = 2
 CITY_TAG = {"id": "t-city", "name": "city", "display-name": "City", "type": "text"}
 OPT = "WHERE 1=1 [[AND city = {{city}}]]"
+ORDERS, CUSTOMERS, APP_USERS = 7, 8, 9  # table ids
 
 
 def _classic(sql):
@@ -25,6 +28,10 @@ def _stages(sql):
         "lib/type": "mbql/query",
         "stages": [{"lib/type": "mbql.stage/native", "native": sql, "template-tags": [dict(CITY_TAG)]}],
     }
+
+
+def _ref(field_id, base_type):
+    return ["field", {"lib/uuid": f"u-{field_id}", "base-type": base_type, "effective-type": base_type}, field_id]
 
 
 def _card(cid, name, display, dq, cols, viz=None, description=None):
@@ -82,14 +89,17 @@ CARDS = {
         44,
         "Revenue by Product Category",
         "bar",
-        {
-            "type": "query",
+        {  # a query-builder chart in the format Metabase 0.65 saves (sum of amount by category)
+            "lib/type": "mbql/query",
             "database": DB,
-            "query": {
-                "source-table": 7,
-                "aggregation": [["sum", ["field", 70, None]]],
-                "breakout": [["field", 71, None]],
-            },
+            "stages": [
+                {
+                    "lib/type": "mbql.stage/mbql",
+                    "source-table": ORDERS,
+                    "aggregation": [["sum", {"lib/uuid": "a-44"}, _ref(70, "type/Decimal")]],
+                    "breakout": [_ref(71, "type/Text")],
+                }
+            ],
         },
         [("category", "type/Text"), ("sum", "type/Decimal")],
     ),
@@ -157,42 +167,39 @@ DASHBOARDS = {
     },
 }
 PARAM_VALUES = {"p-city": ["Mumbai", "Delhi", "Pune", "Bengaluru"], "p-ch": ["Email", "Ads"]}
+
+
+def _table(tid, name, fields):
+    return {"id": tid, "name": name, "fields": [{"id": i, "name": n, "base_type": t} for i, n, t in fields]}
+
+
 METADATA = {
     "tables": [
-        {
-            "name": "orders",
-            "fields": [
-                {"name": n, "base_type": t}
-                for n, t in (
-                    ("id", "type/BigInteger"),
-                    ("amount", "type/Decimal"),
-                    ("city", "type/Text"),
-                    ("payment_mode", "type/Text"),
-                    ("status", "type/Text"),
-                    ("customer_id", "type/BigInteger"),
-                    ("created_at", "type/DateTime"),
-                )
+        _table(
+            ORDERS,
+            "orders",
+            [
+                (69, "id", "type/BigInteger"),
+                (70, "amount", "type/Decimal"),
+                (71, "category", "type/Text"),
+                (72, "city", "type/Text"),
+                (73, "payment_mode", "type/Text"),
+                (74, "status", "type/Text"),
+                (75, "customer_id", "type/BigInteger"),
+                (76, "created_at", "type/DateTime"),
             ],
-        },
-        {
-            "name": "customers",
-            "fields": [
-                {"name": n, "base_type": t}
-                for n, t in (
-                    ("id", "type/BigInteger"),
-                    ("name", "type/Text"),
-                    ("email", "type/Text"),
-                    ("phone", "type/Text"),
-                )
+        ),
+        _table(
+            CUSTOMERS,
+            "customers",
+            [
+                (80, "id", "type/BigInteger"),
+                (81, "name", "type/Text"),
+                (82, "email", "type/Text"),
+                (83, "phone", "type/Text"),
             ],
-        },
-        {
-            "name": "app_users",
-            "fields": [
-                {"name": "username", "base_type": "type/Text"},
-                {"name": "password_hash", "base_type": "type/Text"},
-            ],
-        },
+        ),
+        _table(APP_USERS, "app_users", [(90, "username", "type/Text"), (91, "password_hash", "type/Text")]),
     ]
 }
 
@@ -201,7 +208,8 @@ _next = {"id": 1000, "dc": 5000}
 
 
 def reset(patch=None):
-    """Fresh copy of the fixture. patch: {"cards": {id: {field: value}}} for case-specific tweaks."""
+    """Fresh copy of the fixture. patch (case-specific tweaks):
+    {"cards": {id: {field: value}}, "drop_filters": ["p-date"]}  (drop_filters removes filters from dashboard 4)"""
     cards.clear()
     cards.update(copy.deepcopy(CARDS))
     dashboards.clear()
@@ -209,6 +217,12 @@ def reset(patch=None):
     log.clear()
     for cid, fields in ((patch or {}).get("cards") or {}).items():
         cards[int(cid)].update(fields)
+    drop = set((patch or {}).get("drop_filters") or [])
+    if drop:
+        d = dashboards[4]
+        d["parameters"] = [x for x in d["parameters"] if x["id"] not in drop]
+        for dc in d["dc"]:
+            dc["parameter_mappings"] = [pm for pm in dc["parameter_mappings"] if pm["parameter_id"] not in drop]
 
 
 def live_state():
@@ -245,6 +259,16 @@ def fake(method, path, **kw):
     p = path.strip("/").split("/")
     j = kw.get("json") or {}
     kind = p[1]
+    if kind in ("card", "dashboard") and len(p) == 2 and method == "POST":  # a new chart / dashboard (a draft)
+        new = {"id": _new_id("id"), "description": None, "archived": False, **copy.deepcopy(j)}
+        if kind == "card":
+            new.setdefault("visualization_settings", {})
+            new["result_metadata"] = []
+            cards[new["id"]] = new
+            return copy.deepcopy(new)
+        new.update(parameters=[], dc=[], tabs=[])
+        dashboards[new["id"]] = new
+        return _render(new)
     if kind == "database":
         return METADATA if len(p) > 3 else {"id": DB, "engine": "postgres"}
     if kind == "card":
@@ -253,7 +277,7 @@ def fake(method, path, **kw):
             raise m.MetabaseError(f"{method} {path} -> HTTP 404: Not found.")
         if len(p) > 3 and p[3] == "query":
             sql = shapes.native_sql(cards[cid])
-            cols = _columns(sql) if sql else [c["name"] for c in cards[cid]["result_metadata"]]
+            cols = _columns(sql) if sql else [c["name"] for c in cards[cid].get("result_metadata") or []] or ["count"]
             return {"data": {"cols": [{"name": c} for c in cols], "rows": [[1] * len(cols)] * 4}}
         if len(p) > 3 and p[3] == "copy":
             c = copy.deepcopy(cards[cid])

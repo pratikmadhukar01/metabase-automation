@@ -48,7 +48,11 @@ def test_snapshot_has_chart_kinds_columns_filters_tables_and_sql(svc, store, ali
         "42 | Sales by Payment Mode | pie | SQL | cols: payment_mode(text), orders_count(number), revenue(number)" in s
     )
     assert "City | string/= | default: Pune | VALUES: Mumbai, Delhi, Pune, Bengaluru" in s
-    assert "orders: id(number), amount(number), city(text)" in s and "customers" not in s and "app_users" not in s
+    assert (
+        "orders: id(number), amount(number), category(text), city(text)" in s
+        and "customers" not in s
+        and "app_users" not in s
+    )
     assert "42: SELECT payment_mode, COUNT(*)" in s and "{{city}}" in s
 
 

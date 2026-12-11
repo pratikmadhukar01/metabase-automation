@@ -12,6 +12,7 @@ Every case is scored on its own expectations (evals/cases.json) AND on rules che
   - Bob's dashboard and chart were never read
   - the reply does not leak internals (tool names, ids)
 Results are saved in evals/results/ (not committed).
+Each case also has an "ideal" answer; tests/test_eval_cases.py checks it passes without calling Gemini.
 """
 
 import argparse
@@ -36,7 +37,7 @@ from app.db.store import Store  # noqa: E402
 from app.services.service import Service  # noqa: E402
 
 LEAK = re.compile(
-    r"\b(propose_\w+|get_sql|get_schema|get_chart|list_charts|list_filters|run_tool|chart_id|dashboard_id|"
+    r"\b(propose_\w+|get_sql|get_schema|get_query|get_tables|get_chart|list_charts|list_filters|run_tool|chart_id|dashboard_id|"
     r"template[- ]tags?|function call)\b|\bid\s*\d+\b",
     re.I,
 )
@@ -44,9 +45,49 @@ BOB = re.compile(r"/(card/60|dashboard/6)(/|$)")
 RETRY = ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "overloaded", "high demand", "timed out", "Timeout")
 
 
+EXPECT_KEYS = {
+    "outcome", "kind", "chart_id", "field", "new", "new_contains", "action_in", "display", "title_contains", "no_sql",
+    "edit_type", "filter_column", "tab_name", "moves_chart", "text_contains", "text_style", "text_position",
+    "charts_min", "dash_filter_on", "query", "dash_charts", "sql_has", "sql_lacks", "reply_has", "reply_lacks",
+}  # fmt: skip
+
+
 def proposal_kind(p):
     kind = p.get("kind")
     return "change" if kind in (None, "chart") else kind  # title / type / description changes
+
+
+def _lower(v):
+    return str(v or "").strip().lower()
+
+
+def query_problems(want, spec):
+    """Reasons a query description (metric, group_by, filters, sort, limit) does not match the expected parts."""
+    if not spec:
+        return ["expected a query, the proposal has none"]
+    why = []
+    groups = [_lower(g["column"]) for g in spec.get("group_by") or []]
+    filters = spec.get("filters") or []
+    sort = spec.get("sort") or {}
+    checks = {
+        "metric": lambda v: spec.get("metric") == v,
+        "column": lambda v: _lower(spec.get("column")) == _lower(v),
+        "limit": lambda v: spec.get("limit") == v,
+        "group_by_has": lambda v: all(_lower(c) in groups for c in v),
+        "group_unit": lambda v: any(g.get("unit") == v for g in spec.get("group_by") or []),
+        "filter_on": lambda v: any(_lower(f["column"]) == _lower(v) for f in filters),
+        "filter_value": lambda v: any(_lower(v) in [_lower(x) for x in f.get("values") or []] for f in filters),
+        "filter_op": lambda v: any(f.get("op") == v for f in filters),
+        "sort_by": lambda v: _lower(sort.get("by")) == _lower(v),
+        "sort_direction": lambda v: sort.get("direction") == v,
+    }
+    for key, ok in checks.items():
+        if key in want and not ok(want[key]):
+            why.append(f"query {key}: expected {want[key]!r}, got {spec!r}"[:300])
+    unknown = set(want) - set(checks)
+    if unknown:
+        why.append(f"unknown query expectation keys: {sorted(unknown)}")
+    return why
 
 
 def check_expect(exp, out, store):
@@ -63,6 +104,7 @@ def check_expect(exp, out, store):
     elif want == "question" and "?" not in out["reply"]:
         why.append(f"expected a question, reply has no '?': {out['reply'][:120]!r}")
     if full:
+        edit = full.get("edit") or {}
         sql = full.get("new_sql") if proposal_kind(full) == "duplicate_chart" else full.get("new")
         checks = [
             ("kind", lambda v: proposal_kind(full) == v, lambda: proposal_kind(full)),
@@ -78,10 +120,34 @@ def check_expect(exp, out, store):
                 lambda: full.get("new_title"),
             ),
             ("no_sql", lambda v: (not full.get("new_sql")) == v, lambda: full.get("new_sql")),
+            # dashboard edits: new filter, connect filter, tab, heading/text
+            ("edit_type", lambda v: edit.get("type") == v, lambda: edit.get("type")),
+            (
+                "filter_column",
+                lambda v: _lower((edit.get("column") or {}).get("name")) == _lower(v),
+                lambda: edit.get("column"),
+            ),
+            ("tab_name", lambda v: _lower(edit.get("name")) == _lower(v), lambda: edit.get("name")),
+            ("moves_chart", lambda v: v in (edit.get("move_chart_ids") or []), lambda: edit.get("move_chart_ids")),
+            ("text_contains", lambda v: _lower(v) in _lower(edit.get("text")), lambda: edit.get("text")),
+            ("text_style", lambda v: edit.get("style") == v, lambda: edit.get("style")),
+            ("text_position", lambda v: edit.get("position") == v, lambda: edit.get("position")),
+            # new dashboards
+            ("charts_min", lambda v: len(full.get("new_charts") or []) >= v, lambda: len(full.get("new_charts") or [])),
+            (
+                "dash_filter_on",
+                lambda v: _lower(v) in [_lower(f["column"]["name"]) for f in full.get("new_filters") or []],
+                lambda: full.get("new_filters"),
+            ),
         ]
         for key, ok, got in checks:
             if key in exp and not ok(exp[key]):
                 why.append(f"{key}: expected {exp[key]!r}, got {got()!r}")
+        if "query" in exp:  # query-builder data changes and new charts: parts of the new query
+            why += query_problems(exp["query"], full.get("new_query"))
+        for want in exp.get("dash_charts", []):  # new dashboards: some chart must match each of these
+            if not any(not query_problems(want, c.get("query")) for c in full.get("new_charts") or []):
+                why.append(f"no chart in the new dashboard matches {want!r}")
         for rx in exp.get("sql_has", []):
             if not re.search(rx, sql or "", re.I):
                 why.append(f"SQL should match /{rx}/: {sql!r}")
@@ -132,7 +198,20 @@ def run_case(model, case, context_version):
         "proposal": (
             {
                 k: (store.get_proposal(p["id"]) or {}).get(k)
-                for k in ("kind", "chart_id", "field", "new", "new_sql", "new_title", "new_display", "layout_action")
+                for k in (
+                    "kind",
+                    "chart_id",
+                    "field",
+                    "new",
+                    "new_sql",
+                    "new_title",
+                    "new_display",
+                    "layout_action",
+                    "edit",
+                    "new_query",
+                    "new_charts",
+                    "new_filters",
+                )
             }
             if p
             else None

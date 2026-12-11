@@ -5,11 +5,13 @@ The web layer (app/main.py) only turns requests into calls to this class.
 
 import logging
 import time
+import uuid
 from collections.abc import Iterable
 from typing import Any, Protocol
 
 from app import changes
 from app.ai import tools
+from app.changes import bundle as bundles
 from app.changes import dashboard as dashboard_changes
 from app.changes import query as query_changes
 from app.core import security
@@ -36,6 +38,7 @@ FIELD_LABEL = {
     "dashboard": "dashboard",
     "new_chart": "new chart",
     "new_dashboard": "new dashboard",
+    "bundle": "several changes",
 }
 
 
@@ -55,11 +58,26 @@ class ServiceError(Exception):
 
 
 def public(p: Proposal) -> JsonDict:
-    """What the front end is allowed to see about a proposal."""
+    """What the front end is allowed to see about a proposal. A bundle also lists its changes ("items")."""
+    if p.get("kind") == "bundle":
+        items = [
+            public(dict(i, id="", dashboard_id=p["dashboard_id"], status=p["status"])) for i in p.get("items") or []
+        ]
+        out = _public_one(p)
+        out["items"] = [
+            {k: i[k] for k in ("kind", "chart_id", "chart_name", "field_label", "old", "new", "explain", "summary")}
+            for i in items
+        ]
+        out["summary"] = f"{len(items)} changes: " + "; ".join(i["summary"].rstrip(". ") for i in items)
+        return out
+    return _public_one(p)
+
+
+def _public_one(p: Proposal) -> JsonDict:
     label = FIELD_LABEL.get(p["field"], p["field"])
     return {
         "id": p["id"],
-        "kind": p.get("kind", "chart"),
+        "kind": p.get("kind") or "chart",
         "dashboard_id": p["dashboard_id"],
         "chart_id": p["chart_id"],
         "draft_id": p.get("draft_id"),
@@ -88,6 +106,23 @@ def public(p: Proposal) -> JsonDict:
             )
         ),
     }
+
+
+def _last_of_each(items: list[Proposal]) -> list[Proposal]:
+    """Two changes to the same thing (the same chart field, the same filter's value): keep the later one."""
+
+    def key(i: Proposal) -> tuple[Any, ...] | None:
+        if i.get("kind") in (None, "chart", "sql", "query"):
+            return (i.get("kind"), i.get("chart_id"), i.get("field"))
+        if i.get("kind") == "filter":
+            return ("filter", i.get("param_id"))
+        return None
+
+    out: list[Proposal] = []
+    for i in items:
+        k = key(i)
+        out = [o for o in out if k is None or key(o) != k] + [i]
+    return out
 
 
 class Service:
@@ -272,13 +307,100 @@ class Service:
             raise ServiceError(400, res["error"])
         return self._start_preview(user_id, dashboard_id, ctx.proposals[res["proposal_id"]], request_text)
 
+    def start_changes(self, user_id: int, dashboard_id: int, items: list[Proposal], request_text: str = "") -> Proposal:
+        """Preview the changes the AI prepared from one message: one change as before, several as one bundle."""
+        self.require_dashboard(user_id, dashboard_id)
+        if not items:
+            raise ServiceError(400, "There is nothing to change.")
+        items = _last_of_each(items)
+        if len(items) == 1:
+            return self._start_preview(user_id, dashboard_id, items[0], request_text)
+        if len(items) > bundles.MAX_ITEMS:
+            raise ServiceError(400, f"At most {bundles.MAX_ITEMS} changes at once. Ask for the rest afterwards.")
+        if any(i.get("kind") in bundles.NOT_IN_BUNDLE for i in items):
+            raise ServiceError(
+                400, "A new or copied dashboard has to be made on its own. Ask for the other changes after."
+            )
+        if any("tool" not in i for i in items):
+            raise ServiceError(400, "These changes cannot be combined.")
+        p = {
+            "id": uuid.uuid4().hex[:8],
+            "user_id": user_id,
+            "kind": "bundle",
+            "chart_id": 0,
+            "field": "bundle",
+            "dashboard_id": dashboard_id,
+            "chart_name": f"{len(items)} changes",
+            "items": [{k: i.get(k) for k in bundles.ITEM_KEYS} for i in items],
+            "old": "",
+            "new": "; ".join(_public_one(dict(i, id="", status="pending"))["summary"] for i in items),
+            "warnings": [],
+            "status": "pending",
+        }
+        return self._start_preview(user_id, dashboard_id, p, request_text)
+
+    def propose_many(self, user_id: int, dashboard_id: int, calls: list[JsonDict], request_text: str = "") -> Proposal:
+        """Several propose_ tool calls ({"tool": ..., **args}) previewed together (the dev test door uses this)."""
+        self.require_dashboard(user_id, dashboard_id)
+        ctx = self.context(user_id, [dashboard_id])
+        items = []
+        for c in calls:
+            args = {k: v for k, v in c.items() if k != "tool"}
+            res = tools.run_tool(ctx, str(c.get("tool")), dict(args, dashboard_id=dashboard_id))
+            if "error" in res:
+                raise ServiceError(400, f'{c.get("tool")}: {res["error"]}')
+            items.append(dict(ctx.proposals[res["proposal_id"]], tool=c.get("tool"), args=args))
+        return self.start_changes(user_id, dashboard_id, items, request_text)
+
+    def keep_only(self, user_id: int, proposal_id: str, keep: list[int]) -> Proposal:
+        """The user unticked some changes of a bundle: preview again with only the ticked ones (positions from 0)."""
+        p = self._mine(user_id, proposal_id, {"pending"})
+        if p.get("kind") != "bundle":
+            raise ServiceError(400, "Only a group of changes can be narrowed down.")
+        items = p.get("items") or []
+        chosen = sorted({i for i in keep if isinstance(i, int) and 0 <= i < len(items)})
+        if not chosen:
+            raise ServiceError(400, "Tick at least one change, or press Reject.")
+        if len(chosen) == len(items):
+            return p
+        refresh = self._refresh(user_id)
+        try:
+            fresh = [refresh(items[i], p["dashboard_id"], {}) for i in chosen]
+        except m.MetabaseError as e:
+            raise ServiceError(400, str(e))
+        return self.start_changes(user_id, p["dashboard_id"], fresh, p.get("request_text") or "")
+
+    def _refresh(self, user_id: int) -> bundles.Refresh:
+        """Work one bundle change out again on a dashboard (the preview copy, or live after the earlier changes)."""
+
+        def refresh(item: JsonDict, target: int, chart_map: dict[int, int]) -> Proposal:
+            args = dict(item.get("args") or {})
+            if "dashboard_id" in args:
+                args["dashboard_id"] = target
+            if isinstance(args.get("chart_id"), int):
+                args["chart_id"] = chart_map.get(args["chart_id"], args["chart_id"])
+            if isinstance(args.get("chart_ids"), list):
+                args["chart_ids"] = [chart_map.get(c, c) for c in args["chart_ids"]]
+            ctx = tools.Context(user_id, [target])
+            res = tools.run_tool(ctx, item["tool"], args)
+            if "error" in res:
+                raise m.MetabaseError(f'"{item.get("new")}" can no longer be done: {res["error"]}')
+            q = ctx.proposals[res["proposal_id"]]
+            q.update(tool=item["tool"], args=item.get("args"))
+            return q
+
+        return refresh
+
     def _start_preview(self, user_id: int, dashboard_id: int, p: Proposal, request_text: str) -> Proposal:
         p["request_text"] = request_text
         p["created_at"] = time.time()
         for older in self.store.pending_for(user_id, dashboard_id):
             self._close(older, "superseded")
         try:
-            changes.preview(p)
+            if p.get("kind") == "bundle":
+                bundles.preview_bundle(p, self._refresh(user_id))
+            else:
+                changes.preview(p)
         except changes.LayoutValidationError as e:
             raise ServiceError(400, str(e))
         except m.QueryFailed as e:
@@ -324,9 +446,13 @@ class Service:
 
     def approve(self, user_id: int, proposal_id: str) -> Proposal:
         p = self._mine(user_id, proposal_id, {"pending"})
+        backup = lambda name, state: self.store.save_backup(p["id"], name, state)  # noqa: E731
         try:
-            out = changes.approve(p, backup=lambda name, state: self.store.save_backup(p["id"], name, state))
-        except changes.LayoutValidationError as e:
+            if p.get("kind") == "bundle":
+                out = bundles.approve_bundle(p, self._refresh(user_id), backup)
+            else:
+                out = changes.approve(p, backup=backup)
+        except (changes.LayoutValidationError, mbql.QueryError) as e:
             raise ServiceError(400, str(e))
         except m.MetabaseError as e:
             log.error("approve failed proposal=%s: %s", p["id"], e)
@@ -352,6 +478,14 @@ class Service:
         p = self._mine(user_id, proposal_id, {"applied"})
         try:
             if p.get("kind") in NEW_DASHBOARD_KINDS:
+                current = p["new"]
+            elif p.get("kind") == "bundle":
+                if not bundles.matches(p):
+                    raise ServiceError(
+                        409,
+                        "This dashboard was changed again after your update, so Undo would overwrite "
+                        "newer edits. Please change it manually.",
+                    )
                 current = p["new"]
             elif p.get("kind") == "dashboard_edit":
                 if not dashboard_changes.matches(p):
@@ -383,7 +517,10 @@ class Service:
                     "This was changed again after your update, so Undo would overwrite "
                     "newer edits. Please change it manually.",
                 )
-            changes.undo(p)
+            if p.get("kind") == "bundle":
+                bundles.undo_bundle(p)
+            else:
+                changes.undo(p)
         except changes.LayoutValidationError as e:
             raise ServiceError(400, str(e))
         except m.MetabaseError as e:

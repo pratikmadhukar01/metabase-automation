@@ -7,43 +7,49 @@ from app.integrations import metabase as m
 from app.integrations.shapes import clean_dashcards, dashcard_for_chart, native_sql, with_sql
 
 
-def preview_duplicate_chart(p: Proposal) -> JsonDict:
-    """Copy the chart, then show it added to a draft copy of the dashboard."""
-    live = m.get_dashboard(p["dashboard_id"])
-    src = dashcard_for_chart(live, p["chart_id"])
-    if src is None:
+def prepare_duplicate_chart(p: Proposal, live: JsonDict) -> JsonDict:
+    """Make the chart copy (new title, type or SQL) and test-run new SQL. Sets p["new_card_id"].
+    The caller deletes the copy (discard_draft) if anything later fails."""
+    if dashcard_for_chart(live, p["chart_id"]) is None:
         raise m.MetabaseError("That chart is no longer on the dashboard.")
     card = m.copy_card(p["chart_id"])
     p["new_card_id"] = card["id"]
+    if card.get("dashboard_id"):  # a copy of a Dashboard Question stays inside its dashboard: move it out
+        try:
+            m.update_card(card["id"], {"dashboard_id": None, "collection_id": live.get("collection_id")})
+        except m.MetabaseError:
+            pass
+    src_card = m.get_card(p["chart_id"])
+    fields = {"name": p["new_title"]}
+    if p["new_display"] and p["new_display"] != src_card.get("display"):
+        fields["display"] = p["new_display"]
+    if p.get("new_sql"):  # a new chart: same chart, new query
+        if native_sql(src_card) is None:
+            raise m.MetabaseError("Only SQL charts can get new SQL.")
+        fields["dataset_query"] = with_sql(src_card["dataset_query"], p["new_sql"])
+        fields["visualization_settings"] = {}  # the old axis/column settings do not fit new columns
+    m.update_card(card["id"], fields)
+    if p.get("new_sql"):
+        try:
+            ran = m.run_card(card["id"])
+        except m.QueryFailed as e:
+            if "param" not in str(e).lower() and "required" not in str(e).lower():
+                raise
+            ran = None
+        if ran is None:
+            p["warnings"] = [
+                "The new chart could not be test-run here because it needs a filter value. Check the preview carefully."
+            ]
+        elif ran["rows"] == 0:
+            p["warnings"] = ["The new query returns no rows."]
+    return card
+
+
+def preview_duplicate_chart(p: Proposal) -> JsonDict:
+    """Copy the chart, then show it added to a draft copy of the dashboard."""
+    live = m.get_dashboard(p["dashboard_id"])
     try:
-        if card.get("dashboard_id"):  # a copy of a Dashboard Question stays inside its dashboard: move it out
-            try:
-                m.update_card(card["id"], {"dashboard_id": None, "collection_id": live.get("collection_id")})
-            except m.MetabaseError:
-                pass
-        src_card = m.get_card(p["chart_id"])
-        fields = {"name": p["new_title"]}
-        if p["new_display"] and p["new_display"] != src_card.get("display"):
-            fields["display"] = p["new_display"]
-        if p.get("new_sql"):  # a new chart: same chart, new query
-            if native_sql(src_card) is None:
-                raise m.MetabaseError("Only SQL charts can get new SQL.")
-            fields["dataset_query"] = with_sql(src_card["dataset_query"], p["new_sql"])
-            fields["visualization_settings"] = {}  # the old axis/column settings do not fit new columns
-        m.update_card(card["id"], fields)
-        if p.get("new_sql"):
-            try:
-                ran = m.run_card(card["id"])
-            except m.QueryFailed as e:
-                if "param" not in str(e).lower() and "required" not in str(e).lower():
-                    raise
-                ran = None
-            if ran is None:
-                p["warnings"] = [
-                    "The new chart could not be test-run here because it needs a filter value. Check the preview carefully."
-                ]
-            elif ran["rows"] == 0:
-                p["warnings"] = ["The new query returns no rows."]
+        card = prepare_duplicate_chart(p, live)
         draft = m.copy_dashboard(p["dashboard_id"], f"[Draft] {live.get('name', 'Dashboard')}")
         p["draft_id"] = draft["id"]
         p["draft_deep"] = bool(draft.get("deep_copy"))

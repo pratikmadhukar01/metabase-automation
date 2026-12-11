@@ -116,6 +116,10 @@ class ChatBody(BaseModel):
     message: str
 
 
+class KeepBody(BaseModel):
+    keep: list[int]  # positions (from 0) of the changes in a group to keep
+
+
 class DevProposeBody(BaseModel):
     dashboard_id: int
     chart_id: int = 0
@@ -187,6 +191,12 @@ def approve(proposal_id: str, user: JsonDict = Depends(current_user)) -> JsonDic
     return public(service.approve(user["id"], proposal_id))
 
 
+@app.post("/api/proposals/{proposal_id}/keep")
+def keep_only(proposal_id: str, body: KeepBody, user: JsonDict = Depends(current_user)) -> JsonDict:
+    """Some changes of a group were unticked: a new preview of the rest replaces this one."""
+    return public(service.keep_only(user["id"], proposal_id, body.keep))
+
+
 @app.post("/api/proposals/{proposal_id}/reject")
 def reject(proposal_id: str, user: JsonDict = Depends(current_user)) -> JsonDict:
     return public(service.reject(user["id"], proposal_id))
@@ -234,6 +244,14 @@ def dev_propose(body: DevProposeBody, user: JsonDict = Depends(current_user)) ->
         if not tool.startswith("propose_"):
             raise HTTPException(400, "tool must be one of the propose_ tools")
         p = service.propose_tool(user["id"], body.dashboard_id, tool, spec, "dev test")
+    elif body.field == "bundle":
+        try:
+            calls = json.loads(body.new_value)
+        except ValueError:
+            raise HTTPException(400, 'value must be a JSON list like [{"tool": "propose_add_tab", "name": "Trends"}]')
+        if not isinstance(calls, list) or not all(str(c.get("tool", "")).startswith("propose_") for c in calls):
+            raise HTTPException(400, "each change needs a propose_ tool")
+        p = service.propose_many(user["id"], body.dashboard_id, calls, "dev test")
     elif body.field == "new_chart":
         title, _, sql = body.new_value.partition("|||")
         p = service.propose_duplicate_chart(

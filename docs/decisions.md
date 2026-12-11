@@ -108,3 +108,14 @@ same table (by column) and to SQL charts that have a `{{variable}}` with the col
 query-builder charts, built only from tables the dashboard already uses.
 **Cost:** SQL charts without a matching variable are not filtered (the preview says which). Metabase deletes a tab
 together with its cards, so Undo of a new tab moves the cards back first, then removes the tab.
+
+### 19. Several changes in one message: one bundle, all or nothing
+**Why:** users ask for several things at once ("rename X, make Y a line chart and add a heading"). Gemini may call
+several `propose_` tools in one reply (up to 6). They become one *bundle* (`changes/bundle.py`) with one preview: a
+full copy of the dashboard, its charts copied too, with every change applied in order. Approve applies them to the
+live dashboard in the same order, with a backup each; if one fails, the ones already made are undone. Undo takes
+them all back, newest first. Before each change it is worked out again on the dashboard as it is at that moment,
+because the earlier changes have moved things. The user can untick changes; the preview is then rebuilt.
+**Cost:** one fingerprint of the whole dashboard and its charts is the "changed by someone else" check, so any edit
+in between blocks Approve or Undo of the whole bundle. A new or copied dashboard is always made on its own. Two
+changes to the same thing keep the last one.

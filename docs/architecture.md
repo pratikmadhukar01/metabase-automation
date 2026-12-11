@@ -74,7 +74,8 @@ Example: alice, on dashboard 4, types "Change Monthly Revenue Trend to a line ch
     Metabase with short-lived signed tokens (`/api/embed/token`).
 
 If Gemini only answers (for example "which chart shows revenue?"), or asks a clarifying question, steps 6-9 are
-skipped. If anything fails, the user gets a plain message, and the real error goes to the log and the trace.
+skipped. If it asks for several changes at once, step 6 runs for each, and steps 7-9 make one **bundle**: one draft
+copy of the whole dashboard with every change (see the table below, and decision 19). If anything fails, the user gets a plain message, and the real error goes to the log and the trace.
 
 ## Approve, Reject, Undo
 
@@ -104,6 +105,7 @@ Each feature has two files with the same name: the **tool** Gemini calls to prop
 | new filter, connect filter, tab, heading/text (`dashboard_edit`) | `build.py` | `dashboard.py` | a draft copy of the dashboard with the change |
 | new chart from scratch (`new_chart`) | `build.py` | `build.py` (undo uses `duplicate.py`) | the new chart, test-run, on a draft copy of the dashboard |
 | new dashboard from scratch (`new_dashboard`) | `build.py` | `build.py` (undo uses `duplicate.py`) | the new dashboard itself (on Approve it becomes the user's) |
+| several changes from one message (`bundle`) | any of the above, up to 6 | `bundle.py` (runs each feature's own approve and undo, in order) | a full draft copy of the dashboard with all of them; changes can be unticked |
 
 `changes/__init__.py` sends each proposal to its feature, and `changes/drafts.py` deletes draft copies.
 

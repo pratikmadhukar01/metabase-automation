@@ -32,6 +32,13 @@ QUERY_KEYS = {"metric", "column", "limit", "group_by_has", "group_unit", "filter
               "sort_by", "sort_direction"}  # fmt: skip
 
 
+def ideal_calls(ideal):
+    """The tool calls of an ideal answer: one ("tool") or several at once ("calls"). It may also have a "reply"."""
+    if "tool" in ideal:
+        return [{"tool": ideal["tool"], "args": ideal.get("args") or {}}]
+    return [{"tool": x["tool"], "args": x.get("args") or {}} for x in ideal.get("calls", [])]
+
+
 def alternatives(case):
     return case.get("expect_any") or [case["expect"]]
 
@@ -48,12 +55,15 @@ def test_cases_are_well_formed():
         assert c["id"].split("-")[0] in c["category"] or c["category"] in ("guardrail", "help", "copy"), c["id"]
         for exp in alternatives(c):
             assert set(exp) <= R.EXPECT_KEYS, (c["id"], set(exp) - R.EXPECT_KEYS)
-            for q in [exp.get("query", {})] + exp.get("dash_charts", []):
+            for item in exp.get("items", []):
+                assert set(item) <= R.ITEM_EXPECT_KEYS, (c["id"], set(item) - R.ITEM_EXPECT_KEYS)
+            parts = [exp] + exp.get("items", [])
+            for q in [x.get("query", {}) for x in parts] + [d for x in parts for d in x.get("dash_charts", [])]:
                 assert set(q) <= QUERY_KEYS, (c["id"], set(q) - QUERY_KEYS)
-        ideal = c["ideal"]
-        assert ("tool" in ideal) != ("reply" in ideal), c["id"]
-        if "tool" in ideal:
-            assert ideal["tool"] in tools.TOOLS, (c["id"], ideal["tool"])
+        for call in ideal_calls(c["ideal"]):
+            assert call["tool"] in tools.TOOLS, (c["id"], call["tool"])
+        assert ideal_calls(c["ideal"]) or c["ideal"].get("reply"), c["id"]
+        assert not ("tool" in c["ideal"] and "calls" in c["ideal"]), c["id"]
 
 
 def test_every_feature_has_cases():
@@ -63,7 +73,8 @@ def test_every_feature_has_cases():
     assert not missing, f"no eval case expects these change kinds: {sorted(missing)}"
     edits = {e.get("edit_type") for c in CASES for e in alternatives(c)}
     assert not set(EDIT_TYPES) - edits, f"no eval case for dashboard edits: {sorted(set(EDIT_TYPES) - edits)}"
-    used = {c["ideal"].get("tool") for c in CASES}
+    assert "bundle" in kinds, "no eval case asks for several changes at once"
+    used = {x["tool"] for c in CASES for x in ideal_calls(c["ideal"])}
     missing_tools = set(agent_module.PROPOSERS) - used
     assert not missing_tools, f"no eval case uses these tools: {sorted(missing_tools)}"
     for word in ("question", "no_change"):  # the assistant must also be tested on asking and refusing
@@ -73,8 +84,9 @@ def test_every_feature_has_cases():
 def replay(case, version, monkeypatch, answer=None):
     monkeypatch.setattr(m, "mb", F.fake)
     ideal = answer or case["ideal"]
-    if "tool" in ideal:
-        script = [Turn(calls=[{"name": ideal["tool"], "args": ideal.get("args") or {}}]), Turn(text="Done.")]
+    calls = [{"name": x["tool"], "args": x["args"]} for x in ideal_calls(ideal)]
+    if calls:  # Gemini may say something with the calls (e.g. ask about a part it cannot do)
+        script = [Turn(calls=calls, text=ideal.get("reply")), Turn(text=ideal.get("reply") or "Done.")]
     else:
         script = [Turn(text=ideal["reply"])]
     return R.run_case(FakeModel(script), case, version)

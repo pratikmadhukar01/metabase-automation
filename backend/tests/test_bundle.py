@@ -1,0 +1,189 @@
+"""Several changes from one message: one preview of all of them, approved and undone together (all or nothing)."""
+
+import copy
+
+import pytest
+
+from app import changes
+from app.ai.agent import Turn
+from app.integrations import metabase as m
+from app.services.service import public
+from tests.helpers import expect, run_agent
+from tests.test_build import mb  # noqa: F401  (the same fake Sales dashboard 4)
+
+
+def calls(*pairs):
+    return Turn(calls=[{"name": n, "args": a} for n, a in pairs])
+
+
+FOUR = calls(
+    ("propose_change", {"chart_id": 41, "field": "name", "new_value": "Total revenue"}),
+    ("propose_change", {"chart_id": 50, "field": "display", "new_value": "line"}),
+    ("propose_add_filter", {"column": "payment_mode", "label": "Payment mode"}),
+    ("propose_add_text", {"text": "Sales at a glance", "style": "heading", "position": "top"}),
+)
+
+
+def _diff(a, b, path=""):
+    if isinstance(a, dict) and isinstance(b, dict):
+        return [d for k in set(a) | set(b) for d in _diff(a.get(k), b.get(k), f"{path}.{k}")]
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)) and len(a) == len(b):
+        return [d for i, (x, y) in enumerate(zip(a, b)) for d in _diff(x, y, f"{path}[{i}]")]
+    return [] if a == b else [f"{path}: {a!r} -> {b!r}"]
+
+
+def same(mb, before):
+    """The dashboard and its charts are exactly as before (lists the differences if not)."""
+    assert _diff(before, snapshot(mb)) == []
+
+
+def snapshot(mb):
+    dash = dict(copy.deepcopy(mb.dashboards[4]))
+    dash["tabs"] = dash.get("tabs") or []  # no tabs = an empty tab list
+    return dash, {c: copy.deepcopy(mb.cards[c]) for c in (41, 42, 50)}
+
+
+def test_four_changes_in_one_message_preview_together_and_approve_and_undo_together(svc, store, mb, alice):
+    before = snapshot(mb)
+    out, _ = run_agent(svc, store, alice, 4, [FOUR], "rename, line chart, payment filter and a heading")
+    p = out["proposal"]
+    assert p["kind"] == "bundle" and "4 changes" in out["reply"]
+    assert [i["kind"] for i in public(p)["items"]] == ["chart", "chart", "dashboard_edit", "dashboard_edit"]
+    same(mb, before)  # nothing live changed
+
+    # the draft is a full copy (its own charts) with all 4 changes
+    draft = mb.dashboards[p["draft_id"]]
+    copies = [dc["card_id"] for dc in draft["dashcards"] if dc.get("card_id")]
+    assert not set(copies) & {41, 42, 50}
+    assert "Total revenue" in [mb.cards[c]["name"] for c in copies]
+    assert "line" in [mb.cards[c]["display"] for c in copies]
+    assert [x["name"] for x in draft["parameters"]] == ["City", "Payment mode"]
+    assert any((dc.get("visualization_settings") or {}).get("virtual_card") for dc in draft["dashcards"])
+
+    svc.approve(alice, p["id"])
+    assert mb.cards[41]["name"] == "Total revenue" and mb.cards[50]["display"] == "line"
+    assert [x["name"] for x in mb.dashboards[4]["parameters"]] == ["City", "Payment mode"]
+    assert p["draft_id"] not in mb.dashboards and len(store.backups_for(p["id"])) == 4
+    assert set(mb.cards) == {41, 42, 50}  # the draft's chart copies are gone
+
+    svc.undo(alice, p["id"])
+    same(mb, before)
+
+
+def test_one_change_is_still_a_normal_proposal(svc, store, mb, alice):
+    out, _ = run_agent(svc, store, alice, 4, [FOUR.__class__(calls=FOUR.calls[:1])])
+    assert out["proposal"].get("kind", "chart") == "chart"
+
+
+def test_a_failure_while_approving_undoes_the_changes_already_made(svc, store, mb, alice, monkeypatch):
+    before = snapshot(mb)
+    p = run_agent(svc, store, alice, 4, [FOUR])[0]["proposal"]
+
+    def broken(q, backup):
+        raise m.MetabaseError("Metabase is down")
+
+    monkeypatch.setitem(changes._APPROVE, "dashboard_edit", broken)  # change 3 fails
+    expect(502, svc.approve, alice, p["id"])
+    same(mb, before)  # changes 1 and 2 were taken back
+
+
+def test_approve_refuses_when_the_dashboard_changed_since_the_preview(svc, store, mb, alice):
+    p = run_agent(svc, store, alice, 4, [FOUR])[0]["proposal"]
+    mb.cards[42]["name"] = "Edited by someone"
+    assert "changed by someone else" in expect(409, svc.approve, alice, p["id"])
+    assert mb.cards[41]["name"] == "Revenue"
+
+
+def test_undo_refuses_after_a_newer_edit(svc, store, mb, alice):
+    p = run_agent(svc, store, alice, 4, [FOUR])[0]["proposal"]
+    svc.approve(alice, p["id"])
+    mb.cards[42]["name"] = "Edited later"
+    expect(409, svc.undo, alice, p["id"])
+
+
+def test_two_changes_to_the_same_thing_keep_the_last(svc, store, mb, alice):
+    turn = calls(
+        ("propose_change", {"chart_id": 41, "field": "name", "new_value": "A"}),
+        ("propose_change", {"chart_id": 41, "field": "name", "new_value": "B"}),
+    )
+    p = run_agent(svc, store, alice, 4, [turn])[0]["proposal"]
+    assert p.get("kind", "chart") == "chart" and p["new"] == "B"
+
+
+def test_a_new_chart_and_a_tab_for_it_in_one_bundle(svc, store, mb, alice):
+    turn = calls(
+        ("propose_add_tab", {"name": "Trends", "chart_ids": [50]}),
+        (
+            "propose_new_chart",
+            {
+                "title": "Orders by payment",
+                "display": "bar",
+                "table": "orders",
+                "query": {"metric": "count", "group_by": ["payment_mode"]},
+            },
+        ),
+    )
+    before = snapshot(mb)
+    p = run_agent(svc, store, alice, 4, [turn])[0]["proposal"]
+    assert p["kind"] == "bundle"
+    svc.approve(alice, p["id"])
+    tabs = [t["name"] for t in mb.dashboards[4]["tabs"]]
+    names = [mb.cards[dc["card_id"]]["name"] for dc in mb.dashboards[4]["dashcards"] if dc.get("card_id")]
+    assert tabs == ["Overview", "Trends"] and "Orders by payment" in names
+    svc.undo(alice, p["id"])
+    same(mb, before)
+    assert set(mb.cards) == {41, 42, 50}
+
+
+def test_a_failing_part_goes_back_to_gemini_and_the_rest_is_previewed(svc, store, mb, alice):
+    first = calls(
+        ("propose_change", {"chart_id": 41, "field": "name", "new_value": "Total revenue"}),
+        ("propose_change", {"chart_id": 999, "field": "name", "new_value": "X"}),
+        ("propose_change", {"chart_id": 50, "field": "display", "new_value": "line"}),
+    )
+    out, model = run_agent(svc, store, alice, 4, [first, Turn(text="Which chart did you mean for the third change?")])
+    p = out["proposal"]
+    assert p["kind"] == "bundle" and len(p["items"]) == 2
+    assert "Which chart" in out["reply"] and "error" in model.results[0][1]["response"]
+
+
+def test_a_new_dashboard_cannot_be_mixed_with_other_changes(svc, store, mb, alice):
+    turn = calls(
+        ("propose_change", {"chart_id": 41, "field": "name", "new_value": "Total revenue"}),
+        (
+            "propose_new_dashboard",
+            {
+                "name": "Marketing",
+                "charts": [{"title": "x", "display": "bar", "table": "orders", "query": {"metric": "count"}}],
+            },
+        ),
+    )
+    out, model = run_agent(svc, store, alice, 4, [turn, Turn(text="Shall I do the new dashboard first?")])
+    assert out["proposal"] is None and set(mb.dashboards) == {4, 6}
+    assert "on its own" in model.results[0][0]["response"]["error"]
+
+
+@pytest.mark.parametrize("n", [7])
+def test_at_most_six_changes(svc, store, mb, alice, n):
+    turn = calls(
+        *[("propose_add_text", {"text": f"Note {i}", "style": "text", "position": "bottom"}) for i in range(n)]
+    )
+    out, model = run_agent(svc, store, alice, 4, [turn, Turn(text="That is too many at once.")])
+    assert out["proposal"] is None and "At most 6" in model.results[0][0]["response"]["error"]
+
+
+def test_unticking_changes_previews_only_the_rest(svc, store, mb, alice):
+    p = run_agent(svc, store, alice, 4, [FOUR])[0]["proposal"]
+    q = svc.keep_only(alice, p["id"], [0, 2])
+    assert q["kind"] == "bundle" and len(q["items"]) == 2 and q["id"] != p["id"]
+    assert store.get_proposal(p["id"])["status"] == "superseded" and p["draft_id"] not in mb.dashboards
+    svc.approve(alice, q["id"])
+    assert mb.cards[41]["name"] == "Total revenue" and mb.cards[50]["display"] == "bar"
+    assert [x["name"] for x in mb.dashboards[4]["parameters"]] == ["City", "Payment mode"]
+
+
+def test_keeping_one_change_makes_it_a_normal_proposal(svc, store, mb, alice):
+    p = run_agent(svc, store, alice, 4, [FOUR])[0]["proposal"]
+    assert "at least one" in expect(400, svc.keep_only, alice, p["id"], [])
+    q = svc.keep_only(alice, p["id"], [1])
+    assert q.get("kind", "chart") == "chart" and q["new"] == "line"

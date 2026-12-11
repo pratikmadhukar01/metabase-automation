@@ -85,14 +85,20 @@ def _like(dash: JsonDict, card: JsonDict, p: Proposal) -> JsonDict:
 
 
 # ---------------------------------------------------------------- a new chart on this dashboard
-def preview_new_chart(p: Proposal) -> JsonDict:
-    live = m.get_dashboard(p["dashboard_id"])
+def prepare_new_chart(p: Proposal, live: JsonDict) -> JsonDict:
+    """Make the new chart and test-run it. Sets p["new_card_id"]; the caller deletes it if anything later fails."""
     card, p["warnings"] = make_card(
         {k: p[k] for k in ("database_id", "table_id")}
         | {"title": p["new_title"], "display": p["new_display"], "query": p["new_query"]},
         live.get("collection_id"),
     )
     p["new_card_id"] = card["id"]
+    return card
+
+
+def preview_new_chart(p: Proposal) -> JsonDict:
+    live = m.get_dashboard(p["dashboard_id"])
+    card = prepare_new_chart(p, live)
     try:
         draft = m.copy_dashboard(p["dashboard_id"], f"[Draft] {live.get('name', 'Dashboard')}")
         p["draft_id"] = draft["id"]

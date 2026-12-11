@@ -20,6 +20,7 @@ DASH_KINDS = (
     "dashboard_edit",
     "new_chart",
     "new_dashboard",
+    "bundle",
 )  # proposals whose preview is a draft copy of the whole dashboard
 
 
@@ -51,6 +52,8 @@ def _in_copy(live: JsonDict, copy: JsonDict, chart_id: int) -> JsonDict | None:
 
 def _drop_draft_dashboard(p: Proposal, keep: Iterable[int | None] = ()) -> None:
     """Delete the draft dashboard. A deep-copy draft also owns chart copies, which go with it."""
+    if not p.get("draft_id"):  # a change applied as part of a bundle has no draft of its own
+        return
     if p.get("draft_deep"):
         m.delete_dashboard_with_cards(p["draft_id"], keep=set(keep))
     else:

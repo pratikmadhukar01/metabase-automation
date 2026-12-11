@@ -11,16 +11,16 @@ All Gemini-specific code is in GeminiModel, so the loop can be tested with a fak
 """
 
 import importlib
+import inspect
 import logging
 import os
 import re
 import time
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from app.ai import contexts, tools
-from app.core.types import JsonDict, Proposal
+from app.core.types import JsonDict
 from app.integrations import metabase as m
 from app.services.service import Service, ServiceError, public
 
@@ -206,49 +206,9 @@ def scrub_reply(text: str | None, charts: list[JsonDict]) -> str:
     return _ID_REF.sub(lambda mt: f'"{names[int(mt.group(1))]}"' if int(mt.group(1)) in names else "that chart", text)
 
 
-# every tool that creates a proposal: it gets the open dashboard, Gemini's arguments and the user's message.
-# The dashboard always comes from the page the user has open, never from Gemini.
-PROPOSERS: dict[str, Callable[..., Proposal]] = {
-    "propose_change": lambda s, u, d, a, msg: s.propose(
-        u, d, a.get("chart_id"), a.get("field"), a.get("new_value"), request_text=msg
-    ),
-    "propose_sql": lambda s, u, d, a, msg: s.propose_sql(
-        u, d, a.get("chart_id"), a.get("new_sql"), a.get("explain"), request_text=msg
-    ),
-    "propose_query": lambda s, u, d, a, msg: s.propose_query(
-        u, d, a.get("chart_id"), a.get("query"), a.get("explain"), request_text=msg
-    ),
-    "propose_add_filter": lambda s, u, d, a, msg, n="propose_add_filter": s.propose_tool(u, d, n, a, request_text=msg),
-    "propose_connect_filter": lambda s, u, d, a, msg, n="propose_connect_filter": s.propose_tool(
-        u, d, n, a, request_text=msg
-    ),
-    "propose_add_tab": lambda s, u, d, a, msg, n="propose_add_tab": s.propose_tool(u, d, n, a, request_text=msg),
-    "propose_add_text": lambda s, u, d, a, msg, n="propose_add_text": s.propose_tool(u, d, n, a, request_text=msg),
-    "propose_new_chart": lambda s, u, d, a, msg, n="propose_new_chart": s.propose_tool(u, d, n, a, request_text=msg),
-    "propose_new_dashboard": lambda s, u, d, a, msg, n="propose_new_dashboard": s.propose_tool(
-        u, d, n, a, request_text=msg
-    ),
-    "propose_filter": lambda s, u, d, a, msg: s.propose_filter(
-        u, d, a.get("filter_name"), a.get("new_value"), request_text=msg
-    ),
-    "propose_layout": lambda s, u, d, a, msg: s.propose_layout(
-        u, d, a.get("chart_id"), a.get("action"), request_text=msg
-    ),
-    "propose_duplicate_chart": lambda s, u, d, a, msg: s.propose_duplicate_chart(
-        u,
-        d,
-        a.get("chart_id"),
-        a.get("new_title"),
-        a.get("new_display"),
-        request_text=msg,
-        new_sql=a.get("new_sql"),
-        explain=a.get("explain"),
-        is_new_chart=bool(a.get("is_new_chart")),
-    ),
-    "propose_duplicate_dashboard": lambda s, u, d, a, msg: s.propose_duplicate_dashboard(
-        u, d, a.get("new_name"), request_text=msg
-    ),
-}
+# every tool that creates a proposal. The agent collects all of them from one reply of Gemini, so one message can ask
+# for several changes; the service previews one change on its own and several as one bundle.
+PROPOSERS = tuple(name for name in tools.TOOLS if name.startswith("propose_"))
 
 
 def _clean_args(args: JsonDict | None) -> JsonDict:
@@ -263,7 +223,7 @@ def _clean_args(args: JsonDict | None) -> JsonDict:
 # so it is always set to the dashboard the user has open.
 DASHBOARD_TOOLS = {
     d["name"] for d in tools.TOOL_DECLARATIONS if "dashboard_id" in (d.get("parameters") or {}).get("properties", {})
-}
+} | {name for name, fn in tools.TOOLS.items() if "dashboard_id" in inspect.signature(fn).parameters}
 
 
 # ---------------------------------------------------------------- the loop
@@ -296,35 +256,63 @@ class Agent:
 
         session = self.model.start(built.system, built.history, built.declarations)
         turn = counted(session.first())
-        steps = []  # every tool call, for evals and traces
+        steps: list[JsonDict] = []  # every tool call, for evals and traces
+        prepared: list[JsonDict] = []  # changes Gemini asked for, waiting to be previewed together
+
+        def preview(text: str | None) -> JsonDict:
+            """Preview what was prepared; the reply says what to look at (plus Gemini's own words, e.g. a question)."""
+            p = service.start_changes(user_id, dashboard_id, prepared, message)
+            n = len(p.get("items") or []) or 1
+            head = (
+                f"I've prepared a preview of {n} changes. Compare Before and After, then Approve or Reject them together."
+                if n > 1
+                else f"I've prepared a preview. {public(p)['summary'].rstrip('. ')}. "
+                "Compare Before and After, then Approve or Reject."
+            )
+            extra = scrub_reply(text, charts) if text else ""
+            return done(reply=f"{head} {extra}".strip(), proposal=p)
+
         for _ in range(MAX_STEPS):
             if not turn.calls:
+                if prepared:  # Gemini finished (perhaps asking about one part): preview what it did prepare
+                    try:
+                        return preview(turn.text)
+                    except ServiceError as e:
+                        return done(reply=f"Sorry, I could not prepare those changes: {e.message}", proposal=None)
                 return done(
                     reply=scrub_reply(turn.text, charts)
                     or "Sorry, I did not catch that. Could you say it another way?",
                     proposal=None,
                 )
-            results = []
+            results, failed = [], False
             for call in turn.calls:
                 args = _clean_args(call["args"])
                 if call["name"] in DASHBOARD_TOOLS:
                     args["dashboard_id"] = dashboard_id
-                if call["name"] in PROPOSERS:
-                    try:
-                        p = PROPOSERS[call["name"]](service, user_id, dashboard_id, args, message)
-                    except ServiceError as e:  # tell Gemini why, so it can ask the user or fix it
-                        steps.append({"tool": call["name"], "args": args, "error": e.message})
-                        results.append({"name": call["name"], "response": {"error": e.message}})
-                        continue
-                    steps.append({"tool": call["name"], "args": args, "error": None})
-                    return done(
-                        reply=f"I've prepared a preview. {public(p)['summary'].rstrip('. ')}. "
-                        "Compare Before and After, then Approve or Reject.",
-                        proposal=p,
-                    )
                 response = tools.run_tool(ctx, call["name"], args)
+                if call["name"] in PROPOSERS and "error" not in response:
+                    item = ctx.proposals[response["proposal_id"]]
+                    item.update(tool=call["name"], args=args)
+                    prepared.append(item)
+                    response = {
+                        "status": "prepared",
+                        "note": "Prepared. It is previewed together with any other changes from this message. "
+                        "Nothing has changed yet.",
+                    }
+                elif call["name"] in PROPOSERS:
+                    failed = True  # tell Gemini why, so it can fix it or ask the user
                 steps.append({"tool": call["name"], "args": args, "error": response.get("error")})
                 results.append({"name": call["name"], "response": response})
+            if prepared and not failed:  # everything asked for in this reply is prepared: no extra round needed
+                try:
+                    return preview(turn.text)  # Gemini may also have asked about a part it could not do
+                except ServiceError as e:  # e.g. the combination does not work: let Gemini fix it or explain
+                    prepared.clear()
+                    steps.append({"tool": "preview", "args": {}, "error": e.message})
+                    results = [
+                        {"name": r["name"], "response": {"error": e.message}} if r["name"] in PROPOSERS else r
+                        for r in results
+                    ]
             turn = counted(session.send_results(results))
         return done(reply="Sorry, I could not work that out. Please try asking in a simpler way.", proposal=None)
 

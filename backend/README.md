@@ -38,6 +38,11 @@ and only after **Approve** is it applied. A backup is saved first and **Undo** r
 - **Change what a chart shows**: top 5, group by, add a column, count something else.
 - Works for SQL charts and for charts built with Metabase's query builder (group by, filter, sum/average/count, top N).
 
+**Several changes at once**
+- Ask for **up to 6 changes in one message**. Example: "Rename Total Revenue to Revenue, make the trend a line chart and add a heading".
+- One preview shows them all together. **Untick** any you do not want, then **Approve**: all are applied, or none.
+- **Undo** takes them all back. If one part is unclear, the AI prepares the rest and asks about that part.
+
 **Every change is safe**
 - See **Before / After** first.
 - Nothing changes until **Approve**. **Reject** cancels it.
@@ -148,6 +153,7 @@ Every change goes through: **preview (draft copy) -> approve or reject -> backup
 | Edit the data of query-builder charts (group by, filter, metric) | Done (2026-12-11) | Tested on the real chart "new query builder title". Not for charts with joins, custom columns or several steps |
 | Add a brand new filter, tab, heading or note | Done (2026-12-11) | Tested on a copy of dashboard 4: preview, approve and exact undo |
 | Multi-value filters (City = Mumbai and Pune) | Not built | |
+| Several changes in one message | Done (2026-12-11) | Up to 6, one preview, all or nothing, untick to drop some. Tested on a copy of dashboard 4 (6 changes: preview, approve, exact undo). Real Gemini not tried yet (quota) |
 | New chart or dashboard from scratch | Done (2026-12-11) | Query-builder charts on tables the dashboard already uses; up to 6 charts per new dashboard |
 | New charts or dashboards on tables the dashboard does not use | Not built | Needs a rule for which tables each user may see |
 | Delete a chart or dashboard everywhere | Off on purpose | Only "remove from this dashboard" |

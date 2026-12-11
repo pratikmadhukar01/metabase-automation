@@ -309,7 +309,7 @@ def fake(method, path, **kw):
             d["name"] = j["name"]
             for x in d["dc"]:
                 x["id"] = _new_id("dc")
-                if j.get("is_deep_copy"):
+                if j.get("is_deep_copy") and x.get("card_id") in cards:
                     c = copy.deepcopy(cards[x["card_id"]])
                     c["id"] = _new_id("id")
                     cards[c["id"]] = c

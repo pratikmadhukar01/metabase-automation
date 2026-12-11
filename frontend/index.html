@@ -164,6 +164,10 @@
             font: 12px/1.6 ui-monospace, "Cascadia Code", Consolas, monospace; white-space: pre-wrap; word-break: break-word; color: var(--text); }
   .sqlbox .del { background: #fde2e2; color: #9b1c1c; text-decoration: line-through; border-radius: 2px; }
   .sqlbox .add { background: #d8f3e1; color: #14632f; border-radius: 2px; }
+  .bundle { list-style: none; margin: 0 0 16px; padding: 0; font-size: 13.5px; }
+  .bundle li { display: flex; gap: 8px; align-items: flex-start; padding: 8px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+  .bundle li input { margin-top: 3px; } .bundle li.off span { color: var(--faint); text-decoration: line-through; }
+  .bundle-note { font-size: 12.5px; color: var(--faint); margin: -8px 0 16px; }
   .warnbox { background: var(--warn-soft); border: 1px solid #ecd49c; color: var(--warn); border-radius: var(--radius); padding: 10px 12px; margin-bottom: 16px; font-size: 13px; }
   .warnbox b { display: block; margin-bottom: 4px; } .warnbox ul { margin: 0; padding-left: 18px; }
   .seg { display: inline-flex; padding: 2px; gap: 2px; background: var(--hover); border-radius: var(--radius); }
@@ -268,7 +272,7 @@
         <select id="devField">
           <option value="display">chart type</option><option value="name">title</option><option value="description">description</option>
           <option value="filter">filter (City=Mumbai)</option><option value="layout">layout (full_width, move_up, remove...)</option>
-          <option value="sql">SQL (value = new SQL)</option><option value="query">query-builder data (value = JSON)</option><option value="build">build (value = JSON with "tool")</option><option value="new_chart">new chart (value = Title ||| SQL)</option>
+          <option value="sql">SQL (value = new SQL)</option><option value="query">query-builder data (value = JSON)</option><option value="build">build (value = JSON with "tool")</option><option value="bundle">several changes (value = JSON list of {"tool", ...})</option><option value="new_chart">new chart (value = Title ||| SQL)</option>
           <option value="duplicate_chart">duplicate chart (value = new title)</option><option value="duplicate_dashboard">duplicate dashboard (value = name)</option>
         </select>
         <input id="devValue" placeholder="new value" style="width:200px">
@@ -336,10 +340,11 @@ function ago(epoch) {
 function kindLabel(p) {
   const k = p.kind || 'chart';
   return { sql: 'Data (SQL)', query: 'Data', filter: 'Filter', layout: 'Layout', duplicate_dashboard: 'New dashboard',
-           new_dashboard: 'New dashboard', new_chart: 'New chart', dashboard_edit: p.chart_name || 'Dashboard' }[k]
+           new_dashboard: 'New dashboard', new_chart: 'New chart', dashboard_edit: p.chart_name || 'Dashboard',
+           bundle: (p.items || []).length + ' changes' }[k]
       || (k === 'duplicate_chart' ? (p.new_sql ? 'New chart' : 'Chart copy') : 'Chart');
 }
-const DASH_KINDS = ['filter', 'layout', 'duplicate_chart', 'duplicate_dashboard', 'dashboard_edit', 'new_chart', 'new_dashboard'];       // these preview as a whole dashboard
+const DASH_KINDS = ['filter', 'layout', 'duplicate_chart', 'duplicate_dashboard', 'dashboard_edit', 'new_chart', 'new_dashboard', 'bundle'];       // these preview as a whole dashboard
 
 /* ---------------------------------------------------------------- Metabase guest embed (it renews its own token via /api/embed/token) */
 async function loadEmbed() {
@@ -428,6 +433,7 @@ function ideas() {
     'Build': ['Add a new tab called ', 'Add a heading at the top: ', 'Build me a new dashboard that shows '],
     'Layout': [`Make "${c[0].name}" full width`, `Move "${last.name}" to the top`, `Remove "${last.name}" from this dashboard`],
     'Copies': [`Copy "${first.name}" as a table`, `Make a copy of this dashboard`],
+    'Several at once': [`Rename "${last.name}" to …, make "${first.name}" a line chart and add a heading at the top: `],
   };
   Object.keys(out).forEach(k => { if (!out[k].length) delete out[k]; });
   return out;
@@ -453,6 +459,7 @@ function renderGuide() {
     'Build': 'Add a tab, a heading or a note, or build a whole new dashboard with its own charts. Only tables this dashboard already uses.',
     'Layout': 'Move or resize a chart, make it full width, or remove it from this dashboard (the chart itself is kept).',
     'Copies': 'Copy a chart onto this dashboard, or copy the whole dashboard.',
+    'Several at once': 'Ask for up to 6 changes in one message. You see them all in one preview, untick any you do not want, and they are applied (or undone) together. A new or copied dashboard is made on its own.',
   };
   Object.keys(all).forEach(k => {
     const card = el('div', 'item'); card.append(el('h4', '', k), el('p', '', info[k]));
@@ -527,7 +534,19 @@ function openReview(p) {
   const what = {filter: 'Default value', layout: 'Size and position', duplicate_chart: p.new_sql ? 'A new chart with its own data' : 'A new copy on this dashboard',
                 duplicate_dashboard: 'A new dashboard', query: p.explain || 'What the chart shows',
                 new_chart: p.explain || 'A new chart on this dashboard', new_dashboard: 'A new dashboard', dashboard_edit: p.chart_name}[p.kind] || p.field_label || p.field;
-  if (p.kind === 'sql') {
+  if (p.kind === 'bundle') {
+    $('reviewTitle').textContent = 'Several changes, applied together';
+    const ul = el('ol', 'bundle');
+    p.items.forEach((it, i) => {
+      const li = el('li'); const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = true; cb.dataset.i = i;
+      cb.setAttribute('aria-label', 'Keep change ' + (i + 1));
+      cb.onchange = () => { li.classList.toggle('off', !cb.checked); bundleTicks(); };
+      li.append(cb, el('span', '', (i + 1) + '. ' + it.summary)); ul.appendChild(li);
+    });
+    const note = el('p', 'bundle-note', 'All of them are applied together, or none. Undo takes them all back.');
+    const upd = btn('small', 'Update preview', () => keepOnly(p)); upd.id = 'keepBtn'; upd.hidden = true;
+    box.append(ul, note, upd);
+  } else if (p.kind === 'sql') {
     const [oldBox, newBox] = sqlDiff(p.old || '', p.new || '');
     box.append(row('What changes', p.explain || 'The SQL query'), rowNode('Now', oldBox), rowNode('After', newBox));
   } else if (p.kind === 'duplicate_chart' && p.new_sql) {
@@ -554,6 +573,19 @@ function openReview(p) {
   $('reviewPane').hidden = false;
   $('approveBtn').disabled = $('rejectBtn').disabled = false; $('approveBtn').focus();
 }
+function bundleTicks() {
+  const boxes = [...$('changeBox').querySelectorAll('.bundle input')], on = boxes.filter(b => b.checked).length;
+  $('keepBtn').hidden = on === boxes.length;
+  $('approveBtn').disabled = on !== boxes.length;  // the preview must match what is approved
+  $('approveBtn').title = on === boxes.length ? '' : 'Press "Update preview" first';
+}
+async function keepOnly(p) {
+  const keep = [...$('changeBox').querySelectorAll('.bundle input')].filter(b => b.checked).map(b => +b.dataset.i);
+  if (!keep.length) { toast('Tick at least one change, or press Reject.', true); return; }
+  $('keepBtn').disabled = true;
+  try { openReview(await api('POST', `/api/proposals/${p.id}/keep`, { keep })); toast('Preview updated.'); }
+  catch (e) { toast(e.message, true); $('keepBtn').disabled = false; }
+}
 function closeReview() { $('reviewPane').hidden = true; $('beforeHolder').innerHTML = ''; $('afterHolder').innerHTML = ''; updatePending(); }
 function updatePending() {
   const waiting = !!state.pending && $('reviewPane').hidden;
@@ -574,7 +606,7 @@ async function decide(action) {
     } else if (action === 'approve') {
       showDashboard();
       banner('Applied: ' + done.summary, [{ label: 'Undo', fn: () => undo(done.id) }, { label: 'Dismiss', cls: 'quiet small', fn: hideBanner }]);
-      bubble('note', 'Change applied.');
+      bubble('note', p.kind === 'bundle' ? 'All ' + p.items.length + ' changes applied.' : 'Change applied.');
     } else { toast('Change rejected. Nothing was changed.'); bubble('note', 'Change rejected. Nothing was changed.'); }
   } catch (e) {
     toast(e.message, true);

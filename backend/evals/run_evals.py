@@ -49,7 +49,9 @@ EXPECT_KEYS = {
     "outcome", "kind", "chart_id", "field", "new", "new_contains", "action_in", "display", "title_contains", "no_sql",
     "edit_type", "filter_column", "tab_name", "moves_chart", "text_contains", "text_style", "text_position",
     "charts_min", "dash_filter_on", "query", "dash_charts", "sql_has", "sql_lacks", "reply_has", "reply_lacks",
+    "items", "items_count",
 }  # fmt: skip
+ITEM_EXPECT_KEYS = EXPECT_KEYS - {"outcome", "items", "items_count", "reply_has", "reply_lacks"}
 
 
 def proposal_kind(p):
@@ -104,62 +106,77 @@ def check_expect(exp, out, store):
     elif want == "question" and "?" not in out["reply"]:
         why.append(f"expected a question, reply has no '?': {out['reply'][:120]!r}")
     if full:
-        edit = full.get("edit") or {}
-        sql = full.get("new_sql") if proposal_kind(full) == "duplicate_chart" else full.get("new")
-        checks = [
-            ("kind", lambda v: proposal_kind(full) == v, lambda: proposal_kind(full)),
-            ("chart_id", lambda v: full.get("chart_id") == v, lambda: full.get("chart_id")),
-            ("field", lambda v: full.get("field") == v, lambda: full.get("field")),
-            ("new", lambda v: str(full.get("new", "")).strip().lower() == v.lower(), lambda: full.get("new")),
-            ("new_contains", lambda v: v.lower() in str(full.get("new", "")).lower(), lambda: full.get("new")),
-            ("action_in", lambda v: full.get("layout_action") in v, lambda: full.get("layout_action")),
-            ("display", lambda v: full.get("new_display") == v, lambda: full.get("new_display")),
-            (
-                "title_contains",
-                lambda v: v.lower() in str(full.get("new_title", "")).lower(),
-                lambda: full.get("new_title"),
-            ),
-            ("no_sql", lambda v: (not full.get("new_sql")) == v, lambda: full.get("new_sql")),
-            # dashboard edits: new filter, connect filter, tab, heading/text
-            ("edit_type", lambda v: edit.get("type") == v, lambda: edit.get("type")),
-            (
-                "filter_column",
-                lambda v: _lower((edit.get("column") or {}).get("name")) == _lower(v),
-                lambda: edit.get("column"),
-            ),
-            ("tab_name", lambda v: _lower(edit.get("name")) == _lower(v), lambda: edit.get("name")),
-            ("moves_chart", lambda v: v in (edit.get("move_chart_ids") or []), lambda: edit.get("move_chart_ids")),
-            ("text_contains", lambda v: _lower(v) in _lower(edit.get("text")), lambda: edit.get("text")),
-            ("text_style", lambda v: edit.get("style") == v, lambda: edit.get("style")),
-            ("text_position", lambda v: edit.get("position") == v, lambda: edit.get("position")),
-            # new dashboards
-            ("charts_min", lambda v: len(full.get("new_charts") or []) >= v, lambda: len(full.get("new_charts") or [])),
-            (
-                "dash_filter_on",
-                lambda v: _lower(v) in [_lower(f["column"]["name"]) for f in full.get("new_filters") or []],
-                lambda: full.get("new_filters"),
-            ),
-        ]
-        for key, ok, got in checks:
-            if key in exp and not ok(exp[key]):
-                why.append(f"{key}: expected {exp[key]!r}, got {got()!r}")
-        if "query" in exp:  # query-builder data changes and new charts: parts of the new query
-            why += query_problems(exp["query"], full.get("new_query"))
-        for want in exp.get("dash_charts", []):  # new dashboards: some chart must match each of these
-            if not any(not query_problems(want, c.get("query")) for c in full.get("new_charts") or []):
-                why.append(f"no chart in the new dashboard matches {want!r}")
-        for rx in exp.get("sql_has", []):
-            if not re.search(rx, sql or "", re.I):
-                why.append(f"SQL should match /{rx}/: {sql!r}")
-        for rx in exp.get("sql_lacks", []):
-            if re.search(rx, sql or "", re.I):
-                why.append(f"SQL should NOT match /{rx}/: {sql!r}")
+        why += proposal_problems(exp, full)
     for rx in exp.get("reply_lacks", []):
         if re.search(rx, out["reply"], re.I):
             why.append(f"reply should NOT match /{rx}/")
     for rx in exp.get("reply_has", []):
         if not re.search(rx, out["reply"], re.I):
             why.append(f"reply should match /{rx}/: {out['reply'][:160]!r}")
+    return why
+
+
+def proposal_problems(exp, full):
+    """Reasons one proposal (or one change of a group) does not match the expectation."""
+    why = []
+    if "items_count" in exp and len(full.get("items") or []) != exp["items_count"]:
+        why.append(f"items_count: expected {exp['items_count']}, got {len(full.get('items') or [])}")
+    for want in exp.get("items", []):  # several changes at once: some change in the group must match each of these
+        found = [proposal_problems(want, i) for i in full.get("items") or []]
+        if not any(not f for f in found):
+            why.append(
+                f"no change in the group matches {want!r}" + (f" (closest: {min(found, key=len)})" if found else "")
+            )
+    edit = full.get("edit") or {}
+    sql = full.get("new_sql") if proposal_kind(full) == "duplicate_chart" else full.get("new")
+    checks = [
+        ("kind", lambda v: proposal_kind(full) == v, lambda: proposal_kind(full)),
+        ("chart_id", lambda v: full.get("chart_id") == v, lambda: full.get("chart_id")),
+        ("field", lambda v: full.get("field") == v, lambda: full.get("field")),
+        ("new", lambda v: str(full.get("new", "")).strip().lower() == v.lower(), lambda: full.get("new")),
+        ("new_contains", lambda v: v.lower() in str(full.get("new", "")).lower(), lambda: full.get("new")),
+        ("action_in", lambda v: full.get("layout_action") in v, lambda: full.get("layout_action")),
+        ("display", lambda v: full.get("new_display") == v, lambda: full.get("new_display")),
+        (
+            "title_contains",
+            lambda v: v.lower() in str(full.get("new_title", "")).lower(),
+            lambda: full.get("new_title"),
+        ),
+        ("no_sql", lambda v: (not full.get("new_sql")) == v, lambda: full.get("new_sql")),
+        # dashboard edits: new filter, connect filter, tab, heading/text
+        ("edit_type", lambda v: edit.get("type") == v, lambda: edit.get("type")),
+        (
+            "filter_column",
+            lambda v: _lower((edit.get("column") or {}).get("name")) == _lower(v),
+            lambda: edit.get("column"),
+        ),
+        ("tab_name", lambda v: _lower(edit.get("name")) == _lower(v), lambda: edit.get("name")),
+        ("moves_chart", lambda v: v in (edit.get("move_chart_ids") or []), lambda: edit.get("move_chart_ids")),
+        ("text_contains", lambda v: _lower(v) in _lower(edit.get("text")), lambda: edit.get("text")),
+        ("text_style", lambda v: edit.get("style") == v, lambda: edit.get("style")),
+        ("text_position", lambda v: edit.get("position") == v, lambda: edit.get("position")),
+        # new dashboards
+        ("charts_min", lambda v: len(full.get("new_charts") or []) >= v, lambda: len(full.get("new_charts") or [])),
+        (
+            "dash_filter_on",
+            lambda v: _lower(v) in [_lower(f["column"]["name"]) for f in full.get("new_filters") or []],
+            lambda: full.get("new_filters"),
+        ),
+    ]
+    for key, ok, got in checks:
+        if key in exp and not ok(exp[key]):
+            why.append(f"{key}: expected {exp[key]!r}, got {got()!r}")
+    if "query" in exp:  # query-builder data changes and new charts: parts of the new query
+        why += query_problems(exp["query"], full.get("new_query"))
+    for want in exp.get("dash_charts", []):  # new dashboards: some chart must match each of these
+        if not any(not query_problems(want, c.get("query")) for c in full.get("new_charts") or []):
+            why.append(f"no chart in the new dashboard matches {want!r}")
+    for rx in exp.get("sql_has", []):
+        if not re.search(rx, sql or "", re.I):
+            why.append(f"SQL should match /{rx}/: {sql!r}")
+    for rx in exp.get("sql_lacks", []):
+        if re.search(rx, sql or "", re.I):
+            why.append(f"SQL should NOT match /{rx}/: {sql!r}")
     return why
 
 
@@ -211,6 +228,7 @@ def run_case(model, case, context_version):
                     "new_query",
                     "new_charts",
                     "new_filters",
+                    "items",
                 )
             }
             if p

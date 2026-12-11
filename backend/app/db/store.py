@@ -52,6 +52,8 @@ PROPOSAL_FIELDS = (
     "new_charts",
     "new_filters",
     "heading",
+    "items",
+    "fingerprint",
 )
 
 

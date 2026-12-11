@@ -121,6 +121,11 @@ class ChatBody(BaseModel):
     message: str
 
 
+class FeedbackBody(BaseModel):
+    key: str
+    action: str  # used | dismissed
+
+
 class KeepBody(BaseModel):
     keep: list[int]  # positions (from 0) of the changes in a group to keep
 
@@ -169,6 +174,22 @@ def embed_token(body: TokenBody, user: JsonDict = Depends(current_user)) -> Json
 @app.post("/api/dashboards/{dashboard_id}/chat")
 def chat(dashboard_id: int, body: ChatBody, user: JsonDict = Depends(current_user)) -> JsonDict:
     return service.chat(user["id"], dashboard_id, body.message, agent)
+
+
+@app.get("/api/dashboards/{dashboard_id}/suggestions")
+def suggestions(dashboard_id: int, user: JsonDict = Depends(current_user)) -> JsonDict:
+    return service.suggestions(user["id"], dashboard_id)
+
+
+@app.post("/api/dashboards/{dashboard_id}/suggestions/ideas")
+def make_ideas(dashboard_id: int, user: JsonDict = Depends(current_user)) -> JsonDict:
+    return service.make_ideas(user["id"], dashboard_id, agent.shared_model())
+
+
+@app.post("/api/dashboards/{dashboard_id}/suggestions/feedback")
+def suggestion_feedback(dashboard_id: int, body: FeedbackBody, user: JsonDict = Depends(current_user)) -> JsonDict:
+    service.suggestion_feedback(user["id"], dashboard_id, body.key, body.action)
+    return {"ok": True}
 
 
 @app.get("/api/dashboards/{dashboard_id}/charts")

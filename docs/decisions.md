@@ -135,3 +135,13 @@ and asks in the chat, listing the charts. The preview is built only when the ass
 question, naming every chart now removed, and it is under 15 minutes old: so a "yes" cannot be stretched to more
 charts, and "no" changes nothing. This is enforced in `app/changes/removals.py` and `Service.start_changes`,
 whatever Gemini does (the prompt only helps). Every removal, big or small, shows a red warning in the preview.
+
+### 22. Suggestions when a dashboard opens: free tips first, saved AI ideas second
+**Why:** the analyst should get ideas before asking. Most useful hints (wrong chart type for a trend, a filter
+no chart follows, no headline numbers, no trend) can be seen by our code for free, so those are **tips** with no AI.
+**Business ideas** need judgement, so Gemini gets the same compact dashboard snapshot (columns, never data rows)
+and returns up to 4 ideas through one function call. They are saved per dashboard and reused until the dashboard
+changes (and at most once every 6 hours even then), with 10 calls per user per day: opening a dashboard normally
+costs nothing. Gemini's ideas are cleaned (length, duplicates, ideas that repeat a chart). A suggestion never changes
+anything: "Try it" sends its request to the chat, which then acts, asks or plans as usual. Used and dismissed
+suggestions are recorded, so the most useful kinds can be ranked higher later.

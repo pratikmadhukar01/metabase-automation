@@ -150,3 +150,13 @@ rate_events = Table(
     _now(),
     Index("ix_rate_kind_key_created", "kind", "key", "created_at"),
 )
+
+# business ideas Gemini suggested for a dashboard: kept until the dashboard changes, so opening it costs no AI call
+dashboard_ideas = Table(
+    "dashboard_ideas",
+    metadata,
+    Column("metabase_dashboard_id", Id, primary_key=True),
+    Column("fingerprint", String(64), nullable=False),  # what the dashboard looked like when the ideas were made
+    Column("ideas", Json, nullable=False),
+    _now(),
+)

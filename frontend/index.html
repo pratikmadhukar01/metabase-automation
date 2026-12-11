@@ -113,6 +113,20 @@
   .suggest { display: block; width: 100%; text-align: left; border: 1px solid var(--line); background: var(--surface); border-radius: var(--radius); padding: 8px 12px;
              margin-bottom: 8px; cursor: pointer; color: var(--text); }
   .suggest:hover { border-color: var(--line-strong); background: var(--subtle); }
+  .ideas { flex: 0 0 auto; max-height: 42%; overflow-y: auto; border-bottom: 1px solid var(--line); padding: 10px 16px; background: var(--subtle); }
+  .ideas-head { display: flex; align-items: center; gap: 6px; width: 100%; background: none; border: 0; padding: 2px 0; cursor: pointer;
+                font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; text-align: left; }
+  .ideas-head .chev { margin-left: auto; font-size: 14px; }
+  .idea { position: relative; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 32px 8px 10px; margin-top: 8px; }
+  .idea .src { display: inline-block; font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; margin-bottom: 2px; color: var(--faint); }
+  .idea.idea-ai .src { color: var(--accent); }
+  .idea b { display: block; font-size: 13.5px; }
+  .idea p { margin: 2px 0 6px; font-size: 12.5px; color: var(--muted); }
+  .idea .x { position: absolute; top: 4px; right: 4px; border: 0; background: none; color: var(--faint); cursor: pointer; font-size: 16px; line-height: 1; padding: 4px 6px; }
+  .idea .x:hover { color: var(--text); }
+  .idea.loading { color: var(--faint); font-size: 12.5px; padding-right: 10px; }
+  .ideas-note { font-size: 12px; color: var(--faint); margin-top: 6px; }
+  .count { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 6px; border-radius: 9px; background: #fff; color: var(--accent); font-size: 11.5px; font-weight: 700; line-height: 18px; text-align: center; }
   #chatForm { flex: 0 0 auto; padding: 12px; border-top: 1px solid var(--line); }
   .composer { display: flex; align-items: flex-end; gap: 8px; border: 1px solid var(--line-strong); border-radius: 8px; padding: 6px 6px 6px 12px; background: #fff; }
   .composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
@@ -254,6 +268,7 @@
       </div>
 
       <div class="tab" id="chatTab">
+        <div class="ideas" id="ideasBox" hidden></div>
         <div id="chatLog" aria-live="polite"></div>
         <form id="chatForm" autocomplete="off">
           <div class="composer">
@@ -316,7 +331,8 @@
 
 <script>
 const $ = id => document.getElementById(id);
-const state = { dashboards: [], current: null, pending: null, charts: [], filters: [], embedReady: false, busy: false, panel: false };
+const state = { dashboards: [], current: null, pending: null, charts: [], filters: [], embedReady: false, busy: false, panel: false,
+                sugg: null, ideasAsked: {}, ideasLoading: false, ideasNote: '', ideasClosed: localStorage.getItem('ideasClosed') === '1' };
 
 /* ---------------------------------------------------------------- helpers */
 async function api(method, path, body) {
@@ -472,6 +488,56 @@ function renderGuide() {
     el('p', '', 'Deleting a chart or dashboard completely, filters with several default values, tables this dashboard does not use, and charts that use joins or custom columns.'));
   g.appendChild(soon);
 }
+/* ---------------------------------------------------------------- suggestions (tips from the app, ideas from Gemini) */
+// shown when a dashboard opens. A suggestion changes nothing: "Try it" sends its request to the chat as usual.
+async function loadSuggestions() {
+  const id = state.current; if (!id) return;
+  try {
+    const s = await api('GET', `/api/dashboards/${id}/suggestions`); if (id !== state.current) return;
+    state.sugg = s; renderSuggestions();
+    if (!s.ideas_fresh && !state.ideasAsked[id]) {   // new business ideas at most once per dashboard per page load
+      state.ideasAsked[id] = true; state.ideasLoading = true; state.ideasNote = ''; renderSuggestions();
+      try { const s2 = await api('POST', `/api/dashboards/${id}/suggestions/ideas`); if (id === state.current) state.sugg = s2; }
+      catch (e) { if (id === state.current) state.ideasNote = e.message; }
+      state.ideasLoading = false; if (id === state.current) renderSuggestions();
+    }
+  } catch (e) { state.sugg = null; renderSuggestions(); }
+}
+function renderSuggestions() {
+  const s = state.sugg || { tips: [], ideas: [] }, box = $('ideasBox'), items = [...s.tips, ...s.ideas];
+  const badge = $('askBtn').querySelector('.count'); if (badge) badge.remove();
+  if (items.length) $('askBtn').appendChild(el('span', 'count', String(items.length)));
+  box.innerHTML = '';
+  if (!items.length && !state.ideasLoading && !state.ideasNote) { box.hidden = true; return; }
+  box.hidden = false;
+  const head = el('button', 'ideas-head'); head.type = 'button'; head.setAttribute('aria-expanded', String(!state.ideasClosed));
+  head.append(document.createTextNode(`Ideas for this dashboard (${items.length})`), el('span', 'chev', state.ideasClosed ? '+' : '\u2212'));
+  head.onclick = () => { state.ideasClosed = !state.ideasClosed; localStorage.setItem('ideasClosed', state.ideasClosed ? '1' : '0'); renderSuggestions(); };
+  box.appendChild(head);
+  if (state.ideasClosed) return;
+  items.forEach(i => {
+    const card = el('div', 'idea ' + (i.source === 'idea' ? 'idea-ai' : 'idea-tip'));
+    const x = el('button', 'x', '\u00d7'); x.type = 'button'; x.title = 'Not useful: hide it'; x.setAttribute('aria-label', 'Hide this suggestion');
+    x.onclick = () => dismissIdea(i);
+    card.append(el('span', 'src', i.source === 'idea' ? 'Business idea' : 'Tip'), el('b', '', i.title), el('p', '', i.why),
+                btn('small', 'Try it', () => tryIdea(i)), x);
+    box.appendChild(card);
+  });
+  if (state.ideasLoading) box.appendChild(el('div', 'idea loading', 'Thinking of business ideas for this data...'));
+  if (state.ideasNote) box.appendChild(el('div', 'ideas-note', state.ideasNote));
+}
+function ideaFeedback(i, action) {
+  api('POST', `/api/dashboards/${state.current}/suggestions/feedback`, { key: i.key, action }).catch(() => {});
+}
+function tryIdea(i) {
+  if (state.busy) return toast('Please wait for the current answer first.', true);
+  ideaFeedback(i, 'used'); openPanel('chat'); $('msg').value = i.prompt; autosize(); $('chatForm').requestSubmit();
+}
+function dismissIdea(i) {
+  ideaFeedback(i, 'dismissed');
+  if (state.sugg) { state.sugg.tips = state.sugg.tips.filter(t => t.key !== i.key); state.sugg.ideas = state.sugg.ideas.filter(t => t.key !== i.key); }
+  renderSuggestions();
+}
 function setBusy(on) { state.busy = on; $('sendBtn').disabled = on; $('msg').disabled = on; }
 function autosize() { const m = $('msg'); m.style.height = 'auto'; m.style.height = Math.min(m.scrollHeight, 140) + 'px'; }
 $('msg').addEventListener('input', autosize);
@@ -625,14 +691,14 @@ async function decide(action) {
     if (e.status === 409 || e.status === 404) { state.pending = null; closeReview(); settleLine(p.id, 'No longer available'); }
     else $('approveBtn').disabled = $('rejectBtn').disabled = false;
   }
-  loadHistory();
+  loadHistory(); if (action === 'approve') loadSuggestions();
 }
 async function undo(id) {
   try {
     await api('POST', `/api/proposals/${id}/undo`);
     hideBanner(); showDashboard(); toast('Change undone. It is back to how it was.'); bubble('note', 'Change undone.');
   } catch (e) { toast(e.message, true); }
-  loadHistory();
+  loadHistory(); loadSuggestions();
 }
 $('approveBtn').onclick = () => decide('approve');
 $('rejectBtn').onclick = () => decide('reject');
@@ -671,7 +737,7 @@ function renderTabs() {
 }
 async function selectDashboard(id) {
   state.current = id; state.pending = null; closeReview(); hideBanner(); renderTabs();
-  $('chatLog').innerHTML = '';
+  $('chatLog').innerHTML = ''; state.sugg = null; state.ideasNote = ''; renderSuggestions();
   $('dashHolder').replaceChildren(el('div', 'empty', 'Loading dashboard...'));
   try { await loadEmbed(); showDashboard(); } catch (e) { $('dashHolder').replaceChildren(el('div', 'empty', e.message)); toast(e.message, true); }
   try {
@@ -680,7 +746,7 @@ async function selectDashboard(id) {
     state.charts = charts; state.filters = filters; renderGuide();
     if (msgs.length) msgs.forEach(m => bubble(m.role === 'user' ? 'user' : 'assistant', m.content)); else startScreen();
   } catch (e) { bubble('error', e.message); }
-  loadHistory();
+  loadHistory(); loadSuggestions();
 }
 
 /* ---------------------------------------------------------------- sign in / out */

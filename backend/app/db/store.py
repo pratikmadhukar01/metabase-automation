@@ -23,6 +23,7 @@ from app.db.tables import (
     backups,
     change_proposals,
     chat_messages,
+    dashboard_ideas,
     rate_events,
     user_dashboards,
     users,
@@ -357,6 +358,32 @@ class Store:
         return [dict(r._mapping, created_at=_secs(r.created_at)) for r in rows]
 
     # ---- rate limits (login lockout, chat limit) ----
+    # ---- suggestions ----
+    def saved_ideas(self, dashboard_id: int) -> JsonDict | None:
+        row = self._one(select(dashboard_ideas).where(dashboard_ideas.c.metabase_dashboard_id == dashboard_id))
+        return dict(row._mapping, created_at=_secs(row.created_at)) if row else None
+
+    def save_ideas(self, dashboard_id: int, fingerprint: str, ideas: list[JsonDict]) -> None:
+        key = dashboard_ideas.c.metabase_dashboard_id == dashboard_id
+        with self.engine.begin() as c:
+            c.execute(delete(dashboard_ideas).where(key))
+            c.execute(
+                insert(dashboard_ideas).values(
+                    metabase_dashboard_id=dashboard_id, fingerprint=fingerprint, ideas=ideas, created_at=_dt()
+                )
+            )
+
+    def dismissed_ideas(self, user_id: int, dashboard_id: int, within_seconds: float) -> set[str]:
+        rows = self._all(
+            select(audit_events.c.details).where(
+                audit_events.c.action == "idea_dismissed",
+                audit_events.c.user_id == user_id,
+                audit_events.c.metabase_dashboard_id == dashboard_id,
+                audit_events.c.created_at >= _dt(time.time() - within_seconds),
+            )
+        )
+        return {str((r.details or {}).get("key")) for r in rows}
+
     def rate_add(self, kind: str, key: str | int) -> None:
         self._write(insert(rate_events).values(kind=kind, key=str(key), created_at=_dt()))
 

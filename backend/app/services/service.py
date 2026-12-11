@@ -10,6 +10,7 @@ from collections.abc import Iterable
 from typing import Any, Protocol
 
 from app import changes
+from app.ai import ideas as idea_rules
 from app.ai import tools
 from app.changes import bundle as bundles
 from app.changes import dashboard as dashboard_changes
@@ -180,6 +181,54 @@ class Service:
                     self.store.audit("dashboard_gone", user_id, d["id"], details={"name": d["name"]})
                     log.info("dashboard %s was deleted in Metabase: removed from user %s", d["id"], user_id)
         return out
+
+    # ---- suggestions: tips (our code) and business ideas (Gemini, saved) shown when a dashboard opens ----
+    def _suggestions(self, user_id: int, dashboard_id: int, snap: tuple) -> JsonDict:
+        text, fingerprint, dash, tables = snap
+        hidden = self.store.dismissed_ideas(user_id, dashboard_id, idea_rules.DISMISS_SECONDS)
+        names = {str((dc.get("card") or {}).get("name") or "").lower() for dc in dash.get("dashcards") or []}
+        saved = self.store.saved_ideas(dashboard_id)
+        ideas = [
+            i for i in (saved or {}).get("ideas") or [] if i["key"] not in hidden and i["title"].lower() not in names
+        ]
+        return {
+            "tips": [t for t in idea_rules.tips(dash, tables) if t["key"] not in hidden],
+            "ideas": ideas,
+            "ideas_fresh": idea_rules.is_fresh(saved, fingerprint),
+        }
+
+    def suggestions(self, user_id: int, dashboard_id: int) -> JsonDict:
+        """What to show when the dashboard opens. No AI call: business ideas come from the saved ones."""
+        self.require_dashboard(user_id, dashboard_id)
+        return self._suggestions(user_id, dashboard_id, idea_rules.snapshot(dashboard_id))
+
+    def make_ideas(self, user_id: int, dashboard_id: int, model: Any) -> JsonDict:
+        """Ask Gemini for business ideas, unless the saved ones still fit (then no call). Capped per user per day."""
+        self.require_dashboard(user_id, dashboard_id)
+        snap = idea_rules.snapshot(dashboard_id)
+        text, fingerprint, dash, _ = snap
+        if not idea_rules.is_fresh(self.store.saved_ideas(dashboard_id), fingerprint):
+            if model is None:
+                raise ServiceError(503, "Business ideas need Gemini (GEMINI_API_KEY and GEMINI_MODEL in .env).")
+            if self.store.rate_count("ideas", user_id, 86400) >= idea_rules.IDEAS_PER_DAY:
+                raise ServiceError(429, "That's all the new ideas for today. The tips still work; ask again tomorrow.")
+            self.store.rate_add("ideas", user_id)
+            names = {str((dc.get("card") or {}).get("name") or "").lower() for dc in dash.get("dashcards") or []}
+            try:
+                ideas, usage = idea_rules.ask_gemini(model, text, names)
+            except Exception as e:  # quota, timeout, a bad reply: ideas are optional, the dashboard works on
+                log.warning("ideas for dashboard %s failed: %s: %s", dashboard_id, type(e).__name__, e)
+                raise ServiceError(503, "I could not think of ideas just now. Please try again later.")
+            self.store.save_ideas(dashboard_id, fingerprint, ideas)
+            self.store.audit("ideas_made", user_id, dashboard_id, details={"count": len(ideas), "usage": usage})
+        return self._suggestions(user_id, dashboard_id, snap)
+
+    def suggestion_feedback(self, user_id: int, dashboard_id: int, key: str, action: str) -> None:
+        """Remember which suggestions help: "used" ones are counted, "dismissed" ones stay hidden for a while."""
+        self.require_dashboard(user_id, dashboard_id)
+        if action not in ("used", "dismissed"):
+            raise ServiceError(400, "action must be used or dismissed")
+        self.store.audit(f"idea_{action}", user_id, dashboard_id, details={"key": str(key)[:120]})
 
     def require_dashboard(self, user_id: int, dashboard_id: int) -> None:
         if not self.store.owns_dashboard(user_id, dashboard_id):

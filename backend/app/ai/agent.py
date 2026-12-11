@@ -338,6 +338,17 @@ class Agent:
 _agent = None
 
 
+def shared_model() -> Model | None:
+    """The app's Gemini model (also used for dashboard ideas), or None when GEMINI_API_KEY / GEMINI_MODEL are not set."""
+    global _agent
+    key, model = os.environ.get("GEMINI_API_KEY"), os.environ.get("GEMINI_MODEL")
+    if _agent is None:
+        if not key or not model:
+            return None
+        _agent = Agent(GeminiModel(key, model))
+    return _agent.model
+
+
 def handle(service: Service, user_id: int, dashboard_id: int, message: str) -> JsonDict:
     """Never raises: failures become a friendly reply, with the real error kept for the trace."""
     global _agent

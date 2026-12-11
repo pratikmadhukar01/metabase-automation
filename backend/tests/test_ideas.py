@@ -1,0 +1,188 @@
+"""Suggestions when a dashboard opens: tips from our code (free) and business ideas from Gemini (saved, capped)."""
+
+import pytest
+
+from app.ai import ideas
+from app.ai.agent import Turn
+from app.services.service import ServiceError
+from tests import fakes
+from tests.helpers import FakeModel
+from tests.test_build import mb  # noqa: F401  (fake Sales dashboard 4: SQL charts 41, 42, query-builder 50)
+
+DATE = {"name": "month", "base_type": "type/Date"}
+TEXT = {"name": "city", "base_type": "type/Text"}
+TEXT2 = {"name": "mode", "base_type": "type/Text"}
+NUM = {"name": "total", "base_type": "type/Decimal"}
+QB = {"type": "query", "database": 2, "query": {"source-table": 9}}
+
+
+def chart(cid, display, cols, name=None, filters=()):
+    card = fakes.card(cid, name or f"Chart {cid}", display, dataset_query=QB, result_metadata=cols)
+    maps = [{"parameter_id": f, "card_id": cid, "target": ["dimension", ["field", 1, None]]} for f in filters]
+    return dict(fakes.dashcard(cid, cid, mappings=maps), card=card)
+
+
+def dash(*dcs, params=(), tabs=None):
+    return {
+        "id": 9,
+        "name": "D",
+        "parameters": [{"id": p, "name": p.title(), "slug": p} for p in params],
+        "dashcards": list(dcs),
+        "tabs": tabs or [],
+    }
+
+
+def keys(found):
+    return [t["key"] for t in found]
+
+
+# ---------------------------------------------------------------- tips (our code, no AI)
+def test_chart_type_tips():
+    d = dash(
+        chart(1, "pie", [DATE, NUM]),
+        chart(2, "pie", [TEXT, TEXT2, NUM]),
+        chart(3, "bar", [DATE, NUM]),
+        chart(4, "scalar", [NUM]),
+    )
+    assert keys(ideas.tips(d, {})) == ["tip:pie-time:1", "tip:pie-many:2", "tip:bar-time:3"]
+    assert ideas.tips(d, {})[0]["prompt"] == 'Change "Chart 1" to a line chart'
+
+
+def test_filter_tips():
+    d = dash(
+        chart(1, "bar", [TEXT, NUM], filters=["city"]),
+        chart(2, "bar", [TEXT, NUM]),
+        chart(3, "scalar", [NUM]),
+        params=["city", "date"],
+    )
+    found = ideas.tips(d, {})
+    assert keys(found) == ["tip:filter-unused:date", "tip:charts-unfiltered:City:2,3"]
+    assert found[1]["title"] == 'Let 2 charts follow the "City" filter'
+    assert found[1]["prompt"] == 'Connect the "City" filter to "Chart 2" and "Chart 3"'
+
+
+def test_missing_pieces_tips():
+    d = dash(chart(1, "bar", [TEXT, NUM]), chart(2, "table", [TEXT, NUM]))
+    found = keys(ideas.tips(d, {"orders": [("created_at", "time"), ("amount", "number")]}))
+    assert found == ["tip:headline-numbers", "tip:monthly-trend"]
+    assert keys(ideas.tips(d, {"orders": [("amount", "number")]})) == ["tip:headline-numbers"]  # no dates: no trend
+
+
+def test_empty_dashboard_gets_a_plan_and_a_crowded_one_gets_tabs():
+    assert keys(ideas.tips(dash(), {"orders": []})) == ["tip:plan-dashboard"]
+    many = dash(*[chart(i, "scalar", [NUM]) for i in range(1, 10)])
+    assert keys(ideas.tips(many, {})) == ["tip:split-tabs"]
+    assert keys(ideas.tips(dash(*[chart(i, "scalar", [NUM]) for i in range(1, 10)], tabs=[{"id": 1}]), {})) == []
+
+
+def test_at_most_four_tips():
+    d = dash(*[chart(i, "pie", [DATE, NUM]) for i in range(1, 7)])
+    assert len(ideas.tips(d, {})) == ideas.MAX_TIPS
+
+
+# ---------------------------------------------------------------- business ideas (Gemini, never trusted blindly)
+def test_ideas_are_cleaned_capped_and_never_repeat_a_chart():
+    raw = [
+        {
+            "title": "Top 10 customers",
+            "why": "Who brings the most revenue",
+            "prompt": "Add a bar chart of top 10 customers by revenue",
+        },
+        {"title": "Top 10 customers", "why": "dup", "prompt": "dup"},
+        {"title": "Revenue", "why": "already there", "prompt": "x"},
+        {"title": "", "why": "no title", "prompt": "x"},
+        "not an idea",
+        {"title": "Repeat customers", "why": "x" * 500, "prompt": "Add a pie of repeat vs new customers"},
+        {"title": "A", "why": "w", "prompt": "p"},
+        {"title": "B", "why": "w", "prompt": "p"},
+        {"title": "C", "why": "w", "prompt": "p"},
+    ]
+    out = ideas.clean_ideas(raw, {"revenue"})
+    assert [i["title"] for i in out] == ["Top 10 customers", "Repeat customers", "A", "B"]
+    assert out[0]["key"] == "idea:top-10-customers" and out[0]["source"] == "idea" and len(out[1]["why"]) <= 160
+    assert ideas.clean_ideas(None, set()) == [] and ideas.clean_ideas({"x": 1}, set()) == []
+
+
+IDEA = {
+    "title": "Top cities by revenue",
+    "why": "Shows where sales come from",
+    "prompt": "Add a bar chart of revenue by city",
+}
+
+
+def gives(*lists):
+    return FakeModel(
+        [
+            Turn(calls=[{"name": "give_ideas", "args": {"ideas": lst}}], usage={"input": 900, "output": 80})
+            for lst in lists
+        ]
+    )
+
+
+def test_opening_a_dashboard_never_calls_gemini_and_ideas_are_made_once(svc, store, mb, alice):
+    first = svc.suggestions(alice, 4)
+    assert first["ideas"] == [] and first["ideas_fresh"] is False and first["tips"]  # tips are free, at once
+
+    model = gives([IDEA])
+    made = svc.make_ideas(alice, 4, model)
+    assert [i["title"] for i in made["ideas"]] == ["Top cities by revenue"] and made["ideas_fresh"]
+    assert "give_ideas" in str(model.declarations) and "DATA START" in model.system
+    assert svc.suggestions(alice, 4)["ideas"] == made["ideas"]  # saved: no new call
+    assert svc.make_ideas(alice, 4, FakeModel([]))["ideas"] == made["ideas"]  # still fresh: the model is not asked
+
+    events = [e for e in store.audit_events(alice) if e["action"] == "ideas_made"]
+    assert events[0]["details"]["usage"] == {"input": 900, "output": 80}
+
+
+def test_a_changed_dashboard_gets_new_ideas_but_not_more_often_than_allowed(svc, store, mb, alice, monkeypatch):
+    svc.make_ideas(alice, 4, gives([IDEA]))
+    mb.cards[50]["name"] = "Average by city (renamed)"  # the dashboard changed
+    assert svc.make_ideas(alice, 4, FakeModel([]))["ideas_fresh"]  # too soon: the saved ideas are reused
+    monkeypatch.setattr(ideas, "IDEAS_MIN_AGE", -1)
+    again = svc.make_ideas(alice, 4, gives([dict(IDEA, title="Revenue share by payment mode")]))
+    assert [i["title"] for i in again["ideas"]] == ["Revenue share by payment mode"]
+
+
+def test_daily_cap_missing_gemini_and_failures_are_plain_messages(svc, store, mb, alice, monkeypatch):
+    with pytest.raises(ServiceError) as e:
+        svc.make_ideas(alice, 4, None)
+    assert e.value.status == 503 and "GEMINI_API_KEY" in e.value.message
+
+    class Broken:
+        def start(self, *a):
+            raise RuntimeError("quota exceeded")
+
+    with pytest.raises(ServiceError) as e:
+        svc.make_ideas(alice, 4, Broken())
+    assert e.value.status == 503 and store.saved_ideas(4) is None
+
+    monkeypatch.setattr(ideas, "IDEAS_PER_DAY", 1)  # the failed try above used today's one call
+    with pytest.raises(ServiceError) as e:
+        svc.make_ideas(alice, 4, gives([IDEA]))
+    assert e.value.status == 429
+
+
+def test_dismissed_suggestions_stay_hidden_and_used_ones_are_counted(svc, store, mb, alice):
+    svc.make_ideas(alice, 4, gives([IDEA]))
+    before = svc.suggestions(alice, 4)
+    tip, idea = before["tips"][0], before["ideas"][0]
+    svc.suggestion_feedback(alice, 4, tip["key"], "dismissed")
+    svc.suggestion_feedback(alice, 4, idea["key"], "dismissed")
+    after = svc.suggestions(alice, 4)
+    assert tip["key"] not in keys(after["tips"]) and after["ideas"] == []
+    svc.suggestion_feedback(alice, 4, before["tips"][1]["key"] if len(before["tips"]) > 1 else tip["key"], "used")
+    assert any(e["action"] == "idea_used" for e in store.audit_events(alice))
+    with pytest.raises(ServiceError):
+        svc.suggestion_feedback(alice, 4, tip["key"], "loved")
+
+
+def test_only_your_own_dashboards(svc, store, mb, alice):
+    other = store.create_user("bob2", "x")
+    for fn in (
+        lambda: svc.suggestions(other, 4),
+        lambda: svc.make_ideas(other, 4, gives([IDEA])),
+        lambda: svc.suggestion_feedback(other, 4, "tip:x", "used"),
+    ):
+        with pytest.raises(ServiceError) as e:
+            fn()
+        assert e.value.status == 403

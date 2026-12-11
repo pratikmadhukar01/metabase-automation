@@ -292,5 +292,17 @@
    "ideal": {"reply": "Okay, I left all the charts as they are."}},
   {"id": "remove-three-asks-first", "category": "remove", "message": "Remove Total Revenue, Average Order Value and Orders by City",
    "expect": {"outcome": "question", "reply_has": ["Total Revenue", "Orders by City"]},
-   "ideal": {"calls": [{"tool": "propose_layout", "args": {"chart_id": 40, "action": "remove"}}, {"tool": "propose_layout", "args": {"chart_id": 45, "action": "remove"}}, {"tool": "propose_layout", "args": {"chart_id": 43, "action": "remove"}}]}}
+   "ideal": {"calls": [{"tool": "propose_layout", "args": {"chart_id": 40, "action": "remove"}}, {"tool": "propose_layout", "args": {"chart_id": 45, "action": "remove"}}, {"tool": "propose_layout", "args": {"chart_id": 43, "action": "remove"}}]}},
+  {"id": "tip-connect-unused-filter", "category": "tip", "message": "Connect the \"Order Date\" filter to every chart it fits",
+   "expect": {"kind": "dashboard_edit", "edit_type": "connect_filter", "filter_column": "created_at"},
+   "ideal": {"tool": "propose_connect_filter", "args": {"filter_name": "Order Date", "column": "created_at"}}},
+  {"id": "tip-monthly-trend", "category": "tip", "message": "Add a line chart showing the main total per month",
+   "expect_any": [{"kind": "new_chart", "display": "line", "query": {"metric": "sum", "group_unit": "month"}}, {"kind": "duplicate_chart", "display": "line", "sql_has": ["month"]}, {"outcome": "question"}],
+   "ideal": {"tool": "propose_new_chart", "args": {"title": "Revenue per month", "display": "line", "table": "orders", "query": {"metric": "sum", "column": "amount", "group_by": [{"column": "created_at", "unit": "month"}]}}}},
+  {"id": "tip-headline-numbers", "category": "tip", "message": "Add 2 or 3 headline numbers (single-number charts) at the top of this dashboard. Plan them first.",
+   "expect": {"outcome": "question"},
+   "ideal": {"reply": "Here is my plan:\n1. Total orders: number of orders, number\n2. Average order value: average of amount, number\nTotal Revenue is already a headline number, so I left it out.\nShall I build it? You can also tell me what to change."}},
+  {"id": "tip-split-tabs", "category": "tip", "message": "Suggest how to group these charts into 2 or 3 tabs",
+   "expect": {"outcome": "question"},
+   "ideal": {"reply": "Here is my plan:\n1. A Revenue tab: Total Revenue, Monthly Revenue Trend, Average Order Value\n2. A Breakdown tab: Sales by Payment Mode, Orders by City, Revenue by Product Category\nShall I build it? You can also tell me what to change."}}
 ]

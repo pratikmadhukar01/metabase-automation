@@ -114,6 +114,7 @@ SELECT created_at, outcome, latency_ms, message, error FROM agent_traces ORDER B
 | Title / description | Rename a chart, set its description | "Rename it to Revenue by Month" | test_flow |
 | Filter value | Set or clear a filter's default (text, number, date) | "Set City to Mumbai" | test_filters |
 | Layout | Move, resize, full width, remove from this dashboard (chart is kept). Removing 3+ charts, or every chart, asks "are you sure?" in the chat first (enforced in code), and the preview warns in red | "Make the trend chart full width" | test_layout, test_removals |
+| Suggestions | When a dashboard opens: up to 4 **tips** worked out by our code (a pie over time -> line, bars over time -> area, a filter no chart follows, charts a filter misses, no headline numbers, no trend, too many charts for one page, an empty dashboard) and up to 4 **business ideas** from Gemini (from the columns, never data rows; one call, saved until the dashboard changes, at most every 6 hours, 10 per user per day). "Try it" sends the request to the chat as usual; x hides it for 30 days | (opens with the dashboard) | test_ideas |
 | Copy a chart | Add a copy to the dashboard (new title or type) | "Copy the pie as a bar chart" | test_duplicate |
 | Copy a dashboard | Full copy as a new dashboard | "Make a copy of this dashboard" | test_duplicate |
 | Chart data (SQL charts) | Top N, grouping, extra columns, what is counted | "Show only the top 5 payment modes" | test_sql |
@@ -261,6 +262,7 @@ backend/
     services/service.py     all product rules: login, ownership, tokens, proposals, approve, undo, cleanup
     ai/agent.py             the Gemini loop: Gemini picks tools, our backend runs them; removes ids from replies; records every step
     ai/contexts.py          what Gemini is sent, versioned (v1, v2, v3)
+    ai/ideas.py             suggestions when a dashboard opens: tips (our code) and business ideas (Gemini, saved)
     ai/tools/               tools Gemini may use (read or propose only), one file per feature, plus Gemini's description of each
                             charts.py, filters.py, layout.py, duplicate.py, sql.py; __init__.py lists them and runs them
     changes/                the rules of each feature and the steps that change Metabase (preview, approve, undo);

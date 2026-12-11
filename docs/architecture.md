@@ -8,7 +8,7 @@ and where to put new code. For setup and commands, see [backend/README.md](../ba
 Business users sign in and see only their own Metabase dashboards. They ask in plain English for a change
 ("make Monthly Revenue a line chart"). Gemini (the AI) works out what they mean and **proposes** a change.
 It never changes anything itself. Our backend builds a **draft copy** in Metabase with the change applied, and the
-user sees what will change, in the chat. Only when they click **Approve** does the backend change the real chart, after
+user sees **Before / After**. Only when they click **Approve** does the backend change the real chart, after
 saving a **backup**. **Undo** puts the backup back.
 
 ## The parts
@@ -70,9 +70,8 @@ Example: alice, on dashboard 4, types "Change Monthly Revenue Trend to a line ch
    The live chart is untouched.
 9. The proposal is saved (status `pending`) with an audit row and a log line. The agent's steps, tokens and time
    are saved as a trace.
-10. **Browser** shows the reply and a card listing the change, with **Approve** and **Reject**. (The full-screen
-    Before / After review screen was removed on 2026-12-11: the user did not need it. The draft is still made, so a
-    new query is test-run and the change is checked before it can be approved.)
+10. **Browser** shows the reply and a **Before / After** card: the live chart and the draft, both embedded from
+    Metabase with short-lived signed tokens (`/api/embed/token`).
 
 If Gemini only answers (for example "which chart shows revenue?"), or asks a clarifying question, steps 6-9 are
 skipped. If it asks for several changes at once, step 6 runs for each, and steps 7-9 make one **bundle**: one draft

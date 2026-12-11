@@ -3,7 +3,7 @@
 Flow per user message:
   1. Build the context (contexts.py, versioned): rules, dashboard data, recent chat, the tool list.
   2. Ask Gemini. If it asks for tools, run them (read-only), send the results back, repeat.
-  3. If it asks for propose_change, our service validates it, builds a draft (a test copy) and the loop ends.
+  3. If it asks for propose_change, our service validates it, builds the Before/After draft and the loop ends.
   4. Otherwise Gemini's text (an answer or a clarifying question) goes to the user.
 
 Gemini never writes to Metabase and can only reach the dashboard the user has open.
@@ -264,9 +264,10 @@ class Agent:
             p = service.start_changes(user_id, dashboard_id, prepared, message)
             n = len(p.get("items") or []) or 1
             head = (
-                f"I've prepared {n} changes. Approve or Reject them below: they are applied together."
+                f"I've prepared a preview of {n} changes. Compare Before and After, then Approve or Reject them together."
                 if n > 1
-                else f"I've prepared this change. {public(p)['summary'].rstrip('. ')}. Approve or Reject it below."
+                else f"I've prepared a preview. {public(p)['summary'].rstrip('. ')}. "
+                "Compare Before and After, then Approve or Reject."
             )
             extra = scrub_reply(text, charts) if text else ""
             return done(reply=f"{head} {extra}".strip(), proposal=p)

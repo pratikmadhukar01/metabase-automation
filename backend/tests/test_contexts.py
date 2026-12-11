@@ -14,9 +14,6 @@ from evals import fake_metabase as F
 from tests.helpers import FakeModel
 
 PREVIEW_TEXT = (
-    'I\'ve prepared this change. Sales by Payment Mode: chart type "pie" -> "bar". Approve or Reject it below.'
-)
-OLD_PREVIEW_TEXT = (  # wording saved in older chats
     'I\'ve prepared a preview. Sales by Payment Mode: chart type "pie" -> "bar". '
     "Compare Before and After, then Approve or Reject."
 )
@@ -96,10 +93,9 @@ def test_recent_changes_show_their_result_and_history_is_short(svc, store, alice
     assert build(svc, alice).system == built.system  # same input, same text
 
 
-@pytest.mark.parametrize("text", [PREVIEW_TEXT, OLD_PREVIEW_TEXT])
-def test_our_fixed_preview_message_becomes_one_short_line(svc, store, alice, text):
+def test_our_fixed_preview_message_becomes_one_short_line(svc, store, alice):
     store.add_message(alice, 4, "user", "Change Sales by Payment Mode to a bar chart")
-    store.add_message(alice, 4, "assistant", text)
+    store.add_message(alice, 4, "assistant", PREVIEW_TEXT)
     store.add_message(alice, 4, "user", "actually row")
     h = build(svc, alice).history
     assert h[1] == ("model", '[proposed: Sales by Payment Mode: chart type "pie" -> "bar"]'), h

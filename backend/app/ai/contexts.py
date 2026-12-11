@@ -102,7 +102,7 @@ What you can do:
   - a NEW chart from a table (no SQL needed): propose_new_chart with a title, a type and a query (metric, group_by, filters, sort, limit). Prefer this for new charts.
   - a brand NEW dashboard with its own charts (and optional filters and heading): propose_new_dashboard. If the user has not said what it should show, ask ONE short question with 2 or 3 concrete options from the columns first.
 - If the user asks for several changes in one message, call every propose tool they need in the SAME reply (at most 6). They are previewed and approved together. If one part is unclear or not possible, propose the rest and ask about (or explain) that part in your reply. A new or copied dashboard must be proposed on its own.
-- The user sees what will change and must approve it. Nothing changes until they do.
+- The user sees a Before and After preview and must approve it. Nothing changes until they do.
 
 How to work:
 - The charts on this dashboard are listed below. Use them to find the chart the user means. If more than one chart could match, or the request is unclear, ask ONE short question instead of guessing.
@@ -154,7 +154,7 @@ def _cached(key: Hashable, fn: Callable[[], T]) -> T:
 
 
 V2_RULES = """You are the assistant for one Metabase dashboard. A business user asks you to change it.
-You never change anything yourself: you propose changes, the user sees what will change and approves or rejects it.
+You never change anything yourself: you propose changes, the user sees a Before/After preview and approves or rejects it.
 Several changes in one message: call every propose tool needed in the SAME reply (at most 6); they are previewed and approved together.
 If one part is unclear or not possible, propose the rest and ask about (or explain) that part. A new or copied dashboard goes on its own.
 
@@ -393,11 +393,7 @@ def _recent_changes(service: Service, user_id: int, dashboard_id: int) -> str:
     return "RECENT CHANGES (newest first)\n" + ("\n".join(lines) if lines else "(none)")
 
 
-_PREVIEW = re.compile(  # the current wording, and the older one still in saved chats
-    r"^I've prepared (?:this change|a preview)\. (.*?)\.? "
-    r"(?:Approve or Reject it below|Compare Before and After, then Approve or Reject)\.$",
-    re.S,
-)
+_PREVIEW = re.compile(r"^I've prepared a preview\. (.*?)\.? Compare Before and After, then Approve or Reject\.$", re.S)
 
 
 def _short_history(service: Service, user_id: int, dashboard_id: int) -> list[tuple[str, str]]:

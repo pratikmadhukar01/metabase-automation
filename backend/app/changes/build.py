@@ -73,11 +73,20 @@ def _mappings_for(dash: JsonDict, card: JsonDict, fields: list[JsonDict], table_
 
 
 def _like(dash: JsonDict, card: JsonDict, p: Proposal) -> JsonDict:
-    """Where the new chart goes: the bottom of the first tab, connected to matching filters."""
+    """Where the new chart goes: the bottom of the chosen tab (or the first tab), connected to matching filters."""
     tabs = dash.get("tabs") or []
+    tab_id = tabs[0]["id"] if tabs else None
+    if p.get("tab_name"):
+        wanted = str(p["tab_name"]).lower()
+        tab = next((t for t in tabs if str(t.get("name", "")).lower() == wanted), None)
+        if tab is None:
+            raise m.MetabaseError(
+                f'There is no tab called "{p["tab_name"]}". Add the tab first (it can be in the same message).'
+            )
+        tab_id = tab["id"]
     fields = table_fields(p["database_id"], p["table_id"])
     return {
-        "dashboard_tab_id": tabs[0]["id"] if tabs else None,
+        "dashboard_tab_id": tab_id,
         "size_x": CHART_W,
         "size_y": CHART_H,
         "parameter_mappings": _mappings_for(dash, card, fields, p["table_id"]),

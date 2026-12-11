@@ -28,7 +28,7 @@ NOT_IN_BUNDLE = ("duplicate_dashboard", "new_dashboard")  # these make a new das
 ITEM_KEYS = (
     "tool", "args", "kind", "chart_id", "chart_name", "field", "old", "new", "explain", "warnings",
     # what each change is, for the evals and the history (not needed to apply it: it is worked out again)
-    "edit", "new_query", "new_sql", "new_title", "new_display", "layout_action",
+    "edit", "new_query", "new_sql", "new_title", "new_display", "layout_action", "tab_name",
 )  # fmt: skip
 
 # (item, target dashboard id, {live chart id: chart id on the target}) -> the change worked out on the target.

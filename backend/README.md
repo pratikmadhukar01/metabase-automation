@@ -25,7 +25,7 @@ and only after **Approve** is it applied. A backup is saved first and **Undo** r
 - **Move a chart** up, down, left or right.
 - **Resize a chart**, or make it **full width**.
 - **Remove a chart from the dashboard** (the chart itself stays saved in Metabase).
-- **Add a tab**, and move charts onto it. Example: "Add a tab called Trends and move the monthly chart there".
+- **Add a tab**, and move charts onto it, or put new charts on it. Example: "Add a Breakdown tab with a bar chart of revenue by city".
 - **Add a heading or a note**. Example: "Add a heading at the top: Sales at a glance".
 
 **New charts and dashboards**

@@ -187,3 +187,54 @@ def test_keeping_one_change_makes_it_a_normal_proposal(svc, store, mb, alice):
     assert "at least one" in expect(400, svc.keep_only, alice, p["id"], [])
     q = svc.keep_only(alice, p["id"], [1])
     assert q.get("kind", "chart") == "chart" and q["new"] == "line"
+
+
+def _chart(title, display, query, tab=None):
+    args = {"title": title, "display": display, "table": "orders", "query": query}
+    return ("propose_new_chart", dict(args, tab=tab) if tab else args)
+
+
+def test_new_charts_go_on_the_tab_added_in_the_same_message(svc, store, mb, alice):
+    """The real case: "add a few charts on a new tab" put the tab in place but the charts on the first tab."""
+    mb.dashboards[4]["tabs"] = [{"id": 1, "name": "Tab 1", "position": 0}, {"id": 2, "name": "New Tab", "position": 1}]
+    for dc in mb.dashboards[4]["dashcards"]:
+        dc["dashboard_tab_id"] = 1
+    turn = calls(
+        ("propose_add_tab", {"name": "Sales Breakdown"}),
+        _chart(
+            "Revenue by City", "bar", {"metric": "sum", "column": "amount", "group_by": ["city"]}, "Sales Breakdown"
+        ),
+        _chart(
+            "Monthly Revenue",
+            "line",
+            {"metric": "sum", "column": "amount", "group_by": ["created_at"]},
+            "sales breakdown",
+        ),
+        _chart("Orders by Payment Mode", "pie", {"metric": "count", "group_by": ["payment_mode"]}, "Sales Breakdown"),
+    )
+    p = run_agent(svc, store, alice, 4, [turn])[0]["proposal"]
+    assert 'on the "Sales Breakdown" tab' in public(p)["summary"]
+    svc.approve(alice, p["id"])
+    d = mb.dashboards[4]
+    tab = next(t["id"] for t in d["tabs"] if t["name"] == "Sales Breakdown")
+    new = [dc for dc in d["dashcards"] if dc["card_id"] not in (41, 42, 50)]
+    assert len(new) == 3 and all(dc["dashboard_tab_id"] == tab for dc in new)
+    places = sorted((dc["row"], dc["col"]) for dc in new)
+    assert places[:2] == [(0, 0), (0, 12)] and places[2][1] == 0  # two side by side, the third below
+    assert all(dc["dashboard_tab_id"] == 1 for dc in d["dashcards"] if dc["card_id"] in (41, 42, 50))
+
+
+def test_a_new_chart_for_a_tab_that_does_not_exist_goes_back_to_gemini(svc, store, mb, alice):
+    turn = calls(_chart("X", "bar", {"metric": "count", "group_by": ["city"]}, "Nowhere"))
+    out, model = run_agent(svc, store, alice, 4, [turn, Turn(text="Should I add a Nowhere tab first?")])
+    assert out["proposal"] is None and set(mb.cards) == {41, 42, 50}
+    assert 'no tab called "Nowhere"' in model.results[0][0]["response"]["error"]
+
+
+def test_gemini_is_told_the_tab_names(svc, store, mb, alice):
+    mb.dashboards[4]["tabs"] = [{"id": 1, "name": "Tab 1", "position": 0}, {"id": 2, "name": "New Tab", "position": 1}]
+    for dc in mb.dashboards[4]["dashcards"]:
+        dc["dashboard_tab_id"] = 1
+    for version in ("v1", "v2"):
+        model = run_agent(svc, store, alice, 4, [Turn(text="Which one?")], version=version)[1]
+        assert '"New Tab": empty' in model.system and '"Tab 1": Revenue' in model.system

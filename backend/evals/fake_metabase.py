@@ -209,7 +209,8 @@ _next = {"id": 1000, "dc": 5000}
 
 def reset(patch=None):
     """Fresh copy of the fixture. patch (case-specific tweaks):
-    {"cards": {id: {field: value}}, "drop_filters": ["p-date"]}  (drop_filters removes filters from dashboard 4)"""
+    {"cards": {id: {field: value}}, "drop_filters": ["p-date"], "tabs": ["Tab 1", "New Tab"]}
+    (drop_filters removes filters from dashboard 4; tabs gives it these tabs, every chart on the first)"""
     cards.clear()
     cards.update(copy.deepcopy(CARDS))
     dashboards.clear()
@@ -217,6 +218,11 @@ def reset(patch=None):
     log.clear()
     for cid, fields in ((patch or {}).get("cards") or {}).items():
         cards[int(cid)].update(fields)
+    names = (patch or {}).get("tabs") or []
+    if names:
+        dashboards[4]["tabs"] = [{"id": i + 1, "name": n, "position": i} for i, n in enumerate(names)]
+        for dc in dashboards[4]["dc"]:
+            dc["dashboard_tab_id"] = 1
     drop = set((patch or {}).get("drop_filters") or [])
     if drop:
         d = dashboards[4]

@@ -64,7 +64,22 @@ def chat_history(service: Service, user_id: int, dashboard_id: int, limit: int) 
 V1_HISTORY = 10
 
 
-def v1_system_prompt(dashboard_name: str | None, charts: list[JsonDict]) -> str:
+def tab_text(dash: JsonDict) -> str:
+    """The dashboard's tabs and which charts are on each, for Gemini. "" when it has no tabs."""
+    tabs = sorted(dash.get("tabs") or [], key=lambda t: t.get("position") or 0)
+    if not tabs:
+        return ""
+    on: dict[Any, list[str]] = {t["id"]: [] for t in tabs}
+    for dc in dash.get("dashcards", []):
+        name = (dc.get("card") or {}).get("name") or (
+            (dc.get("visualization_settings") or {}).get("text") and "a text box"
+        )
+        if name and dc.get("dashboard_tab_id") in on:
+            on[dc["dashboard_tab_id"]].append(clean(name, 40))
+    return "\n".join(f'- "{clean(t.get("name"), 40)}": {", ".join(on[t["id"]]) or "empty"}' for t in tabs)
+
+
+def v1_system_prompt(dashboard_name: str | None, charts: list[JsonDict], tabs: str = "") -> str:
     lines = [
         f'- id {c["id"]}: "{clean(c["name"])}" ({clean(c["display"], 20)}), '
         f'description: {clean(c["description"], 120) or "none"}'
@@ -82,7 +97,7 @@ What you can do:
 - Create a NEW chart: this is allowed. BUT first you must know WHAT the chart should show (what to count or add up, and grouped by what) and ideally how (bar, line, pie, table). If the user has not said this, DO NOT call any tool and DO NOT guess. Ask ONE short question and offer 2 or 3 concrete options based on the table columns (use get_schema to see them), for example "What should the new chart show? For example: orders per payment mode, revenue per city, or revenue per month?". Once you know, pick the closest SQL chart on this dashboard, read it with get_sql, then call propose_duplicate_chart with is_new_chart=true, new_sql (a complete new query that keeps the {{variables}}), a new_title and a suitable new_display. A plain copy of an existing chart ("copy this chart", "duplicate it") needs no extra questions.
 - Build new things on this dashboard (use get_tables for the tables and columns you may use):
   - a NEW filter on a column (for example payment mode, or a date range on a date column): propose_add_filter. It is connected to every chart that can use it. An existing filter that does not filter some charts: propose_connect_filter.
-  - a new tab, optionally moving charts onto it: propose_add_tab.
+  - a new tab, optionally moving charts onto it: propose_add_tab. To put NEW charts on a tab you add in the same reply, give each propose_new_chart that tab's name in "tab". If the user says "a new tab" and a tab is already called "New Tab", ask whether they mean that tab or a new one.
   - a heading or a text note: propose_add_text.
   - a NEW chart from a table (no SQL needed): propose_new_chart with a title, a type and a query (metric, group_by, filters, sort, limit). Prefer this for new charts.
   - a brand NEW dashboard with its own charts (and optional filters and heading): propose_new_dashboard. If the user has not said what it should show, ask ONE short question with 2 or 3 concrete options from the columns first.
@@ -100,7 +115,9 @@ How to work:
 - Keep replies short and in plain language, in the user's language. Never mention tools, APIs, ids or Metabase internals.
 
 Charts on this dashboard:
-{chr(10).join(lines) if lines else "(none)"}"""
+{chr(10).join(lines) if lines else "(none)"}""" + (
+        f"\n\nTabs on this dashboard (tab name: what is on it):\n{tabs}" if tabs else ""
+    )
 
 
 def build_v1(service: Service, user_id: int, dashboard_id: int, ctx: Context) -> Built:
@@ -108,7 +125,7 @@ def build_v1(service: Service, user_id: int, dashboard_id: int, ctx: Context) ->
     charts = list_charts(ctx, dashboard_id)["charts"]
     return Built(
         "v1",
-        v1_system_prompt(name, charts),
+        v1_system_prompt(name, charts, tab_text(ctx.dashboard(dashboard_id))),
         chat_history(service, user_id, dashboard_id, V1_HISTORY),
         tools.TOOL_DECLARATIONS,
         charts,
@@ -150,7 +167,8 @@ WHAT YOU CAN PROPOSE
 - The data of a query-builder chart (kind query-builder): get_query, then propose_query with the COMPLETE new query in the same shape.
 - A NEW chart: propose_new_chart (title, type, table, query in the get_query shape). Or propose_duplicate_chart on a SQL chart with is_new_chart=true and new_sql.
 - A NEW filter on a column (list of values or a date range): propose_add_filter. Connect an existing filter to more charts: propose_connect_filter.
-- A new tab (optionally moving charts there): propose_add_tab. A heading or text note: propose_add_text.
+- A new tab (optionally moving charts there): propose_add_tab. New charts for that tab: give propose_new_chart its name in "tab".
+  "A new tab" when a tab is already called "New Tab": ask which one they mean. A heading or text note: propose_add_text.
 - A brand NEW dashboard with new charts, filters and a heading: propose_new_dashboard.
 - Tables and columns for new filters, charts and dashboards: get_tables (only tables this dashboard already uses).
 
@@ -350,6 +368,8 @@ def _snapshot(dash: JsonDict, dashboard_id: int) -> tuple[str, list[JsonDict]]:
             *(chart_lines or ["(none)"]),
             "FILTERS (name | type | default | values)",
             *(filter_lines or ["(none)"]),
+            "TABS (name: what is on it)",
+            tab_text(dash) or "(no tabs: everything is on one page)",
             "TABLES (the only tables SQL may use)",
             *(table_lines or ["(none)"]),
             "SQL",

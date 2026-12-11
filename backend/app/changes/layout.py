@@ -172,14 +172,21 @@ def add_dashcard(dashcards: list[JsonDict], card_id: int, like: JsonDict | None 
     bottom = max([c["row"] + c["size_y"] for c in same_tab], default=0)
     sx = min(GRID, (like or {}).get("size_x", 12))
     sy = (like or {}).get("size_y", 6)
+    row, col = bottom, 0
+    last = [c for c in same_tab if c["row"] + c["size_y"] == bottom]  # the bottom row: is there room next to it?
+    if last:
+        top = min(c["row"] for c in last)
+        right = max(c["col"] + c["size_x"] for c in same_tab if c["row"] < top + sy and c["row"] + c["size_y"] > top)
+        if right + sx <= GRID and top + sy == bottom:
+            row, col = top, right
     mappings = [
         dict(pm, card_id=card_id) for pm in (like or {}).get("parameter_mappings") or []
     ]  # same filters as the source chart
     new_card = {
         "id": -1,
         "card_id": card_id,
-        "row": bottom,
-        "col": 0,
+        "row": row,
+        "col": col,
         "size_x": sx,
         "size_y": sy,
         "parameter_mappings": mappings,

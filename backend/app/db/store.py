@@ -53,6 +53,7 @@ PROPOSAL_FIELDS = (
     "new_filters",
     "heading",
     "items",
+    "tab_name",
     "fingerprint",
 )
 

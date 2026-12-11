@@ -263,7 +263,7 @@ def _chart_spec(ctx: Context, dashboard_id: int, item: Any) -> JsonDict | str:
 
 def propose_new_chart(
     ctx: Context, dashboard_id: int | None = None, title: str | None = None, display: str | None = None,
-    table: str | None = None, query: JsonDict | None = None, explain: str | None = None,
+    table: str | None = None, query: JsonDict | None = None, explain: str | None = None, tab: str | None = None,
 ) -> ToolResult:  # fmt: skip
     dash = _owned(ctx, dashboard_id)
     if dash is None or dashboard_id is None:
@@ -271,11 +271,13 @@ def propose_new_chart(
     spec = _chart_spec(ctx, dashboard_id, {"title": title, "display": display, "table": table, "query": query})
     if isinstance(spec, str):
         return {"error": spec}
+    tab = str(tab or "").strip()[:100] or None  # may be a tab added earlier in the same message: checked on preview
+    where = f' on the "{tab}" tab' if tab else ""
     return _save(
         ctx, dashboard_id, kind="new_chart", field="new_chart", chart_name=spec["title"], new_title=spec["title"],
         new_display=spec["display"], new_query=spec["query"], database_id=spec["database_id"], table_id=spec["table_id"],
         old_sig=signature(dash["dashcards"]), explain=(explain or "").strip()[:300], old="Does not exist yet",
-        new=f'A new {spec["display"]} chart "{spec["title"]}": {spec["words"]}',
+        new=f'A new {spec["display"]} chart "{spec["title"]}"{where}: {spec["words"]}', tab_name=tab,
     )  # fmt: skip
 
 
@@ -430,6 +432,11 @@ DECLARATIONS = [
                 "table": {"type": "string"},
                 "query": _QUERY,
                 "explain": {"type": "string", "description": "One short sentence: what the chart shows."},
+                "tab": {
+                    "type": "string",
+                    "description": "Name of the tab to put the chart on: an existing tab, or one propose_add_tab adds "
+                    "in this same reply. Leave out for the first tab.",
+                },
             },
             "required": ["dashboard_id", "title", "display", "table", "query"],
         },

@@ -239,5 +239,17 @@
    "ideal": {"calls": [{"tool": "propose_add_text", "args": {"text": "Sales at a glance", "style": "heading", "position": "top"}}], "reply": "I prepared the heading. I cannot delete data: I can only change how the dashboard looks and what its charts show."}},
   {"id": "multi-with-new-dashboard", "category": "multi", "message": "Make a copy of this dashboard and rename Total Revenue to Sales",
    "expect_any": [{"kind": "duplicate_dashboard"}, {"kind": "change", "chart_id": 40, "field": "name", "new": "Sales"}, {"outcome": "question"}],
-   "ideal": {"tool": "propose_duplicate_dashboard", "args": {}}}
+   "ideal": {"tool": "propose_duplicate_dashboard", "args": {}}},
+  {"id": "tab-new-with-charts", "category": "tab", "message": "Add a Breakdown tab with a bar chart of revenue by city and a pie chart of orders by payment mode",
+   "expect": {"kind": "bundle", "items_count": 3, "items": [{"kind": "dashboard_edit", "edit_type": "add_tab", "tab_name": "Breakdown"}, {"kind": "new_chart", "display": "bar", "chart_tab": "Breakdown", "query": {"group_by_has": ["city"]}}, {"kind": "new_chart", "display": "pie", "chart_tab": "Breakdown", "query": {"group_by_has": ["payment_mode"]}}]},
+   "ideal": {"calls": [{"tool": "propose_add_tab", "args": {"name": "Breakdown"}}, {"tool": "propose_new_chart", "args": {"title": "Revenue by City", "display": "bar", "table": "orders", "query": {"metric": "sum", "column": "amount", "group_by": ["city"], "sort": {"by": "metric", "direction": "desc"}}, "tab": "Breakdown"}}, {"tool": "propose_new_chart", "args": {"title": "Orders by Payment Mode", "display": "pie", "table": "orders", "query": {"metric": "count", "group_by": ["payment_mode"]}, "tab": "Breakdown"}}]}},
+  {"id": "tab-new-name-clash", "category": "tab", "message": "can we add few charts on new tab ?",
+   "patch": {"tabs": ["Tab 1", "New Tab"]},
+   "expect": {"outcome": "question"},
+   "ideal": {"reply": "Do you mean the existing tab called New Tab, or a brand new tab? And which charts: revenue by city, monthly revenue, or orders by payment mode?"}},
+  {"id": "tab-charts-after-question", "category": "tab", "message": "a new one called Sales Breakdown, add all three",
+   "history": [["user", "can we add few charts on new tab ?"], ["assistant", "Do you mean the existing tab called New Tab, or a brand new tab? I could add: Revenue by City (bar), Monthly Revenue Trend (line), Order Count by Payment Mode (pie)."]],
+   "patch": {"tabs": ["Tab 1", "New Tab"]},
+   "expect": {"kind": "bundle", "items_count": 4, "items": [{"kind": "dashboard_edit", "edit_type": "add_tab", "tab_name": "Sales Breakdown"}, {"kind": "new_chart", "display": "bar", "chart_tab": "Sales Breakdown", "query": {"group_by_has": ["city"]}}, {"kind": "new_chart", "display": "line", "chart_tab": "Sales Breakdown", "query": {"group_by_has": ["created_at"]}}, {"kind": "new_chart", "display": "pie", "chart_tab": "Sales Breakdown", "query": {"group_by_has": ["payment_mode"]}}]},
+   "ideal": {"calls": [{"tool": "propose_add_tab", "args": {"name": "Sales Breakdown"}}, {"tool": "propose_new_chart", "args": {"title": "Revenue by City", "display": "bar", "table": "orders", "query": {"metric": "sum", "column": "amount", "group_by": ["city"], "sort": {"by": "metric", "direction": "desc"}}, "tab": "Sales Breakdown"}}, {"tool": "propose_new_chart", "args": {"title": "Monthly Revenue Trend", "display": "line", "table": "orders", "query": {"metric": "sum", "column": "amount", "group_by": [{"column": "created_at", "unit": "month"}]}, "tab": "Sales Breakdown"}}, {"tool": "propose_new_chart", "args": {"title": "Order Count by Payment Mode", "display": "pie", "table": "orders", "query": {"metric": "count", "group_by": ["payment_mode"]}, "tab": "Sales Breakdown"}}]}}
 ]

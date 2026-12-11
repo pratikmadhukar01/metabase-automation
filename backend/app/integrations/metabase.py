@@ -185,17 +185,18 @@ def publish(kind: str, item_id: int, filters: Iterable[str] = ()) -> None:
     )
 
 
-_published_dashboards = set()
+_published_dashboards: dict[int, frozenset[str]] = {}  # dashboard id -> the filters it was published with
 
 
 def publish_dashboard(dashboard_id: int) -> None:
-    """Publish a dashboard for embedding, allowing every filter it has. Done once per process."""
-    if dashboard_id in _published_dashboards:
-        return
+    """Publish a dashboard for embedding, allowing every filter it has. An embedded dashboard hides a filter that is
+    not allowed here, so this runs again whenever the dashboard's filters changed (for example a new filter)."""
     dash = get_dashboard(dashboard_id)
-    filters = [p["slug"] for p in dash.get("parameters", []) if p.get("slug")]
-    publish("dashboard", dashboard_id, filters)
-    _published_dashboards.add(dashboard_id)
+    filters = frozenset(p["slug"] for p in dash.get("parameters", []) if p.get("slug"))
+    if _published_dashboards.get(dashboard_id) == filters and dash.get("enable_embedding", True):
+        return
+    publish("dashboard", dashboard_id, sorted(filters))
+    _published_dashboards[dashboard_id] = filters
 
 
 def sign_token(kind: str, item_id: int, ttl: int | None = None) -> str:

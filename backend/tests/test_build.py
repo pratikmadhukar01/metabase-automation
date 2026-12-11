@@ -283,3 +283,16 @@ def test_gemini_new_dashboard_error_goes_back_to_gemini(svc, store, mb, alice):
     ]
     out, model = run_agent(svc, store, alice, 4, script, "build me a new dashboard for marketing", version="v1")
     assert "at least one" in model.results[0][0]["response"]["error"] and out["proposal"] is None
+
+
+def test_a_new_filter_is_shown_in_the_embedded_dashboard(svc, mb, alice):
+    """An embedded dashboard hides filters that are not allowed for embedding: a new one must be allowed too."""
+    svc.embed_token(alice, "dashboard", 4)  # the dashboard is open before the change
+    p = build(svc, alice, "propose_add_filter", column="payment_mode", label="Payment mode")
+    svc.approve(alice, p["id"])
+    mb.embedding_calls.clear()
+    svc.embed_token(alice, "dashboard", 4)  # the page reloads the dashboard after Approve
+    assert mb.embedding_calls[-1][2]["embedding_params"] == {"city": "enabled", "payment_mode": "enabled"}
+    mb.embedding_calls.clear()
+    svc.embed_token(alice, "dashboard", 4)  # nothing changed since: not published again
+    assert not mb.embedding_calls

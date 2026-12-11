@@ -11,10 +11,11 @@ import pytest
 
 os.environ.setdefault("METABASE_SECRET", "test-secret-test-secret-test-secret-32")
 
-from app.ai import agent as agent_module  # noqa: E402
+from app.ai import agent as agent_module
 from app.ai import contexts  # noqa: E402
 from app.core import security  # noqa: E402
 from app.db.store import Store  # noqa: E402
+from app.integrations import metabase  # noqa: E402
 from app.services.service import Service  # noqa: E402
 from tests import fakes  # noqa: E402
 
@@ -27,6 +28,7 @@ def pytest_addoption(parser):
 def _clean_state(monkeypatch):
     """Things the app keeps in memory between calls are reset for every test."""
     contexts._cache.clear()
+    monkeypatch.setattr(metabase, "_published_dashboards", {})
     monkeypatch.setattr(agent_module, "_agent", None)
     # the app loads .env when it starts; tests must never reach the real Gemini
     for key in ("GEMINI_API_KEY", "GEMINI_MODEL", "CONTEXT_VERSION"):

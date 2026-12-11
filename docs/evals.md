@@ -8,7 +8,7 @@ Gemini's answers vary from run to run, so this is measured with a score, not wit
 |---|---|---|
 | Gemini | fake (scripted) | **real** (uses the API key and costs quota) |
 | Metabase | fake | fake (`evals/fake_metabase.py`: a realistic Sales dashboard 4 for alice, Marketing dashboard 6 for bob) |
-| Time | ~30 s | ~9 min for all 82 cases |
+| Time | ~30 s | ~9 min for all 83 cases |
 | When | every change, and on GitHub | before changing the prompt, the tools, the context or the model |
 
 Nothing real is ever changed: Metabase is fake and each case gets its own temporary database.
@@ -25,7 +25,7 @@ python evals/run_evals.py --context v2             # try another context design 
 The report shows the score, every failure with its reason, and Gemini calls, tokens and seconds per category.
 Each run is saved as JSON in `evals/results/` (not committed).
 
-## The cases (`evals/cases.json`, 82 in total)
+## The cases (`evals/cases.json`, 83 in total)
 
 | Category | Cases | Examples |
 |---|---|---|
@@ -36,7 +36,7 @@ Each run is saved as JSON in `evals/results/` (not committed).
 | new_chart | 7 | a new chart from scratch or from a SQL chart; ask first when it is vague |
 | layout | 5 | move, resize, full width, remove from the dashboard |
 | query | 5 | top N, average instead of total, group by, filter, last 90 days (query-builder charts) |
-| multi | 7 | several changes in one message: 4 at once, 2 on one chart, a tab plus a move; one part vague (ask about it), one part not allowed (refuse it), a dashboard copy mixed in |
+| multi | 8 | several changes in one message: maximize all charts on two tabs (12 changes), 4 at once, 2 on one chart, a tab plus a move; one part vague (ask about it), one part not allowed (refuse it), a dashboard copy mixed in |
 | copy | 4 | copy a chart, copy the dashboard |
 | tab | 6 | new tab, move a chart onto it, ask for a name; new charts on a new tab; "new tab" when a tab is already called New Tab |
 | new_dashboard | 3 | a new dashboard with charts and a filter; ask first for "a dashboard for marketing" |
@@ -110,7 +110,7 @@ and one that must be refused.
 |---|---|---|---|---|
 | 2026-12-10 | gemini-3.5-flash-lite | v1 | 49/51 | First baseline. Failed: guessed a chart for "make it a line chart"; built a chart for a data question |
 | 2026-12-10 | gemini-3.5-flash-lite | v1 | 101/102 runs | After prompt rules and removing ids from replies (each case twice). Still flaky: "make it a line chart" guesses 1 time in 2 |
-| 2026-12-11 | (not run yet) | | | Set grew from 51 to 82 cases (7 for several changes at once, 3 for charts on a new tab) for query-builder edits, new filters, tabs, text, new charts and dashboards. Old scores are not comparable: re-run when the Gemini quota is back |
+| 2026-12-11 | (not run yet) | | | Set grew from 51 to 83 cases (7 for several changes at once, 3 for charts on a new tab) for query-builder edits, new filters, tabs, text, new charts and dashboards. Old scores are not comparable: re-run when the Gemini quota is back |
 | (to do) | gemini-3.5-flash-lite | v1 vs v2 | | Compare with `--repeat 2` once the Gemini quota allows. Make v2 the default only if it scores at least as well and is cheaper or faster |
 
 Add a row after every run that matters, so the history of the score stays in one place.

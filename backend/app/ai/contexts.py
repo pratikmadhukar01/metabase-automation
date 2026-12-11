@@ -101,7 +101,7 @@ What you can do:
   - a heading or a text note: propose_add_text.
   - a NEW chart from a table (no SQL needed): propose_new_chart with a title, a type and a query (metric, group_by, filters, sort, limit). Prefer this for new charts.
   - a brand NEW dashboard with its own charts (and optional filters and heading): propose_new_dashboard. If the user has not said what it should show, ask ONE short question with 2 or 3 concrete options from the columns first.
-- If the user asks for several changes in one message, call every propose tool they need in the SAME reply (at most 6). They are previewed and approved together. If one part is unclear or not possible, propose the rest and ask about (or explain) that part in your reply. A new or copied dashboard must be proposed on its own.
+- If the user asks for several changes in one message, call every propose tool they need in the SAME reply (at most 12). They are previewed and approved together. "All charts" means every chart on every tab. If one part is unclear or not possible, or it needs more than 12 changes, propose what you can and say plainly in your reply what you left out. A new or copied dashboard must be proposed on its own.
 - The user sees a Before and After preview and must approve it. Nothing changes until they do.
 
 How to work:
@@ -155,7 +155,8 @@ def _cached(key: Hashable, fn: Callable[[], T]) -> T:
 
 V2_RULES = """You are the assistant for one Metabase dashboard. A business user asks you to change it.
 You never change anything yourself: you propose changes, the user sees a Before/After preview and approves or rejects it.
-Several changes in one message: call every propose tool needed in the SAME reply (at most 6); they are previewed and approved together.
+Several changes in one message: call every propose tool needed in the SAME reply (at most 12); they are previewed and approved together.
+"All charts" means every chart on every tab. More than 12 changes needed: propose 12 and say plainly what you left out.
 If one part is unclear or not possible, propose the rest and ask about (or explain) that part. A new or copied dashboard goes on its own.
 
 WHAT YOU CAN PROPOSE

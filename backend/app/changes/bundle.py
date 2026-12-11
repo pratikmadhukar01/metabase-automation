@@ -23,7 +23,7 @@ from app.integrations.shapes import clean_dashcards
 
 log = logging.getLogger(__name__)
 
-MAX_ITEMS = 6
+MAX_ITEMS = 12  # e.g. 6 charts x (full width + taller)
 NOT_IN_BUNDLE = ("duplicate_dashboard", "new_dashboard")  # these make a new dashboard: always on their own
 ITEM_KEYS = (
     "tool", "args", "kind", "chart_id", "chart_name", "field", "old", "new", "explain", "warnings",
@@ -122,6 +122,8 @@ def preview_bundle(p: Proposal, refresh: Refresh) -> JsonDict:
                 # Metabase names deep copies "X - Duplicate": the After must show the real names
                 m.update_card(int(twin_id), {"name": card.get("name")})
         applied = apply_items(p["items"], draft["id"], chart_map, refresh, lambda name, state: 0)
+        for item, q in zip(p["items"], applied):  # each line shows its real effect, after the changes before it
+            item["old"], item["new"] = q.get("old"), q.get("new")
         p["warnings"] = [f"{q.get('chart_name') or 'Dashboard'}: {w}" for q in applied for w in q.get("warnings") or []]
         m.publish_dashboard(draft["id"])
     except Exception:

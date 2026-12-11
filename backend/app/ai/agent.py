@@ -211,11 +211,24 @@ def scrub_reply(text: str | None, charts: list[JsonDict]) -> str:
 PROPOSERS = tuple(name for name in tools.TOOLS if name.startswith("propose_"))
 
 
+def _as_id(v: Any) -> Any:
+    """41.0 or "41" -> 41. Anything else is left as it is (the tool then says it is not a known chart)."""
+    if isinstance(v, float) and v.is_integer():
+        return int(v)
+    if isinstance(v, str) and v.strip().isdigit():
+        return int(v.strip())
+    return v
+
+
 def _clean_args(args: JsonDict | None) -> JsonDict:
-    """Gemini may send whole numbers as 41.0; make ids real integers."""
+    """Gemini may send ids as 41.0 or as the text "41" (seen in a real trace); make them real integers."""
     fixed = {}
     for k, v in (args or {}).items():
-        fixed[k] = int(v) if k in ("chart_id", "dashboard_id") and isinstance(v, float) and v.is_integer() else v
+        if k in ("chart_id", "dashboard_id"):
+            v = _as_id(v)
+        elif k == "chart_ids" and isinstance(v, list):
+            v = [_as_id(x) for x in v]
+        fixed[k] = v
     return fixed
 
 

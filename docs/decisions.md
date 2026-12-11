@@ -111,7 +111,7 @@ together with its cards, so Undo of a new tab moves the cards back first, then r
 
 ### 19. Several changes in one message: one bundle, all or nothing
 **Why:** users ask for several things at once ("rename X, make Y a line chart and add a heading"). Gemini may call
-several `propose_` tools in one reply (up to 6). They become one *bundle* (`changes/bundle.py`) with one preview: a
+several `propose_` tools in one reply (up to 12). They become one *bundle* (`changes/bundle.py`) with one preview: a
 full copy of the dashboard, its charts copied too, with every change applied in order. Approve applies them to the
 live dashboard in the same order, with a backup each; if one fails, the ones already made are undone. Undo takes
 them all back, newest first. Before each change it is worked out again on the dashboard as it is at that moment,

@@ -8,6 +8,7 @@ from app import changes
 from app.ai.agent import Turn
 from app.integrations import metabase as m
 from app.services.service import public
+from tests.fakes import dashcard as fakes_dc
 from tests.helpers import expect, run_agent
 from tests.test_build import mb  # noqa: F401  (the same fake Sales dashboard 4)
 
@@ -163,13 +164,13 @@ def test_a_new_dashboard_cannot_be_mixed_with_other_changes(svc, store, mb, alic
     assert "on its own" in model.results[0][0]["response"]["error"]
 
 
-@pytest.mark.parametrize("n", [7])
+@pytest.mark.parametrize("n", [13])
 def test_at_most_six_changes(svc, store, mb, alice, n):
     turn = calls(
         *[("propose_add_text", {"text": f"Note {i}", "style": "text", "position": "bottom"}) for i in range(n)]
     )
     out, model = run_agent(svc, store, alice, 4, [turn, Turn(text="That is too many at once.")])
-    assert out["proposal"] is None and "At most 6" in model.results[0][0]["response"]["error"]
+    assert out["proposal"] is None and "At most 12" in model.results[0][0]["response"]["error"]
 
 
 def test_unticking_changes_previews_only_the_rest(svc, store, mb, alice):
@@ -238,3 +239,33 @@ def test_gemini_is_told_the_tab_names(svc, store, mb, alice):
     for version in ("v1", "v2"):
         model = run_agent(svc, store, alice, 4, [Turn(text="Which one?")], version=version)[1]
         assert '"New Tab": empty' in model.system and '"Tab 1": Revenue' in model.system
+
+
+def test_maximize_every_chart_on_both_tabs(svc, store, mb, alice):
+    """The real case: 6 charts on 2 tabs, full width + taller each = 12 changes; Gemini sent the ids as text."""
+    d = mb.dashboards[4]
+    d["tabs"] = [{"id": 1, "name": "Tab 1", "position": 0}, {"id": 2, "name": "Tab 2", "position": 1}]
+    for cid in (60, 61, 62):
+        mb.cards[cid] = dict(copy.deepcopy(mb.cards[41]), id=cid, name=f"Chart {cid}")
+    d["dashcards"] = [
+        dict(fakes_dc(i, cid, row, col), dashboard_tab_id=tab)
+        for i, (cid, tab, row, col) in enumerate(
+            [(41, 1, 0, 0), (42, 1, 0, 12), (50, 1, 4, 0), (60, 1, 4, 12), (61, 2, 0, 0), (62, 2, 0, 12)], 1
+        )
+    ]
+    for dc in d["dashcards"]:
+        dc["size_x"], dc["size_y"] = 12, 4
+    ids = [41, 42, 50, 60, 61, 62]
+    turn = calls(
+        *[("propose_layout", {"chart_id": str(c), "action": a}) for c in ids for a in ("full_width", "taller")]
+    )
+    p = run_agent(svc, store, alice, 4, [turn])[0]["proposal"]
+    assert p["kind"] == "bundle" and len(p["items"]) == 12
+    second = public(p)["items"][1]  # the "taller" line shows the chart after it was made full width
+    assert second["old"].startswith("24 of 24 columns wide") and "6 rows tall" in second["new"]
+    svc.approve(alice, p["id"])
+    sizes = {
+        dc["card_id"]: (dc["size_x"], dc["size_y"], dc["dashboard_tab_id"]) for dc in mb.dashboards[4]["dashcards"]
+    }
+    assert all(sizes[c][:2] == (24, 6) for c in ids), sizes
+    assert [sizes[c][2] for c in ids] == [1, 1, 1, 1, 2, 2]  # every chart stays on its own tab

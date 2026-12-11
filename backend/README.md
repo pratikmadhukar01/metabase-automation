@@ -39,7 +39,7 @@ and only after **Approve** is it applied. A backup is saved first and **Undo** r
 - Works for SQL charts and for charts built with Metabase's query builder (group by, filter, sum/average/count, top N).
 
 **Several changes at once**
-- Ask for **up to 6 changes in one message**. Example: "Rename Total Revenue to Revenue, make the trend a line chart and add a heading".
+- Ask for **up to 12 changes in one message**. Example: "Rename Total Revenue to Revenue, make the trend a line chart and add a heading".
 - One preview shows them all together. **Untick** any you do not want, then **Approve**: all are applied, or none.
 - **Undo** takes them all back. If one part is unclear, the AI prepares the rest and asks about that part.
 

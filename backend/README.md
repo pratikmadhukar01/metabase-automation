@@ -1,7 +1,7 @@
 # Dashboard Assistant
 
 Business users sign in, see only their own Metabase dashboards, and ask in plain English for changes.
-**The AI never changes a live dashboard by itself.** It prepares a change, the user sees a Before / After preview,
+**The AI never changes a live dashboard by itself.** It prepares a change, the user sees what will change in the chat,
 and only after **Approve** is it applied. A backup is saved first and **Undo** restores it.
 
 > Keep this file up to date: when a feature ships, move it from "Next" to "Done" and add its test.
@@ -40,11 +40,11 @@ and only after **Approve** is it applied. A backup is saved first and **Undo** r
 
 **Several changes at once**
 - Ask for **up to 6 changes in one message**. Example: "Rename Total Revenue to Revenue, make the trend a line chart and add a heading".
-- One preview shows them all together. **Untick** any you do not want, then **Approve**: all are applied, or none.
+- One card in the chat lists them all. **Approve all** applies all of them, or none.
 - **Undo** takes them all back. If one part is unclear, the AI prepares the rest and asks about that part.
 
 **Every change is safe**
-- See **Before / After** first.
+- See **what will change** first, in the chat (checked on a test copy behind the scenes).
 - Nothing changes until **Approve**. **Reject** cancels it.
 - **Undo** puts it back exactly as it was.
 - **History** shows every change made.
@@ -101,7 +101,7 @@ SELECT created_at, outcome, latency_ms, message, error FROM agent_traces ORDER B
 
 ## Demo script (5 minutes)
 1. Sign in as alice. The page shows only her dashboards, full width. Click **Ask AI** (top right) to open the assistant beside the dashboard.
-2. Ask: **"Change Monthly Revenue Trend to a line chart"** -> review screen -> Approve -> Undo.
+2. Ask: **"Change Monthly Revenue Trend to a line chart"** -> Approve in the chat -> Undo.
 3. Ask: **"Set the City filter to Mumbai"** -> compare two dashboards -> Reject.
 4. Ask: **"In Sales by Payment Mode show only the top 5"** -> SQL diff (green = added, red = removed) -> Approve.
 5. Ask: **"Add a new chart with the count of payment modes"** -> new chart appears on the dashboard, same filters.
@@ -122,7 +122,7 @@ SELECT created_at, outcome, latency_ms, message, error FROM agent_traces ORDER B
 | New chart / new dashboard | Built from a table with metric, group by, filters, sort, top N; a new dashboard gets up to 6 charts, filters and a heading | "Build me a dashboard for payments" | test_build |
 | Chart data (query-builder charts) | Metric (count, sum, average, min, max, distinct), group by (dates by day to year), filters, sort, top N | "Show total amount per city, top 2 only" | test_query |
 | New chart | Copy of a SQL chart with new SQL and title; wired to the same filters | "Add a chart with count of payment modes" | test_sql |
-| Dashboard-first UI | One slim top bar; the dashboard fills the rest. The assistant, History and Help open in a side panel beside it. Review is a full-screen view with Approve / Reject always visible; dashboard previews use a **Now / After** switch | (manual) |
+| Dashboard-first UI | One slim top bar; the dashboard fills the rest. The assistant, History and Help open in a side panel beside it. A proposed change is a card in the chat with **Approve** and **Reject** (no separate review screen, decided 2026-12-11) | (manual) |
 | Dashboards with Dashboard Questions | Previews use a full draft copy automatically | (no change for the user) | test_sql |
 
 Every change goes through: **preview (draft copy) -> approve or reject -> backup -> undo**. Abandoned drafts are deleted after 60 minutes.
@@ -153,7 +153,7 @@ Every change goes through: **preview (draft copy) -> approve or reject -> backup
 | Edit the data of query-builder charts (group by, filter, metric) | Done (2026-12-11) | Tested on the real chart "new query builder title". Not for charts with joins, custom columns or several steps |
 | Add a brand new filter, tab, heading or note | Done (2026-12-11) | Tested on a copy of dashboard 4: preview, approve and exact undo |
 | Multi-value filters (City = Mumbai and Pune) | Not built | |
-| Several changes in one message | Done (2026-12-11) | Up to 6, one preview, all or nothing, untick to drop some. Tested on a copy of dashboard 4 (6 changes: preview, approve, exact undo). Real Gemini not tried yet (quota) |
+| Several changes in one message | Done (2026-12-11) | Up to 6, one card, all or nothing. Tested on a copy of dashboard 4 (6 changes: preview, approve, exact undo). Real Gemini not tried yet (quota) |
 | New chart or dashboard from scratch | Done (2026-12-11) | Query-builder charts on tables the dashboard already uses; up to 6 charts per new dashboard |
 | New charts or dashboards on tables the dashboard does not use | Not built | Needs a rule for which tables each user may see |
 | Delete a chart or dashboard everywhere | Off on purpose | Only "remove from this dashboard" |

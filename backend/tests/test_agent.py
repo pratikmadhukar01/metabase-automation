@@ -30,7 +30,7 @@ def test_read_then_propose_builds_a_draft_and_our_backend_writes_the_reply(run, 
     )
     p = out["proposal"]
     assert p and p["field"] == "display" and p["new"] == "area" and p["draft_id"] in sales.cards
-    assert sales.cards[41]["display"] == "bar" and "Compare Before and After" in out["reply"]
+    assert sales.cards[41]["display"] == "bar" and "Approve or Reject it below" in out["reply"]
     assert model.results[0][0]["response"]["display"] == "bar"  # Gemini got the tool result
 
 
@@ -122,7 +122,7 @@ def test_service_saves_messages_returns_proposal_and_limits_chat(svc, store, sal
     script = [call("propose_change", chart_id=41, field="description", new_value="Monthly revenue")]
     monkeypatch.setattr(A, "_agent", Agent(FakeModel(script)))
     res = svc.chat(alice, 4, "add a description", A)
-    assert res["proposal"]["field"] == "description" and "Compare Before and After" in res["reply"]
+    assert res["proposal"]["field"] == "description" and "Approve or Reject it below" in res["reply"]
     assert [x["role"] for x in store.messages(alice, 4)][-2:] == ["user", "assistant"]
     monkeypatch.setattr(A, "_agent", Agent(FakeModel([Turn(text="ok")] * 100)))
     for _ in range(service.CHAT_LIMIT - 1):  # one message was already sent above

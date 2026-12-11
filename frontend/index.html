@@ -101,9 +101,7 @@
   .msg.assistant { align-self: flex-start; }
   .msg.error { align-self: flex-start; color: var(--bad); background: var(--bad-soft); padding: 8px 12px; border-radius: var(--radius); }
   .msg.note { align-self: stretch; text-align: center; color: var(--faint); font-size: 12.5px; }
-  .msg.proposal { align-self: stretch; border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 12px; font-size: 13px; display: flex; align-items: center; gap: 8px; }
-  .msg.proposal span { flex: 1; min-width: 0; color: var(--muted); }
-  .typing span { display: inline-block; width: 6px; height: 6px; margin-right: 4px; border-radius: 50%; background: var(--faint); animation: blink 1.2s infinite both; }
+    .typing span { display: inline-block; width: 6px; height: 6px; margin-right: 4px; border-radius: 50%; background: var(--faint); animation: blink 1.2s infinite both; }
   .typing span:nth-child(2) { animation-delay: .2s; } .typing span:nth-child(3) { animation-delay: .4s; }
   @keyframes blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
   .start h3 { margin: 8px 0 4px; font-size: 15px; }
@@ -145,46 +143,23 @@
            box-shadow: var(--float); z-index: 60; max-width: 90vw; }
   #toast.error { background: var(--bad); }
 
-  /* ---------- review: a focused full-screen view ---------- */
-  .review { position: fixed; inset: 0; z-index: 50; background: var(--bg); display: flex; flex-direction: column; }
-  .review-bar { flex: 0 0 56px; display: flex; align-items: center; gap: 12px; padding: 0 16px; background: var(--surface); border-bottom: 1px solid var(--line); }
-  .review-title { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; }
-  .review-title h2 { margin: 0; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .review-body { flex: 1; min-height: 0; display: flex; }
-  .review-side { flex: 0 0 340px; overflow-y: auto; padding: 16px; background: var(--surface); border-right: 1px solid var(--line); }
-  .review-side .note { color: var(--muted); font-size: 13px; margin: 0 0 16px; }
-  .change { width: 100%; border-collapse: collapse; margin-bottom: 16px; font-size: 13.5px; }
-  .change th { text-align: left; color: var(--faint); font-weight: 500; font-size: 12px; text-transform: uppercase; letter-spacing: .03em; padding: 10px 0 2px; }
-  .change td { padding: 0 0 8px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
-  .change tr { display: block; } .change th, .change td { display: block; }
-  .change td.before { color: var(--bad); text-decoration: line-through; text-decoration-color: rgba(180, 35, 24, .4); }
-  .change td.after { color: var(--ok); font-weight: 600; }
-  .change .empty-val { color: var(--faint); font-style: italic; font-weight: 400; text-decoration: none; }
+  /* ---------- a proposed change, in the chat: approve or reject it there ---------- */
+  .card { align-self: stretch; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: var(--radius); background: var(--surface); padding: 10px 12px; font-size: 13px; }
+  .card .head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-weight: 600; }
+  .card .head .tag { font-weight: 500; }
+  .card ul.items { margin: 0 0 8px; padding-left: 18px; } .card ul.items li { margin: 2px 0; overflow-wrap: anywhere; }
+  .card .what { margin: 0 0 8px; overflow-wrap: anywhere; color: var(--text); }
+  .card .actions { display: flex; gap: 6px; align-items: center; }
+  .card .done { color: var(--faint); font-size: 12.5px; }
+  .card.closed { border-left-color: var(--line-strong); }
+  .card.closed .what, .card.closed ul.items { color: var(--muted); }
   .sqlbox { margin: 4px 0 0; padding: 8px 10px; background: var(--subtle); border: 1px solid var(--line); border-radius: var(--radius);
             font: 12px/1.6 ui-monospace, "Cascadia Code", Consolas, monospace; white-space: pre-wrap; word-break: break-word; color: var(--text); }
   .sqlbox .del { background: #fde2e2; color: #9b1c1c; text-decoration: line-through; border-radius: 2px; }
   .sqlbox .add { background: #d8f3e1; color: #14632f; border-radius: 2px; }
-  .bundle { list-style: none; margin: 0 0 16px; padding: 0; font-size: 13.5px; }
-  .bundle li { display: flex; gap: 8px; align-items: flex-start; padding: 8px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
-  .bundle li input { margin-top: 3px; } .bundle li.off span { color: var(--faint); text-decoration: line-through; }
-  .bundle-note { font-size: 12.5px; color: var(--faint); margin: -8px 0 16px; }
-  .warnbox { background: var(--warn-soft); border: 1px solid #ecd49c; color: var(--warn); border-radius: var(--radius); padding: 10px 12px; margin-bottom: 16px; font-size: 13px; }
+  .warnbox { background: var(--warn-soft); border: 1px solid #ecd49c; color: var(--warn); border-radius: var(--radius); padding: 8px 10px; margin-bottom: 8px; font-size: 12.5px; }
   .warnbox b { display: block; margin-bottom: 4px; } .warnbox ul { margin: 0; padding-left: 18px; }
-  .seg { display: inline-flex; padding: 2px; gap: 2px; background: var(--hover); border-radius: var(--radius); }
-  .seg button { border: 0; background: none; height: 28px; padding: 0 12px; border-radius: 4px; color: var(--muted); font-weight: 500; cursor: pointer; }
-  .seg button.on { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgba(16, 24, 40, .12); }
-  .compare { flex: 1; min-width: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 12px; }
-  .compare figure { margin: 0; min-height: 0; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
-  .compare figcaption { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; padding: 8px 12px; font-size: 13px; font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--line); }
-  .compare figure.after figcaption { color: var(--ok); }
-  .compare .slot { flex: 1; min-height: 0; position: relative; }
-  .compare .slot > * { position: absolute; inset: 0; display: block; overflow: auto; }
-  .compare.flip { display: block; position: relative; }
-  .compare.flip figure { position: absolute; inset: 12px; }
-  .compare.flip figure.off { visibility: hidden; pointer-events: none; }   /* kept loaded, so switching is instant */
   @media (max-width: 900px) {
-    .review-body { flex-direction: column; overflow-y: auto; } .review-side { flex: none; border-right: 0; border-bottom: 1px solid var(--line); }
-    .compare { grid-template-columns: 1fr; min-height: 700px; } .compare.flip { min-height: 600px; }
     .brand span { display: none; } .top { gap: 8px; } .top-actions .label { display: none; }
   }
 </style>
@@ -223,7 +198,7 @@
     <div class="brand"><span class="mark"></span><span>Dashboard Assistant</span></div>
     <nav class="dash-tabs" id="dashTabs" aria-label="Your dashboards"></nav>
     <div class="top-actions">
-      <button class="btn small pending" id="pendingBtn" hidden><span class="dot"></span>Change to review</button>
+      <button class="btn small pending" id="pendingBtn" hidden><span class="dot"></span>Change waiting</button>
       <button class="btn quiet" id="historyBtn" title="Changes made on this dashboard"><svg class="icon"><use href="#i-clock"/></svg><span class="label">History</span></button>
       <button class="btn quiet" id="helpBtn" title="What the assistant can do"><svg class="icon"><use href="#i-help"/></svg><span class="label">Help</span></button>
       <button class="btn primary" id="askBtn"><svg class="icon"><use href="#i-chat"/></svg>Ask AI</button>
@@ -282,30 +257,6 @@
   </div>
 </div>
 
-<!-- ============ review (full screen while open) ============ -->
-<div class="review" id="reviewPane" hidden role="dialog" aria-modal="true" aria-labelledby="reviewTitle">
-  <div class="review-bar">
-    <div class="review-title"><span class="tag" id="kindTag"></span><h2 id="reviewTitle">Review change</h2></div>
-    <div class="seg" id="seg" hidden role="group" aria-label="Which version to show">
-      <button data-v="before">Now</button><button class="on" data-v="after">After change</button>
-    </div>
-    <button class="btn quiet" id="laterBtn" title="Close and decide later (Esc)">Decide later</button>
-    <button class="btn danger" id="rejectBtn">Reject</button>
-    <button class="btn approve" id="approveBtn">Approve and apply</button>
-  </div>
-  <div class="review-body">
-    <aside class="review-side">
-      <p class="note">This is a preview. Nothing changes on your dashboard until you approve. A backup is saved first, so you can undo.</p>
-      <div class="warnbox" id="warnBox" hidden></div>
-      <table class="change" id="changeBox"></table>
-    </aside>
-    <div class="compare" id="compare">
-      <figure><figcaption id="capBefore">Now</figcaption><div class="slot" id="beforeHolder"></div></figure>
-      <figure class="after"><figcaption id="capAfter">After change</figcaption><div class="slot" id="afterHolder"></div></figure>
-    </div>
-  </div>
-</div>
-
 <div class="notice" id="banner" hidden role="status">
   <div class="text" id="bannerText"></div>
   <div class="actions" id="bannerActions"></div>
@@ -344,7 +295,6 @@ function kindLabel(p) {
            bundle: (p.items || []).length + ' changes' }[k]
       || (k === 'duplicate_chart' ? (p.new_sql ? 'New chart' : 'Chart copy') : 'Chart');
 }
-const DASH_KINDS = ['filter', 'layout', 'duplicate_chart', 'duplicate_dashboard', 'dashboard_edit', 'new_chart', 'new_dashboard', 'bundle'];       // these preview as a whole dashboard
 
 /* ---------------------------------------------------------------- Metabase guest embed (it renews its own token via /api/embed/token) */
 async function loadEmbed() {
@@ -404,7 +354,6 @@ document.querySelectorAll('.panel-head [data-tab]').forEach(b => { b.onclick = (
 document.addEventListener('keydown', e => {
   if (e.key !== 'Escape') return;
   if (!$('userMenu').hidden) { toggleMenu(false); return; }
-  if (!$('reviewPane').hidden) { closeReview(); return; }
   closePanel();
 });
 
@@ -484,134 +433,65 @@ $('chatForm').onsubmit = async ev => {
   try {
     const out = await api('POST', `/api/dashboards/${state.current}/chat`, { message: text });
     t.remove(); bubble('assistant', out.reply);
-    if (out.proposal) { proposalLine(out.proposal); openReview(out.proposal); loadHistory(); }
+    if (out.proposal) { changeCard(out.proposal); loadHistory(); }
   } catch (e) { t.remove(); bubble('error', e.message); }
   setBusy(false); $('msg').focus();
 };
-function proposalLine(p) {
-  const row = el('div', 'msg proposal'); row.append(el('span', '', 'Preview ready: ' + p.summary), btn('small', 'Review', () => openReview(p)));
-  $('chatLog').appendChild(row); $('chatLog').scrollTop = 1e9;
-}
-
-/* ---------------------------------------------------------------- review */
-function row(label, value, cls) {
-  const tr = el('tr'); tr.appendChild(el('th', '', label));
-  const td = el('td', cls || '');
-  if (value === null || value === undefined || value === '') td.appendChild(el('span', 'empty-val', '(empty)')); else td.textContent = value;
-  tr.appendChild(td); return tr;
-}
-function rowNode(label, node) { const tr = el('tr'); tr.appendChild(el('th', '', label)); const td = el('td'); td.appendChild(node); tr.appendChild(td); return tr; }
-/* word-by-word comparison of two SQL texts: returns [oldNode, newNode] with removed / added words marked */
-function sqlDiff(a, b) {
-  const x = a.split(/(\s+)/).filter(s => s !== ''), y = b.split(/(\s+)/).filter(s => s !== '');
-  const n = x.length, m = y.length, L = Array.from({length: n + 1}, () => new Array(m + 1).fill(0));
-  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--)
-    L[i][j] = x[i] === y[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
-  const oldBox = el('pre', 'sqlbox'), newBox = el('pre', 'sqlbox');
-  const put = (box, text, cls) => { if (/^\s+$/.test(text) || !cls) box.appendChild(document.createTextNode(text)); else box.appendChild(el('span', cls, text)); };
-  let i = 0, j = 0;
-  while (i < n && j < m) {
-    if (x[i] === y[j]) { put(oldBox, x[i]); put(newBox, y[j]); i++; j++; }
-    else if (L[i + 1][j] >= L[i][j + 1]) { put(oldBox, x[i], 'del'); i++; }
-    else { put(newBox, y[j], 'add'); j++; }
-  }
-  while (i < n) put(oldBox, x[i++], 'del');
-  while (j < m) put(newBox, y[j++], 'add');
-  return [oldBox, newBox];
-}
-function setView(v) {
-  document.querySelectorAll('#seg button').forEach(b => b.classList.toggle('on', b.dataset.v === v));
-  const figs = $('compare').querySelectorAll('figure');
-  figs[0].classList.toggle('off', v !== 'before'); figs[1].classList.toggle('off', v !== 'after');
-}
-document.querySelectorAll('#seg button').forEach(b => { b.onclick = () => setView(b.dataset.v); });
-function openReview(p) {
-  state.pending = p; updatePending(); hideBanner();
-  $('kindTag').textContent = kindLabel(p);
-  $('reviewTitle').textContent = p.chart_name || 'This dashboard';
-  const box = $('changeBox'); box.innerHTML = '';
-  const isDash = DASH_KINDS.includes(p.kind);
-  const what = {filter: 'Default value', layout: 'Size and position', duplicate_chart: p.new_sql ? 'A new chart with its own data' : 'A new copy on this dashboard',
-                duplicate_dashboard: 'A new dashboard', query: p.explain || 'What the chart shows',
-                new_chart: p.explain || 'A new chart on this dashboard', new_dashboard: 'A new dashboard', dashboard_edit: p.chart_name}[p.kind] || p.field_label || p.field;
+/* ---------------------------------------------------------------- a proposed change: a card in the chat */
+function changeCard(p) {
+  const old = $('chatLog').querySelector(`.card[data-id="${p.id}"]`); if (old) old.remove();
+  const card = el('div', 'card'); card.dataset.id = p.id;
+  const head = el('div', 'head'); head.append(el('span', 'tag', kindLabel(p)), el('span', '', p.kind === 'bundle' ? 'Ready to apply together' : 'Ready to apply'));
+  card.appendChild(head);
   if (p.kind === 'bundle') {
-    $('reviewTitle').textContent = 'Several changes, applied together';
-    const ul = el('ol', 'bundle');
-    p.items.forEach((it, i) => {
-      const li = el('li'); const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = true; cb.dataset.i = i;
-      cb.setAttribute('aria-label', 'Keep change ' + (i + 1));
-      cb.onchange = () => { li.classList.toggle('off', !cb.checked); bundleTicks(); };
-      li.append(cb, el('span', '', (i + 1) + '. ' + it.summary)); ul.appendChild(li);
-    });
-    const note = el('p', 'bundle-note', 'All of them are applied together, or none. Undo takes them all back.');
-    const upd = btn('small', 'Update preview', () => keepOnly(p)); upd.id = 'keepBtn'; upd.hidden = true;
-    box.append(ul, note, upd);
-  } else if (p.kind === 'sql') {
-    const [oldBox, newBox] = sqlDiff(p.old || '', p.new || '');
-    box.append(row('What changes', p.explain || 'The SQL query'), rowNode('Now', oldBox), rowNode('After', newBox));
-  } else if (p.kind === 'duplicate_chart' && p.new_sql) {
-    const pre = el('pre', 'sqlbox'); pre.textContent = p.new_sql;
-    box.append(row('Based on', p.chart_name), row('What changes', p.explain || 'A new chart with its own query'), row('After', p.new, 'after'), rowNode('New chart SQL', pre));
-  } else box.append(row('What changes', what), row('Now', p.old, 'before'), row('After', p.new, 'after'));
-  const wb = $('warnBox'); wb.innerHTML = '';
+    const ul = el('ul', 'items'); (p.items || []).forEach(it => ul.appendChild(el('li', '', it.summary))); card.appendChild(ul);
+  } else card.appendChild(el('p', 'what', p.summary));
   if (p.warnings && p.warnings.length) {
-    wb.appendChild(el('b', '', 'Check the preview before approving')); const ul = el('ul');
-    p.warnings.forEach(w => ul.appendChild(el('li', '', w))); wb.appendChild(ul); wb.hidden = false;
-  } else wb.hidden = true;
-  $('compare').classList.toggle('flip', isDash); $('seg').hidden = !isDash;
-  if (isDash) setView('after'); else $('compare').querySelectorAll('figure').forEach(f => f.classList.remove('off'));
-  $('capBefore').textContent = isDash ? 'Now (live dashboard)' : 'Now (live chart)';
-  $('capAfter').textContent = ['duplicate_dashboard', 'new_dashboard'].includes(p.kind) ? 'The new dashboard (preview)' : 'After change (preview)';
-  if (isDash) {
-    mount($('beforeHolder'), 'metabase-dashboard', 'dashboard-id', p.dashboard_id, false);
-    mount($('afterHolder'), 'metabase-dashboard', 'dashboard-id', p.draft_id, false);
-  } else {
-    const withTitle = p.field === 'name';
-    mount($('beforeHolder'), 'metabase-question', 'question-id', p.chart_id, withTitle);
-    mount($('afterHolder'), 'metabase-question', 'question-id', p.draft_id, withTitle);
+    const wb = el('div', 'warnbox'); const ul = el('ul');
+    p.warnings.forEach(w => ul.appendChild(el('li', '', w))); wb.appendChild(ul); card.appendChild(wb);
   }
-  $('reviewPane').hidden = false;
-  $('approveBtn').disabled = $('rejectBtn').disabled = false; $('approveBtn').focus();
+  const acts = el('div', 'actions');
+  acts.append(btn('approve small', p.kind === 'bundle' ? 'Approve all' : 'Approve', () => decide('approve', p, card)),
+              btn('danger small', 'Reject', () => decide('reject', p, card)));
+  card.appendChild(acts);
+  $('chatLog').appendChild(card); $('chatLog').scrollTop = 1e9;
+  state.pending = p; updatePending();
 }
-function bundleTicks() {
-  const boxes = [...$('changeBox').querySelectorAll('.bundle input')], on = boxes.filter(b => b.checked).length;
-  $('keepBtn').hidden = on === boxes.length;
-  $('approveBtn').disabled = on !== boxes.length;  // the preview must match what is approved
-  $('approveBtn').title = on === boxes.length ? '' : 'Press "Update preview" first';
+function closeCard(card, text) {
+  if (!card) return;
+  card.classList.add('closed'); card.querySelector('.actions').replaceChildren(el('span', 'done', text));
 }
-async function keepOnly(p) {
-  const keep = [...$('changeBox').querySelectorAll('.bundle input')].filter(b => b.checked).map(b => +b.dataset.i);
-  if (!keep.length) { toast('Tick at least one change, or press Reject.', true); return; }
-  $('keepBtn').disabled = true;
-  try { openReview(await api('POST', `/api/proposals/${p.id}/keep`, { keep })); toast('Preview updated.'); }
-  catch (e) { toast(e.message, true); $('keepBtn').disabled = false; }
-}
-function closeReview() { $('reviewPane').hidden = true; $('beforeHolder').innerHTML = ''; $('afterHolder').innerHTML = ''; updatePending(); }
 function updatePending() {
-  const waiting = !!state.pending && $('reviewPane').hidden;
-  $('pendingBtn').hidden = !waiting;
-  if (waiting) $('pendingBtn').title = state.pending.summary || 'A change is waiting for your review';
+  $('pendingBtn').hidden = !state.pending;
+  if (state.pending) $('pendingBtn').title = state.pending.summary || 'A change is waiting for your approval';
 }
-$('pendingBtn').onclick = () => state.pending && openReview(state.pending);
-async function decide(action) {
-  const p = state.pending; if (!p) return;
-  $('approveBtn').disabled = $('rejectBtn').disabled = true;
+$('pendingBtn').onclick = () => {
+  if (!state.pending) return;
+  openPanel('chat');
+  const card = $('chatLog').querySelector(`.card[data-id="${state.pending.id}"]`);
+  if (card) card.scrollIntoView({ block: 'center' }); else changeCard(state.pending);
+};
+async function decide(action, p, card) {
+  card = card || $('chatLog').querySelector(`.card[data-id="${p.id}"]`);
+  const buttons = card ? [...card.querySelectorAll('.actions button')] : [];
+  buttons.forEach(b => { b.disabled = true; });
   try {
     const done = await api('POST', `/api/proposals/${p.id}/${action}`);
-    state.pending = null; closeReview();
+    state.pending = null; updatePending();
     if (action === 'approve' && done.new_dashboard_id) {
+      closeCard(card, 'Applied. The new dashboard is open.');
       const me = await api('GET', '/api/me'); state.dashboards = me.dashboards;
       await selectDashboard(done.new_dashboard_id);
       banner('New dashboard created. You can undo it from History.', [{ label: 'Dismiss', cls: 'quiet small', fn: hideBanner }]);
     } else if (action === 'approve') {
+      closeCard(card, p.kind === 'bundle' ? 'All ' + p.items.length + ' changes applied.' : 'Applied.');
       showDashboard();
       banner('Applied: ' + done.summary, [{ label: 'Undo', fn: () => undo(done.id) }, { label: 'Dismiss', cls: 'quiet small', fn: hideBanner }]);
-      bubble('note', p.kind === 'bundle' ? 'All ' + p.items.length + ' changes applied.' : 'Change applied.');
-    } else { toast('Change rejected. Nothing was changed.'); bubble('note', 'Change rejected. Nothing was changed.'); }
+    } else { closeCard(card, 'Rejected. Nothing was changed.'); toast('Change rejected. Nothing was changed.'); }
   } catch (e) {
     toast(e.message, true);
-    if (e.status === 409 || e.status === 404) { state.pending = null; closeReview(); }
-    else $('approveBtn').disabled = $('rejectBtn').disabled = false;
+    if (e.status === 409 || e.status === 404) { state.pending = null; updatePending(); closeCard(card, e.message); }
+    else buttons.forEach(b => { b.disabled = false; });
   }
   loadHistory();
 }
@@ -622,9 +502,6 @@ async function undo(id) {
   } catch (e) { toast(e.message, true); }
   loadHistory();
 }
-$('approveBtn').onclick = () => decide('approve');
-$('rejectBtn').onclick = () => decide('reject');
-$('laterBtn').onclick = closeReview;
 
 /* ---------------------------------------------------------------- history */
 async function loadHistory() {
@@ -640,12 +517,12 @@ async function loadHistory() {
     d.append(meta, el('div', 'what', r.summary));
     const acts = el('div', 'actions');
     if (r.status === 'applied') acts.appendChild(btn('small', 'Undo', () => undo(r.id)));
-    if (r.status === 'pending') acts.appendChild(btn('small', 'Review', () => { state.pending = r; openReview(r); }));
+    if (r.status === 'pending') acts.append(btn('approve small', 'Approve', () => decide('approve', r)), btn('danger small', 'Reject', () => decide('reject', r)));
     if (acts.children.length) d.appendChild(acts);
     box.appendChild(d);
   });
   const pending = rows.find(r => r.status === 'pending');
-  if ($('reviewPane').hidden) state.pending = pending || null;
+  state.pending = pending || null;
   updatePending();
 }
 
@@ -658,7 +535,7 @@ function renderTabs() {
   });
 }
 async function selectDashboard(id) {
-  state.current = id; state.pending = null; closeReview(); hideBanner(); renderTabs();
+  state.current = id; state.pending = null; updatePending(); hideBanner(); renderTabs();
   $('chatLog').innerHTML = '';
   $('dashHolder').replaceChildren(el('div', 'empty', 'Loading dashboard...'));
   try { await loadEmbed(); showDashboard(); } catch (e) { $('dashHolder').replaceChildren(el('div', 'empty', e.message)); toast(e.message, true); }
@@ -693,7 +570,7 @@ $('logoutBtn').onclick = async () => { try { await api('POST', '/api/auth/logout
 $('devBtn').onclick = async () => {
   try {
     const p = await api('POST', '/api/dev/propose', { dashboard_id: state.current, chart_id: +$('devChart').value || 0, field: $('devField').value, new_value: $('devValue').value });
-    openReview(p); loadHistory();
+    changeCard(p); loadHistory();
   } catch (e) { toast(e.message, true); }
 };
 

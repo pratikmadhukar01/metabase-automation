@@ -201,8 +201,10 @@ NEXT = [
 ]
 RENAME_AND_NEXT = Turn(
     calls=[
-        {"name": "propose_change", "args": {"chart_id": 41, "field": "display", "new_value": "line"}},
-        {"name": "suggest_next", "args": {"steps": NEXT}},
+        {
+            "name": "propose_change",
+            "args": {"chart_id": 41, "field": "display", "new_value": "line", "next_steps": NEXT},
+        },
     ]
 )
 
@@ -210,7 +212,9 @@ RENAME_AND_NEXT = Turn(
 def test_next_steps_come_in_the_same_call_and_show_after_approve_with_no_extra_call(svc, store, mb, alice):
     out, model = run_agent(svc, store, alice, 4, [RENAME_AND_NEXT], "make Revenue a line chart", "v3")
     assert len(model.results) == 0  # one Gemini call: the change and its next steps together
-    assert "suggest_next" in [d["name"] for d in model.declarations]
+    assert all(
+        "next_steps" in d["parameters"]["required"] for d in model.declarations if d["name"].startswith("propose_")
+    )
     p = out["proposal"]
     assert [s["title"] for s in p["next_steps"]] == ["Revenue by city", "Payment share"]
     assert svc.suggestions(alice, 4)["ideas"] == []  # not before the change is approved
@@ -230,8 +234,10 @@ def test_rejected_changes_bring_no_next_steps(svc, store, mb, alice):
 def test_a_new_dashboard_gets_its_next_steps(svc, store, mb, alice):
     build_and_next = Turn(
         calls=[
-            {"name": "propose_new_dashboard", "args": {"name": "Payments", "charts": CHARTS[:1]}},
-            {"name": "suggest_next", "args": {"steps": NEXT[:2]}},
+            {
+                "name": "propose_new_dashboard",
+                "args": {"name": "Payments", "charts": CHARTS[:1], "next_steps": NEXT[:2]},
+            },
         ]
     )
     p = run_agent(svc, store, alice, 4, [build_and_next], "build a Payments dashboard with orders by mode", "v3")[0][
@@ -243,10 +249,16 @@ def test_a_new_dashboard_gets_its_next_steps(svc, store, mb, alice):
     assert svc.suggestions(alice, 4)["ideas"] == []  # not on the dashboard the chat started from
 
 
-def test_next_steps_alone_end_the_turn_without_another_call(svc, store, mb, alice):
-    alone = Turn(text="Revenue shows the monthly total.", calls=[{"name": "suggest_next", "args": {"steps": NEXT}}])
-    out, model = run_agent(svc, store, alice, 4, [alone], "what does Revenue show?", "v3")
-    assert out["proposal"] is None and out["reply"] == "Revenue shows the monthly total." and not model.results
+def test_next_steps_from_several_calls_are_merged_and_never_reach_the_tools(svc, store, mb, alice):
+    two = Turn(calls=[
+        {"name": "propose_change", "args": {"chart_id": 41, "field": "display", "new_value": "line", "next_steps": NEXT[:1]}},
+        {"name": "propose_change", "args": {"chart_id": 42, "field": "name", "new_value": "Modes", "next_steps": NEXT[:2]}},
+    ])  # fmt: skip
+    p = run_agent(svc, store, alice, 4, [two], "make Revenue a line chart and call Mode share Modes", "v3")[0][
+        "proposal"
+    ]
+    assert [s["title"] for s in p["next_steps"]] == ["Revenue by city", "Payment share"]  # no repeats
+    assert all("next_steps" not in i["args"] for i in p["items"])
 
 
 def test_a_change_without_next_steps_keeps_working(svc, store, mb, alice):

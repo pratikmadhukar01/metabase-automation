@@ -222,8 +222,6 @@ def with_data_note(message: str, reply: str) -> str:
     return reply
 
 
-NEXT_TOOL = "suggest_next"  # declared in contexts (v3); handled here, never by tools.run_tool
-
 # every tool that creates a proposal. The agent collects all of them from one reply of Gemini, so one message can ask
 # for several changes; the service previews one change on its own and several as one bundle.
 PROPOSERS = tuple(name for name in tools.TOOLS if name.startswith("propose_"))
@@ -294,7 +292,7 @@ class Agent:
         turn = counted(session.first())
         steps: list[JsonDict] = []  # every tool call, for evals and traces
         prepared: list[JsonDict] = []  # changes Gemini asked for, waiting to be previewed together
-        next_steps: list[Any] = []  # suggest_next: what the analyst could do after these changes
+        next_steps: list[Any] = []  # next_steps given with the propose calls: what the analyst could do after
 
         def preview(text: str | None) -> JsonDict:
             """Preview what was prepared; the reply says what to look at (plus Gemini's own words, e.g. a question)."""
@@ -334,17 +332,11 @@ class Agent:
                     proposal=None,
                 )
             results, failed, read_ids = [], False, set()
-            if all(c["name"] == NEXT_TOOL for c in turn.calls) and not prepared and turn.text:
-                # only next steps, no change: nothing to suggest them for, and no reason for another round
-                return done(reply=scrub_reply(turn.text, charts), proposal=None)
             for call in turn.calls:
-                if call["name"] == NEXT_TOOL:  # not a Metabase tool: just remember them
-                    given = (call.get("args") or {}).get("steps")
-                    next_steps.extend(given if isinstance(given, list) else [])
-                    steps.append({"tool": NEXT_TOOL, "args": call.get("args") or {}, "error": None})
-                    results.append({"name": call["name"], "response": {"status": "noted"}})
-                    continue
                 args = _clean_args(call["args"])
+                given = args.pop(contexts.NEXT_STEPS_FIELD, None)  # not for the tool: kept for after the approve
+                if call["name"] in PROPOSERS and isinstance(given, list):
+                    next_steps.extend(given)
                 if call["name"] in DASHBOARD_TOOLS:
                     args["dashboard_id"] = dashboard_id
                 unclear = (tools.unclear_chart(ctx, dashboard_id, args["chart_id"])

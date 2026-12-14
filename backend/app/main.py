@@ -121,6 +121,11 @@ class ChatBody(BaseModel):
     message: str
 
 
+class ThumbsBody(BaseModel):
+    value: int  # 1 good, -1 bad, 0 clear
+    note: str | None = None
+
+
 class FeedbackBody(BaseModel):
     key: str
     action: str  # used | dismissed
@@ -159,7 +164,11 @@ def logout(request: Request) -> JsonDict:
 
 @app.get("/api/me")
 def me(user: JsonDict = Depends(current_user)) -> JsonDict:
-    return {"username": user["username"], "dashboards": service.visible_dashboards(user["id"])}
+    return {
+        "username": user["username"],
+        "dashboards": service.visible_dashboards(user["id"]),
+        "is_admin": service.is_admin(user),
+    }
 
 
 @app.post("/api/embed/token")
@@ -190,6 +199,17 @@ def make_ideas(dashboard_id: int, user: JsonDict = Depends(current_user)) -> Jso
 def suggestion_feedback(dashboard_id: int, body: FeedbackBody, user: JsonDict = Depends(current_user)) -> JsonDict:
     service.suggestion_feedback(user["id"], dashboard_id, body.key, body.action)
     return {"ok": True}
+
+
+@app.post("/api/traces/{trace_id}/feedback")
+def thumbs(trace_id: int, body: ThumbsBody, user: JsonDict = Depends(current_user)) -> JsonDict:
+    service.feedback(user["id"], trace_id, body.value, body.note)
+    return {"ok": True}
+
+
+@app.get("/api/admin/metrics")
+def metrics(days: int = 30, user: JsonDict = Depends(current_user)) -> JsonDict:
+    return service.metrics(user, days)
 
 
 @app.get("/api/dashboards/{dashboard_id}/charts")

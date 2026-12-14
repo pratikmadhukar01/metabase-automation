@@ -9,6 +9,9 @@ A context never decides anything itself: it only builds text and the tool list f
 """
 
 import copy
+import hashlib
+import inspect
+import json
 import os
 import re
 import time
@@ -481,6 +484,16 @@ def build_v3(service: Service, user_id: int, dashboard_id: int, ctx: Context) ->
 # ================================================================ registry
 VERSIONS = {"v1": build_v1, "v2": build_v2, "v3": build_v3}
 DEFAULT = "v1"
+
+
+def prompt_version(version: str) -> str:
+    """The version plus a short hash of its fixed instructions and tool list, e.g. "v3@1a2b3c4d".
+    Any edit to the rules or tools gives a new hash, so the metrics can compare prompts before and after a change."""
+    if version == "v1":
+        fixed = inspect.getsource(v1_system_prompt) + json.dumps(tools.TOOL_DECLARATIONS, sort_keys=True)
+    else:
+        fixed = {"v2": V2_RULES, "v3": V3_RULES}[version] + json.dumps(V2_DECLARATIONS, sort_keys=True)
+    return f"{version}@{hashlib.sha256(fixed.encode()).hexdigest()[:8]}"
 
 
 def current() -> str:

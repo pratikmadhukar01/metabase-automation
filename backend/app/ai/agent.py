@@ -252,6 +252,7 @@ class Agent:
         charts = built.charts
         usage: dict[str, Any] = {
             "context_version": version,
+            "prompt_version": contexts.prompt_version(version),
             "model_calls": 0,
             "input_tokens": 0,
             "output_tokens": 0,
@@ -334,24 +335,60 @@ class Agent:
         return done(reply="Sorry, I could not work that out. Please try asking in a simpler way.", proposal=None)
 
 
+# ---------------------------------------------------------------- model routing
+# GEMINI_MODEL answers everything by default. Optional, in .env:
+#   GEMINI_MODEL_STRONG   a stronger model for big requests (a new dashboard, a plan, many changes at once)
+#   GEMINI_FALLBACK_MODEL used once when the chosen model is busy or out of quota
+# The choice is made by our code (no extra AI call) and saved on every trace as "route".
+_BIG = re.compile(
+    r"\b(new dashboard|build|plan|design|from scratch|several|all (the )?charts|every chart|overview|report)\b", re.I
+)
+PLAN_START = "Here is my plan:"
+
+
+def is_big_request(message: str, last_reply: str | None) -> bool:
+    if last_reply and last_reply.startswith(PLAN_START):
+        return True  # answering a plan: building it, or changing it
+    if _BIG.search(message) or len(message) > 300:
+        return True
+    return message.lower().count(" and ") + message.count(",") >= 3  # many changes in one message
+
+
+def pick_model(message: str, last_reply: str | None) -> tuple[str, str]:
+    """(model name, route) for one chat message."""
+    default = os.environ.get("GEMINI_MODEL") or ""
+    strong = os.environ.get("GEMINI_MODEL_STRONG")
+    if strong and strong != default and is_big_request(message, last_reply):
+        return strong, "strong"
+    return default, "default"
+
+
 # ---------------------------------------------------------------- entry point used by the web app
-_agent = None
+_agent = None  # the default model's agent (tests put a fake here)
+_other_agents: dict[str, "Agent"] = {}  # strong / fallback models
+
+
+def _agent_for(name: str, key: str) -> "Agent":
+    global _agent
+    if name == os.environ.get("GEMINI_MODEL"):
+        if _agent is None:
+            _agent = Agent(GeminiModel(key, name))
+        return _agent
+    if name not in _other_agents:
+        _other_agents[name] = Agent(GeminiModel(key, name))
+    return _other_agents[name]
 
 
 def shared_model() -> Model | None:
-    """The app's Gemini model (also used for dashboard ideas), or None when GEMINI_API_KEY / GEMINI_MODEL are not set."""
-    global _agent
+    """The app's default Gemini model (also used for dashboard ideas), or None when it is not set up."""
     key, model = os.environ.get("GEMINI_API_KEY"), os.environ.get("GEMINI_MODEL")
-    if _agent is None:
-        if not key or not model:
-            return None
-        _agent = Agent(GeminiModel(key, model))
-    return _agent.model
+    if _agent is None and (not key or not model):
+        return None
+    return _agent_for(model or "", key or "").model
 
 
 def handle(service: Service, user_id: int, dashboard_id: int, message: str) -> JsonDict:
     """Never raises: failures become a friendly reply, with the real error kept for the trace."""
-    global _agent
     key, model = os.environ.get("GEMINI_API_KEY"), os.environ.get("GEMINI_MODEL")
     if not key or not model:
         return {
@@ -360,10 +397,20 @@ def handle(service: Service, user_id: int, dashboard_id: int, message: str) -> J
             "error": "not configured",
             "model": model,
         }
+    replies = [x["content"] for x in service.store.messages(user_id, dashboard_id, 4) if x["role"] == "assistant"]
+    name, route = pick_model(message, replies[-1] if replies else None)
     try:
-        if _agent is None:
-            _agent = Agent(GeminiModel(key, model))
-        return dict(_agent.handle(service, user_id, dashboard_id, message), model=model)
+        try:
+            out = _agent_for(name, key).handle(service, user_id, dashboard_id, message)
+        except ModelUnavailable as e:
+            fallback = os.environ.get("GEMINI_FALLBACK_MODEL")
+            if not fallback or fallback == name or e.kind not in ("busy", "quota"):
+                raise
+            log.warning("Gemini %s %s: trying the fallback model %s", name, e.kind, fallback)
+            name, route = fallback, "fallback"
+            out = _agent_for(name, key).handle(service, user_id, dashboard_id, message)
+        out.setdefault("usage", {})["route"] = route
+        return dict(out, model=getattr(_agent_for(name, key).model, "model", None) or name)
     except m.MetabaseError as e:
         log.warning("chat turn failed: Metabase error: %s", e)
         return {

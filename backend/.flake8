@@ -15,5 +15,6 @@ per-file-ignores =
     tests/test_bundle.py: E402, F811
     tests/test_removals.py: F811
     tests/test_ideas.py: F811
+    tests/test_costs.py: F811
     evals/*.py: E402
     migrations/env.py: E402

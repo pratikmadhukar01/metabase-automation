@@ -4,6 +4,7 @@ The web layer (app/main.py) only turns requests into calls to this class.
 """
 
 import logging
+import os
 import time
 import uuid
 from collections.abc import Iterable
@@ -16,7 +17,7 @@ from app.changes import bundle as bundles
 from app.changes import dashboard as dashboard_changes
 from app.changes import query as query_changes
 from app.changes import removals
-from app.core import security
+from app.core import pricing, security
 from app.core.types import JsonDict, Proposal
 from app.db.store import Store
 from app.integrations import mbql
@@ -27,6 +28,17 @@ log = logging.getLogger(__name__)
 
 NEW_DASHBOARD_KINDS = ("duplicate_dashboard", "new_dashboard")  # on Approve these become the user's dashboards
 CHAT_LIMIT = 30  # chat messages per user per 10 minutes
+DAY = 86400
+
+
+def budget(name: str, default: float) -> float:
+    """A dollar limit from .env (USER_DAILY_BUDGET_USD, APP_DAILY_BUDGET_USD). 0 = no limit."""
+    try:
+        return float(os.environ.get(name) or default)
+    except ValueError:
+        return default
+
+
 LOGIN_LIMIT = 5  # failed logins per username per minute, then locked for that minute
 FIELD_LABEL = {
     "display": "chart type",
@@ -212,13 +224,47 @@ class Service:
                 raise ServiceError(503, "Business ideas need Gemini (GEMINI_API_KEY and GEMINI_MODEL in .env).")
             if self.store.rate_count("ideas", user_id, 86400) >= idea_rules.IDEAS_PER_DAY:
                 raise ServiceError(429, "That's all the new ideas for today. The tips still work; ask again tomorrow.")
+            self.check_budget(user_id)
             self.store.rate_add("ideas", user_id)
+            started = time.time()
+            model_name = getattr(model, "model", None) or os.environ.get("GEMINI_MODEL")
             names = {str((dc.get("card") or {}).get("name") or "").lower() for dc in dash.get("dashcards") or []}
             try:
                 ideas, usage = idea_rules.ask_gemini(model, text, names)
             except Exception as e:  # quota, timeout, a bad reply: ideas are optional, the dashboard works on
                 log.warning("ideas for dashboard %s failed: %s: %s", dashboard_id, type(e).__name__, e)
+                self.store.save_trace(
+                    user_id,
+                    dashboard_id,
+                    "(dashboard ideas)",
+                    "",
+                    [],
+                    "error",
+                    model=model_name,
+                    error=f"{type(e).__name__}: {str(e)[:500]}",
+                    latency_ms=int((time.time() - started) * 1000),
+                    usage={"prompt_version": idea_rules.prompt_version()},
+                    kind="ideas",
+                )
                 raise ServiceError(503, "I could not think of ideas just now. Please try again later.")
+            self.store.save_trace(
+                user_id,
+                dashboard_id,
+                "(dashboard ideas)",
+                "; ".join(i["title"] for i in ideas),
+                [],
+                "ideas",
+                model=model_name,
+                latency_ms=int((time.time() - started) * 1000),
+                kind="ideas",
+                usage={
+                    "model_calls": 1,
+                    "input_tokens": usage.get("input", 0),
+                    "output_tokens": usage.get("output", 0),
+                    "cached_tokens": usage.get("cached", 0),
+                    "prompt_version": idea_rules.prompt_version(),
+                },
+            )
             self.store.save_ideas(dashboard_id, fingerprint, ideas)
             self.store.audit("ideas_made", user_id, dashboard_id, details={"count": len(ideas), "usage": usage})
         return self._suggestions(user_id, dashboard_id, snap)
@@ -672,13 +718,14 @@ class Service:
             raise ServiceError(400, "That message is too long.")
         if self.store.rate_count("chat", user_id, 600) >= CHAT_LIMIT:  # protects the Gemini bill
             raise ServiceError(429, "You are sending messages too fast. Please wait a few minutes.")
+        self.check_budget(user_id)
         self.store.rate_add("chat", user_id)
         self.store.add_message(user_id, dashboard_id, "user", message)
         started = time.time()
         result = agent.handle(self, user_id, dashboard_id, message)
         self.store.add_message(user_id, dashboard_id, "assistant", result["reply"])
         p = result.get("proposal")
-        self.store.save_trace(
+        trace_id = self.store.save_trace(
             user_id,
             dashboard_id,
             message,
@@ -704,4 +751,115 @@ class Service:
             int((time.time() - started) * 1000),
             len(message),
         )
-        return {"reply": result["reply"], "proposal": public(result["proposal"]) if result.get("proposal") else None}
+        return {
+            "reply": result["reply"],
+            "proposal": public(result["proposal"]) if result.get("proposal") else None,
+            "trace_id": trace_id,
+        }
+
+    # ---------- cost controls, feedback and usage metrics ----------
+    def check_budget(self, user_id: int) -> None:
+        """Stop before calling Gemini when this user (or the whole app) has spent its daily budget (last 24 hours)."""
+        mine, limit = self.store.spent(DAY, user_id), budget("USER_DAILY_BUDGET_USD", 0.50)
+        if limit and mine >= limit:
+            raise ServiceError(
+                429,
+                (
+                    f"You have used today's AI budget (${limit:.2f}). It frees up over the next 24 hours."
+                    if limit >= 0.01
+                    else f"You have used today's AI budget (${limit:g}). It frees up over the next 24 hours."
+                ),
+            )
+        total, app_limit = self.store.spent(DAY), budget("APP_DAILY_BUDGET_USD", 5.00)
+        if app_limit and total >= app_limit:
+            raise ServiceError(429, "The assistant has reached today's spending limit. Please try again tomorrow.")
+
+    def feedback(self, user_id: int, trace_id: int, value: int, note: str | None) -> None:
+        if value not in (1, -1, 0):
+            raise ServiceError(400, "value must be 1 (good), -1 (bad) or 0 (clear)")
+        note = (note or "").strip()[:500] or None
+        if not self.store.set_feedback(trace_id, user_id, value or None, note if value == -1 else None):
+            raise ServiceError(404, "Reply not found.")
+
+    def is_admin(self, user: JsonDict) -> bool:
+        admins = {u.strip() for u in (os.environ.get("ADMIN_USERS") or "").split(",") if u.strip()}
+        return user.get("username") in admins
+
+    def metrics(self, user: JsonDict, days: int = 30) -> JsonDict:
+        """Cost and quality of the assistant: totals, per day, per prompt version, per model and per user."""
+        if not self.is_admin(user):
+            raise ServiceError(403, "Only admins (ADMIN_USERS in .env) can see usage.")
+        days = max(1, min(int(days), 365))
+        rows = self.store.traces_since(days * DAY)
+        for r in rows:  # older traces have no saved cost: price them from their tokens
+            if r.get("cost_usd") is None:
+                r["cost_usd"] = pricing.cost_usd(r["model"], r["input_tokens"], r["output_tokens"], r["cached_tokens"])
+            r["kind"] = r.get("kind") or "chat"
+            r["prompt_version"] = r.get("prompt_version") or r.get("context_version") or "unknown"
+            r["route"] = r.get("route") or "default"
+
+        def group(items: list[JsonDict]) -> JsonDict:
+            chats = [r for r in items if r["kind"] == "chat"]
+            n = len(items)
+            inp = sum(r["input_tokens"] or 0 for r in items)
+            cached = sum(r["cached_tokens"] or 0 for r in items)
+            cost = sum(r["cost_usd"] or 0 for r in items)
+            lat = sorted(r["latency_ms"] for r in chats if r["latency_ms"] is not None)
+            up = sum(r["feedback"] == 1 for r in items)
+            down = sum(r["feedback"] == -1 for r in items)
+            return {
+                "requests": n,
+                "chats": len(chats),
+                "ideas": n - len(chats),
+                "model_calls": sum(r["model_calls"] or 0 for r in items),
+                "input_tokens": inp,
+                "output_tokens": sum(r["output_tokens"] or 0 for r in items),
+                "cached_tokens": cached,
+                "cache_hit_pct": round(100 * cached / inp, 1) if inp else 0,
+                "cost_usd": round(cost, 4),
+                "cost_per_chat_usd": (  # only chats with a known price, so unknown ones do not pull it down
+                    round(sum(r["cost_usd"] for r in priced) / len(priced), 5)
+                    if (priced := [r for r in chats if r["cost_usd"] is not None])
+                    else None
+                ),
+                "tokens_per_chat": (
+                    round(sum((r["input_tokens"] or 0) + (r["output_tokens"] or 0) for r in chats) / len(chats))
+                    if chats
+                    else 0
+                ),
+                "avg_seconds": round(sum(lat) / len(lat) / 1000, 1) if lat else 0,
+                "p90_seconds": round(lat[int(0.9 * (len(lat) - 1))] / 1000, 1) if lat else 0,
+                "errors": sum(r["outcome"] == "error" for r in items),
+                "error_pct": round(100 * sum(r["outcome"] == "error" for r in items) / n, 1) if n else 0,
+                "proposals": sum(r["outcome"] == "proposal" for r in chats),
+                "thumbs_up": up,
+                "thumbs_down": down,
+                "good_pct": round(100 * up / (up + down), 1) if up + down else None,
+                "unpriced": sum(r["cost_usd"] is None for r in items),
+            }
+
+        def by(key: Any) -> list[JsonDict]:
+            out: dict[str, list[JsonDict]] = {}
+            for r in rows:
+                out.setdefault(str(key(r)), []).append(r)
+            return [dict(group(v), key=k) for k, v in sorted(out.items())]
+
+        day = lambda r: time.strftime("%Y-%m-%d", time.localtime(r["created_at"]))  # noqa: E731
+        return {
+            "days": days,
+            "total": group(rows),
+            "today": {
+                "spent_usd": round(self.store.spent(DAY), 4),
+                "app_budget_usd": budget("APP_DAILY_BUDGET_USD", 5.00),
+                "user_budget_usd": budget("USER_DAILY_BUDGET_USD", 0.50),
+            },
+            "by_day": by(day),
+            "by_prompt_version": by(lambda r: r["prompt_version"]),
+            "by_model": by(lambda r: f'{r["model"] or "?"} ({r["route"]})'),
+            "by_user": by(lambda r: r["username"]),
+            "bad_replies": [
+                {"id": r["id"], "when": r["created_at"], "user": r["username"], "note": r["feedback_note"]}
+                for r in rows
+                if r["feedback"] == -1
+            ][-20:],
+        }

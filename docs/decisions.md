@@ -145,3 +145,15 @@ changes (and at most once every 6 hours even then), with 10 calls per user per d
 costs nothing. Gemini's ideas are cleaned (length, duplicates, ideas that repeat a chart). A suggestion never changes
 anything: "Try it" sends its request to the chat, which then acts, asks or plans as usual. Used and dismissed
 suggestions are recorded, so the most useful kinds can be ranked higher later.
+
+### 23. Cost controls, measured from day one
+**Why:** cost has to be seen before it can be cut. Every trace now carries its dollar cost, prompt version (version +
+hash of the fixed rules and tools), model and route, and the user's thumbs. The Usage page (admins) groups these by
+prompt version, model, day and user, so the effect of each change shows as a before/after. Older traces are priced
+from their saved tokens, so the baseline is there too.
+**Controls:** a daily budget per user and for the app (checked before Gemini is called, also for dashboard ideas);
+model routing by our code (a stronger model only for big requests, only when one is set); a fallback model when the
+first is busy or out of quota; implicit prompt caching (fixed rules first, same for everyone), measured as cache hit.
+Explicit caching was left out: at about 3,500 fixed tokens per request it would save little and adds storage cost.
+**Baseline (2026-12-14):** 101 chats in the last 30 days, $0.20, about $0.0026 per chat, 8,261 tokens per chat,
+cache hit 19%, 11.6 s average. Eval v3: 82/98, $0.16 for the whole set.

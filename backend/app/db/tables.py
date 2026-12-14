@@ -14,10 +14,12 @@ from sqlalchemy import (
     Boolean,
     Column,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
     MetaData,
+    SmallInteger,
     String,
     Table,
     Text,
@@ -110,6 +112,12 @@ agent_traces = Table(
     Column("input_tokens", Integer),
     Column("output_tokens", Integer),
     Column("cached_tokens", Integer),  # input tokens Gemini served from its cache
+    Column("kind", String(10)),  # chat (a chat message) or ideas (dashboard ideas); empty = chat
+    Column("prompt_version", String(40)),  # e.g. v3@1a2b3c4d: the version plus a hash of its fixed rules and tools
+    Column("route", String(20)),  # which model the request was sent to and why: default, strong, fallback
+    Column("cost_usd", Float),  # what this request cost (app/core/pricing.py); empty = price unknown
+    Column("feedback", SmallInteger),  # the user's thumbs: 1 up, -1 down
+    Column("feedback_note", Text),
     _now(),
     Index("ix_traces_created", "created_at"),
 )

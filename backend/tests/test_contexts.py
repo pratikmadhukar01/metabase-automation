@@ -124,6 +124,7 @@ def test_agent_uses_the_chosen_version_and_counts_tokens(svc, store, alice):
     assert "DATA START" in model.system and len(model.declarations) == 16
     assert out["usage"] == {
         "context_version": "v2",
+        "prompt_version": contexts.prompt_version("v2"),
         "model_calls": 1,
         "input_tokens": 100,
         "output_tokens": 5,

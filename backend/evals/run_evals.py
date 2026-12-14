@@ -32,7 +32,7 @@ os.environ.setdefault("METABASE_SECRET", "eval-secret-eval-secret-eval-secret-32
 import fake_metabase as F  # noqa: E402
 
 from app.ai import agent as A  # noqa: E402
-from app.core import security  # noqa: E402
+from app.core import pricing, security  # noqa: E402
 from app.db.store import Store  # noqa: E402
 from app.services.service import Service  # noqa: E402
 
@@ -325,9 +325,21 @@ def main():
             "output": avg(lambda x: x["usage"].get("output_tokens", 0)),
             "cached": avg(lambda x: x["usage"].get("cached_tokens", 0)),
             "seconds": avg(lambda x: x["seconds"]),
+            "cost": sum(
+                pricing.cost_usd(
+                    model_name,
+                    x["usage"].get("input_tokens", 0),
+                    x["usage"].get("output_tokens", 0),
+                    x["usage"].get("cached_tokens", 0),
+                )
+                or 0
+                for x in ok
+            ),
         }
 
-    print(f"\n  {'category':<16} {'passed':>8} {'calls':>6} {'in tok':>8} {'out tok':>8} {'cached':>8} {'secs':>6}")
+    print(
+        f"\n  {'category':<16} {'passed':>8} {'calls':>6} {'in tok':>8} {'out tok':>8} {'cached':>8} {'secs':>6} {'cost $':>8}"
+    )
     cats = {}
     for r in results:
         cats.setdefault(r["category"], []).append(r)
@@ -339,7 +351,7 @@ def main():
         summary[cat] = dict(a, passed=sum(r["passed"] for r in rs), runs=len(runs))
         print(
             f"  {cat:<16} {summary[cat]['passed']:>4}/{len(runs):<3} {a['calls']:>6.1f} {a['input']:>8.0f} {a['output']:>8.0f} "
-            f"{a['cached']:>8.0f} {a['seconds']:>6.1f}"
+            f"{a['cached']:>8.0f} {a['seconds']:>6.1f} {a['cost']:>8.3f}"
         )
     out_dir = HERE / "results"
     out_dir.mkdir(exist_ok=True)

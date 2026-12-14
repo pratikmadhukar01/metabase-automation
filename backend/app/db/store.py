@@ -15,6 +15,7 @@ from sqlalchemy import Select, and_, create_engine, delete, event, func, insert,
 from sqlalchemy.engine import Engine
 from sqlalchemy.sql import Executable
 
+from app.core import pricing
 from app.core.types import JsonDict, Proposal
 from app.db import tables as db
 from app.db.tables import (
@@ -319,8 +320,10 @@ class Store:
         error: str | None = None,
         latency_ms: int | None = None,
         usage: JsonDict | None = None,
+        kind: str = "chat",
     ) -> int:
         u = usage or {}
+        cost = pricing.cost_usd(model, u.get("input_tokens"), u.get("output_tokens"), u.get("cached_tokens"))
         return self._write(
             insert(agent_traces).values(
                 user_id=user_id,
@@ -338,9 +341,43 @@ class Store:
                 input_tokens=u.get("input_tokens"),
                 output_tokens=u.get("output_tokens"),
                 cached_tokens=u.get("cached_tokens"),
+                kind=kind,
+                prompt_version=u.get("prompt_version"),
+                route=u.get("route"),
+                cost_usd=cost,
                 created_at=_dt(),
             )
         ).inserted_primary_key[0]
+
+    def set_feedback(self, trace_id: int, user_id: int, value: int | None, note: str | None) -> bool:
+        """The user's thumbs on one of their own replies. False when the reply is not theirs."""
+        with self.engine.begin() as c:
+            done = c.execute(
+                update(agent_traces)
+                .where(agent_traces.c.id == trace_id, agent_traces.c.user_id == user_id)
+                .values(feedback=value, feedback_note=note)
+            )
+        return bool(done.rowcount)
+
+    def spent(self, seconds: float, user_id: int | None = None) -> float:
+        """Dollars spent on Gemini in the last `seconds` (one user, or everyone)."""
+        stmt = select(func.coalesce(func.sum(agent_traces.c.cost_usd), 0.0)).where(
+            agent_traces.c.created_at >= _dt(time.time() - seconds)
+        )
+        if user_id is not None:
+            stmt = stmt.where(agent_traces.c.user_id == user_id)
+        return float(self._one(stmt)[0])
+
+    def traces_since(self, seconds: float) -> list[JsonDict]:
+        """Every trace in the window, without the long text columns (for the usage metrics)."""
+        cols = [c for c in agent_traces.c if c.name not in ("message", "reply", "steps")]
+        rows = self._all(
+            select(*cols, users.c.username)
+            .join(users, users.c.id == agent_traces.c.user_id)
+            .where(agent_traces.c.created_at >= _dt(time.time() - seconds))
+            .order_by(agent_traces.c.id)
+        )
+        return [dict(r._mapping, created_at=_secs(r.created_at)) for r in rows]
 
     def traces(self, limit: int = 50, user_id: int | None = None) -> list[JsonDict]:
         stmt = select(agent_traces).order_by(agent_traces.c.id.desc()).limit(limit)

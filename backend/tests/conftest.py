@@ -31,7 +31,17 @@ def _clean_state(monkeypatch):
     monkeypatch.setattr(metabase, "_published_dashboards", {})
     monkeypatch.setattr(agent_module, "_agent", None)
     # the app loads .env when it starts; tests must never reach the real Gemini
-    for key in ("GEMINI_API_KEY", "GEMINI_MODEL", "CONTEXT_VERSION"):
+    for key in (
+        "GEMINI_API_KEY",
+        "GEMINI_MODEL",
+        "GEMINI_MODEL_STRONG",
+        "GEMINI_FALLBACK_MODEL",
+        "CONTEXT_VERSION",
+        "ADMIN_USERS",
+        "USER_DAILY_BUDGET_USD",
+        "APP_DAILY_BUDGET_USD",
+        "MODEL_PRICES",
+    ):
         monkeypatch.delenv(key, raising=False)
 
     def no_real_gemini(*args, **kwargs):

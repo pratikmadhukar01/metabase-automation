@@ -161,6 +161,23 @@
   #toast.error { background: var(--bad); }
 
   /* ---------- review: a focused full-screen view ---------- */
+  .thumbs { display: flex; gap: 4px; align-items: center; margin-top: -6px; font-size: 12px; color: var(--faint); }
+  .thumbs button { border: 1px solid transparent; background: none; border-radius: 6px; padding: 2px 6px; cursor: pointer; font-size: 13px; filter: grayscale(1); opacity: .7; }
+  .thumbs button:hover { border-color: var(--line); opacity: 1; }
+  .thumbs button.on { filter: none; opacity: 1; border-color: var(--line-strong); background: var(--subtle); }
+  .thumbs input { flex: 1; min-width: 0; font: inherit; font-size: 12.5px; padding: 3px 8px; border: 1px solid var(--line-strong); border-radius: 6px; }
+  .usage-body { flex: 1; overflow-y: auto; padding: 20px 24px; }
+  .usage-body h3 { margin: 22px 0 8px; font-size: 14px; }
+  .usage-body .hint { color: var(--muted); font-size: 12.5px; margin: 0 0 8px; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; }
+  .kpi { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; }
+  .kpi span { display: block; font-size: 12px; color: var(--muted); }
+  .kpi b { font-size: 20px; font-variant-numeric: tabular-nums; }
+  .kpi.warn b { color: var(--bad); }
+  table.metrics { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--line); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+  table.metrics th, table.metrics td { padding: 6px 10px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+  table.metrics th:first-child, table.metrics td:first-child { text-align: left; }
+  table.metrics th { background: var(--subtle); font-weight: 600; color: var(--muted); }
   .review { position: fixed; inset: 0; z-index: 50; background: var(--bg); display: flex; flex-direction: column; }
   .review-bar { flex: 0 0 56px; display: flex; align-items: center; gap: 12px; padding: 0 16px; background: var(--surface); border-bottom: 1px solid var(--line); }
   .review-title { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; }
@@ -241,6 +258,7 @@
     <div class="top-actions">
       <button class="btn small pending" id="pendingBtn" hidden><span class="dot"></span>Change to review</button>
       <button class="btn quiet" id="historyBtn" title="Changes made on this dashboard"><svg class="icon"><use href="#i-clock"/></svg><span class="label">History</span></button>
+      <button class="btn quiet" id="usageBtn" title="Cost and quality of the assistant" hidden><span class="label">Usage</span></button>
       <button class="btn quiet" id="helpBtn" title="What the assistant can do"><svg class="icon"><use href="#i-help"/></svg><span class="label">Help</span></button>
       <button class="btn primary" id="askBtn"><svg class="icon"><use href="#i-chat"/></svg>Ask AI</button>
       <span class="sep"></span>
@@ -300,6 +318,14 @@
 </div>
 
 <!-- ============ review (full screen while open) ============ -->
+<div class="review" id="usagePane" hidden role="dialog" aria-modal="true" aria-labelledby="usageTitle">
+  <div class="review-bar">
+    <div class="review-title"><h2 id="usageTitle">Usage: cost and quality</h2></div>
+    <select id="usageDays" aria-label="Period"><option value="1">Last 24 hours</option><option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option><option value="90">Last 90 days</option></select>
+    <button class="btn quiet small" id="usageClose">Close</button>
+  </div>
+  <div class="usage-body" id="usageBody"></div>
+</div>
 <div class="review" id="reviewPane" hidden role="dialog" aria-modal="true" aria-labelledby="reviewTitle">
   <div class="review-bar">
     <div class="review-title"><span class="tag" id="kindTag"></span><h2 id="reviewTitle">Review change</h2></div>
@@ -423,6 +449,7 @@ document.addEventListener('keydown', e => {
   if (e.key !== 'Escape') return;
   if (!$('userMenu').hidden) { toggleMenu(false); return; }
   if (!$('reviewPane').hidden) { closeReview(); return; }
+  if (!$('usagePane').hidden) { $('usagePane').hidden = true; return; }
   closePanel();
 });
 
@@ -434,6 +461,25 @@ document.addEventListener('click', e => { if (!$('userMenu').hidden && !$('userM
 /* ---------------------------------------------------------------- chat */
 function bubble(kind, text) {
   const b = el('div', 'msg ' + kind, text); const log = $('chatLog'); log.appendChild(b); log.scrollTop = log.scrollHeight; return b;
+}
+/* thumbs on a reply: saved on that reply's trace, so the usage page shows which prompt versions answer well */
+function thumbs(b, traceId) {
+  const row = el('div', 'thumbs'); let note = null;
+  const send = (value, text) => api('POST', `/api/traces/${traceId}/feedback`, { value, note: text || null }).catch(e => toast(e.message, true));
+  const up = el('button', '', '\u{1F44D}'), down = el('button', '', '\u{1F44E}');
+  up.type = down.type = 'button'; up.title = 'Good answer'; down.title = 'Not helpful';
+  up.onclick = () => { const on = !up.classList.contains('on'); up.classList.toggle('on', on); down.classList.remove('on'); if (note) { note.remove(); note = null; } send(on ? 1 : 0); };
+  down.onclick = () => {
+    const on = !down.classList.contains('on'); down.classList.toggle('on', on); up.classList.remove('on');
+    if (note) { note.remove(); note = null; }
+    send(on ? -1 : 0);
+    if (on) {
+      note = el('input'); note.placeholder = 'What was wrong? (optional, Enter to send)'; note.maxLength = 500;
+      note.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); send(-1, note.value.trim()); note.replaceWith(el('span', '', 'Thanks, noted.')); note = null; } };
+      row.appendChild(note); note.focus();
+    }
+  };
+  row.append(up, down); b.after(row);
 }
 function typing() {
   const b = el('div', 'msg assistant typing'); b.append(el('span'), el('span'), el('span'));
@@ -538,6 +584,46 @@ function dismissIdea(i) {
   if (state.sugg) { state.sugg.tips = state.sugg.tips.filter(t => t.key !== i.key); state.sugg.ideas = state.sugg.ideas.filter(t => t.key !== i.key); }
   renderSuggestions();
 }
+/* ---------------------------------------------------------------- usage (admins): cost and quality over time */
+const money = v => v == null ? '-' : '$' + (v < 0.01 && v > 0 ? v.toFixed(4) : v.toFixed(2));
+const num = v => v == null ? '-' : Number(v).toLocaleString();
+function metricsTable(rows, first) {
+  const t = el('table', 'metrics'), head = el('tr');
+  [first, 'Requests', 'Cost', 'Cost / chat', 'Tokens / chat', 'Cache hit', 'Avg secs', 'P90 secs', 'Errors', 'Previews', '\u{1F44D}', '\u{1F44E}'].forEach(h => head.appendChild(el('th', '', h)));
+  t.appendChild(head);
+  rows.forEach(r => {
+    const tr = el('tr');
+    [r.key, num(r.requests), money(r.cost_usd), money(r.cost_per_chat_usd), num(r.tokens_per_chat), r.cache_hit_pct + '%', r.avg_seconds, r.p90_seconds,
+     r.errors + (r.errors ? ` (${r.error_pct}%)` : ''), num(r.proposals), num(r.thumbs_up), num(r.thumbs_down)].forEach(v => tr.appendChild(el('td', '', String(v))));
+    t.appendChild(tr);
+  });
+  if (!rows.length) { const tr = el('tr'), td = el('td', '', 'No requests in this period.'); td.colSpan = 12; tr.appendChild(td); t.appendChild(tr); }
+  return t;
+}
+async function openUsage() {
+  $('usagePane').hidden = false; const body = $('usageBody'); body.replaceChildren(el('div', 'empty', 'Loading...'));
+  let m; try { m = await api('GET', '/api/admin/metrics?days=' + $('usageDays').value); } catch (e) { body.replaceChildren(el('div', 'empty', e.message)); return; }
+  const T = m.total, kpis = el('div', 'kpis');
+  const kpi = (label, value, warn) => { const k = el('div', 'kpi' + (warn ? ' warn' : '')); k.append(el('span', '', label), el('b', '', value)); kpis.appendChild(k); };
+  kpi('Spent today (24 h)', money(m.today.spent_usd) + ' of ' + money(m.today.app_budget_usd), m.today.app_budget_usd && m.today.spent_usd >= 0.8 * m.today.app_budget_usd);
+  kpi('Cost in period', money(T.cost_usd)); kpi('Cost per chat', money(T.cost_per_chat_usd)); kpi('Chats', num(T.chats)); kpi('Ideas calls', num(T.ideas));
+  kpi('Tokens per chat', num(T.tokens_per_chat)); kpi('Cache hit', T.cache_hit_pct + '%'); kpi('Avg / P90 seconds', T.avg_seconds + ' / ' + T.p90_seconds);
+  kpi('Errors', T.errors + ' (' + T.error_pct + '%)', T.error_pct > 5); kpi('Good answers', T.good_pct == null ? 'no votes yet' : T.good_pct + '%', T.good_pct != null && T.good_pct < 70);
+  const sec = (title, hint, node) => { body.append(el('h3', '', title)); if (hint) body.appendChild(el('p', 'hint', hint)); body.appendChild(node); };
+  body.replaceChildren(kpis);
+  if (T.unpriced) body.appendChild(el('p', 'hint', `${T.unpriced} requests used a model with no price set (add it to MODEL_PRICES in .env).`));
+  sec('By prompt version', 'Compare a prompt before and after a change: the hash changes whenever its rules or tools change.', metricsTable(m.by_prompt_version, 'Prompt version'));
+  sec('By model', 'default = GEMINI_MODEL; strong = GEMINI_MODEL_STRONG for big requests; fallback = used when the first model was busy.', metricsTable(m.by_model, 'Model (route)'));
+  sec('By day', 'See what each cost control changed from the day it was switched on.', metricsTable(m.by_day.slice().reverse(), 'Day'));
+  sec('By user', `Daily budget per user: ${money(m.today.user_budget_usd)} (USER_DAILY_BUDGET_USD).`, metricsTable(m.by_user, 'User'));
+  if (m.bad_replies.length) {
+    const list = el('div', 'list'); list.style.padding = '0';
+    m.bad_replies.slice().reverse().forEach(r => { const d = el('div', 'item'); d.append(el('div', 'meta', `${r.user}, ${ago(r.when)} (trace ${r.id})`), el('div', '', r.note || '(no note)')); list.appendChild(d); });
+    sec('Replies marked not helpful', 'Read these to find what to fix; each can become an eval case.', list);
+  }
+}
+$('usageBtn').onclick = openUsage; $('usageClose').onclick = () => { $('usagePane').hidden = true; };
+$('usageDays').onchange = openUsage;
 function setBusy(on) { state.busy = on; $('sendBtn').disabled = on; $('msg').disabled = on; }
 function autosize() { const m = $('msg'); m.style.height = 'auto'; m.style.height = Math.min(m.scrollHeight, 140) + 'px'; }
 $('msg').addEventListener('input', autosize);
@@ -551,7 +637,7 @@ $('chatForm').onsubmit = async ev => {
   const t = typing();
   try {
     const out = await api('POST', `/api/dashboards/${state.current}/chat`, { message: text });
-    t.remove(); bubble('assistant', out.reply);
+    t.remove(); const b = bubble('assistant', out.reply); if (out.trace_id) thumbs(b, out.trace_id);
     if (out.proposal) { proposalLine(out.proposal); openReview(out.proposal); loadHistory(); }
   } catch (e) { t.remove(); bubble('error', e.message); }
   setBusy(false); $('msg').focus();
@@ -754,7 +840,7 @@ async function start() {
   const me = await api('GET', '/api/me');
   $('loginView').hidden = true; $('appView').hidden = false;
   $('who').textContent = me.username; $('avatar').textContent = me.username.slice(0, 1);
-  state.dashboards = me.dashboards;
+  state.dashboards = me.dashboards; $('usageBtn').hidden = !me.is_admin;
   try { const cfg = await api('GET', '/api/config'); $('devBox').hidden = !cfg.devMode; } catch (e) { /* shown later */ }
   if (!state.dashboards.length) { renderTabs(); showDashboard(); return; }
   await selectDashboard(state.dashboards[0].id);

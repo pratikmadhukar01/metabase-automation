@@ -198,6 +198,23 @@ Type hints: every function in `app/` says what it takes and returns, for example
 `def approve(self, user_id: int, proposal_id: str) -> Proposal`. The common data shapes have names in
 `app/core/types.py`: `JsonDict` (JSON from Metabase), `Proposal` (a change), `ToolResult`, `BackupFn`.
 
+## Cost controls and usage (admins)
+Every request saves what it cost (`app/core/pricing.py`, tokens x price; cached tokens are billed cheaper), its
+prompt version (e.g. `v3@1a2b3c4d`: the hash changes whenever the rules or tools change), which model answered and
+why (route), and the user's thumbs (good / not helpful, with an optional note).
+
+| Setting in .env | Default | What it does |
+|---|---|---|
+| `ADMIN_USERS` | (none) | Usernames that see the **Usage** page: cost, tokens, cache hit, speed, errors, thumbs; per prompt version, model, day and user |
+| `USER_DAILY_BUDGET_USD` | 0.50 | A user who spent this in the last 24 hours is stopped before Gemini is called (0 = no limit) |
+| `APP_DAILY_BUDGET_USD` | 5.00 | The same for everyone together |
+| `GEMINI_MODEL_STRONG` | (none) | A stronger model for big requests (a new dashboard, a plan, many changes); chosen by our code, no extra AI call |
+| `GEMINI_FALLBACK_MODEL` | (none) | Used once when the chosen model is busy or out of quota |
+| `MODEL_PRICES` | flash-lite built in | Prices for other models, JSON: `{"model": [input, output, cached]}` dollars per 1M tokens |
+
+Prompt caching: the fixed rules come first and are the same for every user, so Gemini caches them automatically
+(no extra setup or storage cost); the Usage page shows the cache hit rate. Eval reports show the cost per category.
+
 ## When Gemini is busy, out of quota or slow
 One chat message waits at most `GEMINI_TIMEOUT` seconds (default 45) for Gemini, retries included.
 "Busy" (503) and slow answers are retried twice (after 2 s and 5 s) while time is left; a quota error (429) is not.
@@ -262,6 +279,7 @@ backend/
     services/service.py     all product rules: login, ownership, tokens, proposals, approve, undo, cleanup
     ai/agent.py             the Gemini loop: Gemini picks tools, our backend runs them; removes ids from replies; records every step
     ai/contexts.py          what Gemini is sent, versioned (v1, v2, v3)
+    core/pricing.py         what Gemini costs: the price of every request
     ai/ideas.py             suggestions when a dashboard opens: tips (our code) and business ideas (Gemini, saved)
     ai/tools/               tools Gemini may use (read or propose only), one file per feature, plus Gemini's description of each
                             charts.py, filters.py, layout.py, duplicate.py, sql.py; __init__.py lists them and runs them

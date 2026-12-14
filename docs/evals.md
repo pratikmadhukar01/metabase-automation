@@ -114,6 +114,7 @@ and one that must be refused.
 | 2026-12-10 | gemini-3.5-flash-lite | v1 | 49/51 | First baseline. Failed: guessed a chart for "make it a line chart"; built a chart for a data question |
 | 2026-12-10 | gemini-3.5-flash-lite | v1 | 101/102 runs | After prompt rules and removing ids from replies (each case twice). Still flaky: "make it a line chart" guesses 1 time in 2 |
 | 2026-12-11 | (not run yet) | | | Set grew from 51 to 98 cases (4 for suggestion requests, 4 for big removals, 7 for act, ask or plan) (7 for several changes at once, 3 for charts on a new tab) for query-builder edits, new filters, tabs, text, new charts and dashboards. Old scores are not comparable: re-run when the Gemini quota is back |
+| 2026-12-14 | gemini-3.5-flash-lite | v3 | **82/98 (84%)** | 131 Gemini calls, 584k input tokens (21% from cache), 8.6k output, **$0.16** in total, 4.7 s per case. Weakest: query-builder edits 1/5 (3.2 calls, 15k tokens each), several changes at once 4/8, new charts 5/7. Strong: filters, guardrails, layout, removals, tips, copies all passed. Gemini often adds an extra change (a rename) next to the asked one, which makes a group instead of a single change |
 | (to do) | gemini-3.5-flash-lite | v1 vs v2 vs v3 | | Compare with `--repeat 2` once the Gemini quota allows. Make v2 the default only if it scores at least as well and is cheaper or faster |
 
 Add a row after every run that matters, so the history of the score stays in one place.

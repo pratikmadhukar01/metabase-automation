@@ -9,6 +9,7 @@ A suggestion never changes anything: clicking it sends its prompt to the chat, w
 """
 
 import hashlib
+import json
 import logging
 import re
 import time
@@ -194,6 +195,12 @@ IDEAS_DECLARATION = {
         "required": ["ideas"],
     },
 }
+
+
+def prompt_version() -> str:
+    """ "ideas@" plus a hash of the fixed instructions, like the chat's prompt versions."""
+    fixed = IDEAS_RULES + json.dumps(IDEAS_DECLARATION, sort_keys=True)
+    return "ideas@" + hashlib.sha256(fixed.encode()).hexdigest()[:8]
 
 
 def _slug(text: str) -> str:

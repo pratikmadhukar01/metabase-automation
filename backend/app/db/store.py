@@ -322,6 +322,7 @@ class Store:
         latency_ms: int | None = None,
         usage: JsonDict | None = None,
         kind: str = "chat",
+        trace_ref: str | None = None,
     ) -> int:
         u = usage or {}
         cost = pricing.cost_usd(model, u.get("input_tokens"), u.get("output_tokens"), u.get("cached_tokens"))
@@ -346,9 +347,18 @@ class Store:
                 prompt_version=u.get("prompt_version"),
                 route=u.get("route"),
                 cost_usd=cost,
+                trace_ref=trace_ref,
                 created_at=_dt(),
             )
         ).inserted_primary_key[0]
+
+    def trace_ref(self, trace_id: int | None = None, proposal_id: str | None = None) -> str | None:
+        """The Phoenix trace id of one chat reply, found by its trace id or by the proposal it made."""
+        col = agent_traces.c.id if trace_id is not None else agent_traces.c.proposal_id
+        row = self._one(
+            select(agent_traces.c.trace_ref).where(col == (trace_id if trace_id is not None else proposal_id))
+        )
+        return row[0] if row else None
 
     def set_feedback(self, trace_id: int, user_id: int, value: int | None, note: str | None) -> bool:
         """The user's thumbs on one of their own replies. False when the reply is not theirs."""
@@ -370,11 +380,31 @@ class Store:
         return float(self._one(stmt)[0])
 
     def traces_since(self, seconds: float) -> list[JsonDict]:
-        """Every trace in the window, without the long text columns (for the usage metrics)."""
-        cols = [c for c in agent_traces.c if c.name not in ("message", "reply", "steps")]
+        """Every trace in the window, for the usage metrics: the texts shortened, and with its proposal's kind and
+        status (approved, undone...) and whether its owner approved it in the audit log."""
+        cols = [c for c in agent_traces.c if c.name not in ("message", "reply")]
+        approved = (
+            select(audit_events.c.proposal_id, audit_events.c.user_id)
+            .where(audit_events.c.action == "approved")
+            .distinct()
+            .subquery()
+        )
         rows = self._all(
-            select(*cols, users.c.username)
+            select(
+                *cols,
+                func.substr(agent_traces.c.message, 1, 300).label("message"),
+                func.substr(agent_traces.c.reply, 1, 2000).label("reply"),
+                users.c.username,
+                change_proposals.c.kind.label("change_kind"),
+                change_proposals.c.status.label("change_status"),
+                approved.c.user_id.label("approved_by"),
+            )
             .join(users, users.c.id == agent_traces.c.user_id)
+            .outerjoin(change_proposals, change_proposals.c.id == agent_traces.c.proposal_id)
+            .outerjoin(
+                approved,
+                (approved.c.proposal_id == agent_traces.c.proposal_id) & (approved.c.user_id == agent_traces.c.user_id),
+            )
             .where(agent_traces.c.created_at >= _dt(time.time() - seconds))
             .order_by(agent_traces.c.id)
         )

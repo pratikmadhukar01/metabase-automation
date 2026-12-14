@@ -199,3 +199,18 @@ plan; and a new dashboard's chat starts with a message saying exactly what was b
 Update: as a required field on every change tool, next steps made Gemini stop after the first change of a
 multi-part request (5/5 failed, with the steps asked in the first or the last call). The field was removed from the
 tools; how next steps are made is open again (see the next entry once decided).
+
+### 28. Metrics: our Usage page for the numbers, Phoenix for traces and eval runs
+**Why:** the eval history and run comparisons were written by hand, and nothing showed whether real users got what
+they wanted. The industry pattern is traces + scores + eval datasets in an observability tool.
+**Chosen:** Arize Phoenix, self-hosted (one container, its data in our Postgres; open source, ELv2, free for internal
+use). Langfuse was the first choice, but self-hosted it needs 7 containers and about 16 GB of RAM. Phoenix gets
+every chat as a trace (OpenTelemetry / OpenInference format, so moving to another tool later keeps the code), the
+outcome and thumbs as scores, and every eval run as an experiment compared side by side.
+**The business numbers stay in our Usage page**, from our own database (the source of truth): task success,
+undo / reject rate, ask accuracy, unauthorized changes (must be 0), cost per successful task, P50 / P95, failures by
+type, fallback rate, all split by change type. They come from our approve / undo flow, which is our best quality
+signal, so they are computed where that data lives.
+**Never in the way:** tracing is off without `PHOENIX_URL`; spans are sent in the background and dropped if
+Phoenix is down; scores go through one background thread with a short timeout.
+**Left for later:** an AI judge for reply wording, repeated runs for flakiness (`--repeat` exists), active users.

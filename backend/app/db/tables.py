@@ -118,8 +118,10 @@ agent_traces = Table(
     Column("cost_usd", Float),  # what this request cost (app/core/pricing.py); empty = price unknown
     Column("feedback", SmallInteger),  # the user's thumbs: 1 up, -1 down
     Column("feedback_note", Text),
+    Column("trace_ref", String(32)),  # this chat's trace id in Phoenix (app/core/tracing.py); empty when tracing is off
     _now(),
     Index("ix_traces_created", "created_at"),
+    Index("ix_traces_proposal", "proposal_id"),
 )
 
 # append-only: who did what, when. Never updated or deleted by the app.

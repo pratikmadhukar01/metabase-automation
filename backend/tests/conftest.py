@@ -41,6 +41,8 @@ def _clean_state(monkeypatch):
         "USER_DAILY_BUDGET_USD",
         "APP_DAILY_BUDGET_USD",
         "MODEL_PRICES",
+        "PHOENIX_URL",  # tests never send traces anywhere
+        "PHOENIX_UI_URL",
     ):
         monkeypatch.delenv(key, raising=False)
 

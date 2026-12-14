@@ -17,9 +17,11 @@ import os
 import re
 import time
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, Protocol
 
 from app.ai import contexts, tools
+from app.core import pricing, tracing
 from app.core.types import JsonDict
 from app.integrations import metabase as m
 from app.services.service import ConfirmFirst, Service, ServiceError, public
@@ -289,8 +291,24 @@ class Agent:
             out["reply"] = with_data_note(message, out.get("reply") or "")
             return dict(out, steps=steps, usage=usage)
 
+        model_name = getattr(self.model, "model", None)
+
+        def ask(call: Any, sent: Any) -> Turn:
+            """One Gemini call, traced: what it was sent, what it answered, its tokens and cost."""
+            with tracing.span("gemini", tracing.LLM, {"input.value": sent, "input.mime_type": "application/json"}) as s:
+                turn = call()
+                u = turn.usage or {}
+                cost = pricing.cost_usd(model_name, u.get("input"), u.get("output"), u.get("cached"))
+                tracing.attrs(s, tracing.llm_values(model_name, u, cost))
+                tracing.attrs(
+                    s,
+                    {"output.value": {"text": turn.text, "calls": turn.calls}, "output.mime_type": "application/json"},
+                )
+            return counted(turn)
+
         session = self.model.start(built.system, built.history, built.declarations)
-        turn = counted(session.first())
+        traced = tracing.enabled()  # the whole context is only put together for the trace when someone reads it
+        turn = ask(session.first, {"system": built.system, "history": built.history} if traced else None)
         steps: list[JsonDict] = []  # every tool call, for evals and traces
         prepared: list[JsonDict] = []  # changes Gemini asked for, waiting to be previewed together
         next_steps: list[Any] = []  # next_steps given with the propose calls: what the analyst could do after
@@ -298,7 +316,8 @@ class Agent:
         def preview(text: str | None) -> JsonDict:
             """Preview what was prepared; the reply says what to look at (plus Gemini's own words, e.g. a question)."""
             try:
-                p = service.start_changes(user_id, dashboard_id, prepared, message)
+                with tracing.span("preview", tracing.CHAIN, {"input.value": [i.get("tool") for i in prepared]}):
+                    p = service.start_changes(user_id, dashboard_id, prepared, message)
             except ConfirmFirst as e:  # a big removal: ask the user first (no extra Gemini call)
                 steps.append({"tool": "confirm", "args": {}, "error": None})
                 return done(reply=str(e), proposal=None)
@@ -344,7 +363,13 @@ class Agent:
                            or (tools.wrong_kind(ctx, dashboard_id, args)
                                if call["name"] in ("propose_change", "propose_layout") else None)
                            ) if call["name"] in PROPOSERS and "chart_id" in args else None  # fmt: skip
-                response = {"error": unclear} if unclear else tools.run_tool(ctx, call["name"], args)
+                with tracing.span(
+                    call["name"], tracing.TOOL, {"tool.name": call["name"], "input.value": args if traced else None}
+                ) as ts:
+                    response = {"error": unclear} if unclear else tools.run_tool(ctx, call["name"], args)
+                    tracing.attrs(ts, {"output.value": response if traced else None, "guard": bool(unclear)})
+                    if response.get("error"):  # Gemini is told why, so it can fix it or ask the user
+                        tracing.failed(ts, str(response["error"]))
                 if call["name"] not in PROPOSERS:
                     read_ids.add(args.get("chart_id") or call["name"])  # what Gemini asked to look at
                 if call["name"] in PROPOSERS and "error" not in response:
@@ -377,7 +402,7 @@ class Agent:
                         {"name": r["name"], "response": {"error": e.message}} if r["name"] in PROPOSERS else r
                         for r in results
                     ]
-            turn = counted(session.send_results(results))
+            turn = ask(partial(session.send_results, results), results if traced else None)
         return done(reply="Sorry, I could not work that out. Please try asking in a simpler way.", proposal=None)
 
 
@@ -389,7 +414,7 @@ class Agent:
 _BIG = re.compile(
     r"\b(new dashboard|build|plan|design|from scratch|several|all (the )?charts|every chart|overview|report)\b", re.I
 )
-PLAN_START = "Here is my plan:"
+PLAN_START = contexts.PLAN_START
 
 
 def is_big_request(message: str, last_reply: str | None) -> bool:

@@ -186,6 +186,13 @@
   .kpi span { display: block; font-size: 12px; color: var(--muted); }
   .kpi b { font-size: 20px; font-variant-numeric: tabular-nums; }
   .kpi.warn b { color: var(--bad); }
+  .kpi small { display: block; margin-top: 2px; font-size: 11.5px; color: var(--faint); }
+  .kpi-head { grid-column: 1 / -1; margin: 10px 0 -2px; font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .table-wrap { overflow-x: auto; }
+  .usage-intro { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; }
+  .usage-intro p { flex: 1; margin: 0; color: var(--muted); font-size: 12.5px; }
+  .usage-body .item .quote { overflow-wrap: anywhere; }
+  .usage-body .item .said { color: var(--muted); font-size: 12.5px; margin-top: 4px; overflow-wrap: anywhere; }
   table.metrics { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--line); font-size: 12.5px; font-variant-numeric: tabular-nums; }
   table.metrics th, table.metrics td { padding: 6px 10px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
   table.metrics th:first-child, table.metrics td:first-child { text-align: left; }
@@ -607,37 +614,95 @@ function dismissIdea(i) {
   renderSuggestions();
 }
 /* ---------------------------------------------------------------- usage (admins): cost and quality over time */
-const money = v => v == null ? '-' : '$' + (v < 0.01 && v > 0 ? v.toFixed(4) : v.toFixed(2));
+const money = v => v == null ? '-' : '$' + (v < 0.1 && v > 0 ? v.toFixed(4) : v.toFixed(2));  // small amounts (per chat, per task) keep 4 decimals
 const num = v => v == null ? '-' : Number(v).toLocaleString();
+const pct = v => v == null ? '-' : v + '%';
+/* one row per group: quality first (what matters), then cost, speed and reliability */
+const METRIC_COLS = [
+  ['Requests', r => num(r.requests)],
+  ['Success', r => pct(r.success_pct), 'Changes approved and kept, of the changes that got an answer'],
+  ['Undo', r => pct(r.undo_pct), 'Undone, of approved'],
+  ['Reject', r => pct(r.reject_pct), 'Rejected, of approved + rejected'],
+  ['Ask accuracy', r => pct(r.ask_accuracy_pct), 'Asked when it had to, acted when it could'],
+  ['Cost', r => money(r.cost_usd)],
+  ['Cost / success', r => money(r.cost_per_success_usd), 'Everything spent on chats, per change approved and kept'],
+  ['Cost / chat', r => money(r.cost_per_chat_usd)],
+  ['P50 / P95 s', r => r.p50_seconds + ' / ' + r.p95_seconds, 'Seconds per reply: half are faster than P50, 95 in 100 faster than P95'],
+  ['Errors', r => r.errors + (r.errors ? ` (${r.error_pct}%)` : '')],
+  ['Fallback', r => pct(r.fallback_pct), 'Replies from the backup model'],
+  ['\u{1F44D} / \u{1F44E}', r => num(r.thumbs_up) + ' / ' + num(r.thumbs_down)],
+];
 function metricsTable(rows, first) {
-  const t = el('table', 'metrics'), head = el('tr');
-  [first, 'Requests', 'Cost', 'Cost / chat', 'Tokens / chat', 'Cache hit', 'Avg secs', 'P90 secs', 'Errors', 'Previews', '\u{1F44D}', '\u{1F44E}'].forEach(h => head.appendChild(el('th', '', h)));
+  const wrap = el('div', 'table-wrap'), t = el('table', 'metrics'), head = el('tr');
+  [[first], ...METRIC_COLS].forEach(([h, , tip]) => { const th = el('th', '', h); if (tip) th.title = tip; head.appendChild(th); });
   t.appendChild(head);
   rows.forEach(r => {
-    const tr = el('tr');
-    [r.key, num(r.requests), money(r.cost_usd), money(r.cost_per_chat_usd), num(r.tokens_per_chat), r.cache_hit_pct + '%', r.avg_seconds, r.p90_seconds,
-     r.errors + (r.errors ? ` (${r.error_pct}%)` : ''), num(r.proposals), num(r.thumbs_up), num(r.thumbs_down)].forEach(v => tr.appendChild(el('td', '', String(v))));
+    const tr = el('tr'); tr.appendChild(el('td', '', String(r.key)));
+    METRIC_COLS.forEach(([, f]) => tr.appendChild(el('td', '', String(f(r)))));
     t.appendChild(tr);
   });
-  if (!rows.length) { const tr = el('tr'), td = el('td', '', 'No requests in this period.'); td.colSpan = 12; tr.appendChild(td); t.appendChild(tr); }
-  return t;
+  if (!rows.length) { const tr = el('tr'), td = el('td', '', 'No requests in this period.'); td.colSpan = METRIC_COLS.length + 1; tr.appendChild(td); t.appendChild(tr); }
+  wrap.appendChild(t); return wrap;
+}
+function phoenixLink(m, ref) {
+  if (!m.phoenix_url || !ref) return null;
+  const a = el('a', '', 'Open in Phoenix'); a.href = m.phoenix_url + '/redirects/traces/' + ref; a.target = '_blank'; a.rel = 'noopener';
+  return a;
+}
+function chatList(m, rows) {
+  const list = el('div', 'list'); list.style.padding = '0';
+  rows.slice().reverse().forEach(r => {
+    const d = el('div', 'item'), meta = el('div', 'meta', `${r.user}, ${ago(r.when)}` + (r.status ? `, change ${r.status}` : ''));
+    const link = phoenixLink(m, r.trace_ref); if (link) meta.appendChild(link);
+    d.append(meta, el('div', 'quote', '\u201C' + r.message + '\u201D'), el('div', 'said', r.reply));
+    list.appendChild(d);
+  });
+  return list;
 }
 async function openUsage() {
   $('usagePane').hidden = false; const body = $('usageBody'); body.replaceChildren(el('div', 'empty', 'Loading...'));
   let m; try { m = await api('GET', '/api/admin/metrics?days=' + $('usageDays').value); } catch (e) { body.replaceChildren(el('div', 'empty', e.message)); return; }
   const T = m.total, kpis = el('div', 'kpis');
-  const kpi = (label, value, warn) => { const k = el('div', 'kpi' + (warn ? ' warn' : '')); k.append(el('span', '', label), el('b', '', value)); kpis.appendChild(k); };
-  kpi('Spent today (24 h)', money(m.today.spent_usd) + ' of ' + money(m.today.app_budget_usd), m.today.app_budget_usd && m.today.spent_usd >= 0.8 * m.today.app_budget_usd);
-  kpi('Cost in period', money(T.cost_usd)); kpi('Cost per chat', money(T.cost_per_chat_usd)); kpi('Chats', num(T.chats)); kpi('Ideas calls', num(T.ideas));
-  kpi('Tokens per chat', num(T.tokens_per_chat)); kpi('Cache hit', T.cache_hit_pct + '%'); kpi('Avg / P90 seconds', T.avg_seconds + ' / ' + T.p90_seconds);
-  kpi('Errors', T.errors + ' (' + T.error_pct + '%)', T.error_pct > 5); kpi('Good answers', T.good_pct == null ? 'no votes yet' : T.good_pct + '%', T.good_pct != null && T.good_pct < 70);
+  const head = text => kpis.appendChild(el('div', 'kpi-head', text));
+  const kpi = (label, value, o = {}) => {
+    const k = el('div', 'kpi' + (o.warn ? ' warn' : '')); if (o.tip) k.title = o.tip;
+    k.append(el('span', '', label), el('b', '', value)); if (o.sub) k.appendChild(el('small', '', o.sub)); kpis.appendChild(k);
+  };
+  head('Quality, from real use');
+  kpi('Task success', pct(T.success_pct), { sub: `${num(T.kept)} kept of ${num(T.proposals - T.pending)} answered`, warn: T.success_pct != null && T.success_pct < 70, tip: 'Changes approved and kept (not undone), of the proposals that got an answer' });
+  kpi('Undo rate', pct(T.undo_pct), { sub: `${num(T.undone)} of ${num(T.approved)} approved`, warn: T.undo_pct > 10 });
+  kpi('Reject rate', pct(T.reject_pct), { sub: `${num(T.rejected)} rejected`, warn: T.reject_pct > 25 });
+  kpi('Ask accuracy', pct(T.ask_accuracy_pct), { sub: `${num(T.asked_too_much)} asked too much, ${num(T.acted_too_soon)} acted too soon`, warn: T.ask_accuracy_pct != null && T.ask_accuracy_pct < 80, tip: 'Asked when it had to, acted when it could. Plans and removal checks ask on purpose and are not counted.' });
+  kpi('Good answers', T.good_pct == null ? 'no votes yet' : T.good_pct + '%', { sub: `${num(T.thumbs_up)} \u{1F44D}  ${num(T.thumbs_down)} \u{1F44E}`, warn: T.good_pct != null && T.good_pct < 70 });
+  head('Safety');
+  kpi('Unauthorized changes', num(T.unauthorized), { sub: 'applied without its owner\u2019s Approve; must be 0', warn: T.unauthorized > 0 });
+  head('Cost');
+  kpi('Spent today (24 h)', money(m.today.spent_usd) + ' of ' + money(m.today.app_budget_usd), { warn: m.today.app_budget_usd && m.today.spent_usd >= 0.8 * m.today.app_budget_usd });
+  kpi('Cost in period', money(T.cost_usd), { sub: `${num(T.chats)} chats, ${num(T.ideas)} ideas calls` });
+  kpi('Cost per successful task', money(T.cost_per_success_usd), { tip: 'Everything spent on chats, per change approved and kept' });
+  kpi('Cost per chat', money(T.cost_per_chat_usd), { sub: `${num(T.tokens_per_chat)} tokens, ${T.cache_hit_pct}% cached` });
+  head('Speed and reliability');
+  kpi('P50 / P95 seconds', T.p50_seconds + ' / ' + T.p95_seconds, { warn: T.p95_seconds > 30, tip: 'Half of the replies are faster than P50, 95 in 100 faster than P95' });
+  kpi('Failures', T.errors + ' (' + T.error_pct + '%)', { sub: Object.entries(T.errors_by_type).map(([k, v]) => `${k} ${v}`).join(', ') || 'none', warn: T.error_pct > 5 });
+  kpi('Fallback rate', pct(T.fallback_pct), { sub: `${num(T.fallbacks)} replies from the backup model`, warn: T.fallback_pct > 10 });
   const sec = (title, hint, node) => { body.append(el('h3', '', title)); if (hint) body.appendChild(el('p', 'hint', hint)); body.appendChild(node); };
-  body.replaceChildren(kpis);
+  const intro = el('div', 'usage-intro');
+  intro.appendChild(el('p', '', 'From real use: approvals, undos, rejections and thumbs. Hover a number to see what it means.'));
+  if (m.phoenix_url) { const a = el('a', 'btn quiet small', 'Traces and eval runs in Phoenix'); a.href = m.phoenix_url; a.target = '_blank'; a.rel = 'noopener'; intro.appendChild(a); }
+  body.replaceChildren(intro, kpis);
   if (T.unpriced) body.appendChild(el('p', 'hint', `${T.unpriced} requests used a model with no price set (add it to MODEL_PRICES in .env).`));
+  if (m.unauthorized.length) {
+    const list = el('div', 'list'); list.style.padding = '0';
+    m.unauthorized.forEach(r => list.appendChild(el('div', 'item', `${r.user}, ${ago(r.when)}: change ${r.proposal_id} (trace ${r.id})`)));
+    sec('Changes applied without Approve', 'This should never happen: check the audit log for these.', list);
+  }
+  sec('By change type', 'Which kinds of request go well, and which to improve next.', metricsTable(m.by_change_type, 'Change type'));
   sec('By prompt version', 'Compare a prompt before and after a change: the hash changes whenever its rules or tools change.', metricsTable(m.by_prompt_version, 'Prompt version'));
   sec('By model', 'default = GEMINI_MODEL; strong = GEMINI_MODEL_STRONG for big requests; fallback = used when the first model was busy.', metricsTable(m.by_model, 'Model (route)'));
-  sec('By day', 'See what each cost control changed from the day it was switched on.', metricsTable(m.by_day.slice().reverse(), 'Day'));
+  sec('By day', 'See what each change to the assistant did from the day it went live.', metricsTable(m.by_day.slice().reverse(), 'Day'));
   sec('By user', `Daily budget per user: ${money(m.today.user_budget_usd)} (USER_DAILY_BUDGET_USD).`, metricsTable(m.by_user, 'User'));
+  if (m.acted_too_soon.length) sec('Acted when it should have asked', 'The change was rejected or undone, or the next message corrected it. Each can become an eval case.', chatList(m, m.acted_too_soon));
+  if (m.asked_too_much.length) sec('Asked when it could have acted', 'The user only answered "yes". Each can become an eval case.', chatList(m, m.asked_too_much));
   if (m.bad_replies.length) {
     const list = el('div', 'list'); list.style.padding = '0';
     m.bad_replies.slice().reverse().forEach(r => { const d = el('div', 'item'); d.append(el('div', 'meta', `${r.user}, ${ago(r.when)} (trace ${r.id})`), el('div', '', r.note || '(no note)')); list.appendChild(d); });

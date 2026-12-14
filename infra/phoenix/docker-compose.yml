@@ -1,0 +1,19 @@
+# Arize Phoenix: traces of every assistant chat, scores from real use, and eval runs compared side by side.
+# One container; its data lives in the "phoenix" database of our existing Postgres (bi_postgres).
+#
+#   docker compose -f infra/phoenix/docker-compose.yml up -d     -> http://localhost:6006
+#
+# The database password is in infra/phoenix/.env (never committed). Reachable from this PC only.
+services:
+  phoenix:
+    image: arizephoenix/phoenix:version-22.2.0   # pinned: upgrade on purpose
+    container_name: bi_phoenix
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6006:6006"   # web screens + traces over HTTP (/v1/traces)
+    env_file: .env
+    environment:
+      PHOENIX_TELEMETRY_ENABLED: "false"   # no usage reporting to Arize
+      PHOENIX_ENABLE_AUTH: "false"         # local only (bound to 127.0.0.1); turn on before exposing it
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

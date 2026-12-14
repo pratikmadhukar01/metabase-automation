@@ -17,12 +17,13 @@ from app.changes import bundle as bundles
 from app.changes import dashboard as dashboard_changes
 from app.changes import query as query_changes
 from app.changes import removals
-from app.core import pricing, security
+from app.core import pricing, security, tracing
 from app.core.types import JsonDict, Proposal
 from app.db.store import Store
 from app.integrations import mbql
 from app.integrations import metabase as m
 from app.integrations import shapes
+from app.services import metrics
 
 log = logging.getLogger(__name__)
 
@@ -255,7 +256,11 @@ class Service:
             model_name = getattr(model, "model", None) or os.environ.get("GEMINI_MODEL")
             names = {str((dc.get("card") or {}).get("name") or "").lower() for dc in dash.get("dashcards") or []}
             try:
-                ideas, usage = idea_rules.ask_gemini(model, text, names)
+                with tracing.span("ideas", tracing.LLM, {"metadata": {"dashboard_id": dashboard_id}}) as s:
+                    ideas, usage = idea_rules.ask_gemini(model, text, names)
+                    cost = pricing.cost_usd(model_name, usage.get("input"), usage.get("output"), usage.get("cached"))
+                    tracing.attrs(s, tracing.llm_values(model_name, usage, cost))
+                    tracing.attrs(s, {"output.value": [i["title"] for i in ideas], "user.id": str(user_id)})
             except Exception as e:  # quota, timeout, a bad reply: ideas are optional, the dashboard works on
                 log.warning("ideas for dashboard %s failed: %s: %s", dashboard_id, type(e).__name__, e)
                 self.store.save_trace(
@@ -610,6 +615,7 @@ class Service:
         p["decided_at"] = time.time()
         self.store.update_proposal(p)
         self.store.audit(status, p["user_id"], p["dashboard_id"], p["id"])
+        self._score_outcome(p, status)
         log.info("%s proposal=%s user=%s dashboard=%s", status, p["id"], p["user_id"], p["dashboard_id"])
 
     def reject(self, user_id: int, proposal_id: str) -> Proposal:
@@ -645,6 +651,7 @@ class Service:
         self.store.update_proposal(p)
         self._save_next_steps(p)
         self.store.audit("approved", user_id, p["dashboard_id"], p["id"], {"backup_id": out.get("backup_id")})
+        self._score_outcome(p, "approved")
         log.info(
             "approved proposal=%s user=%s dashboard=%s backup=%s",
             p["id"],
@@ -711,8 +718,16 @@ class Service:
         p["decided_at"] = time.time()
         self.store.update_proposal(p)
         self.store.audit("undone", user_id, p["dashboard_id"], p["id"])
+        self._score_outcome(p, "undone")
         log.info("undone proposal=%s user=%s dashboard=%s", p["id"], user_id, p["dashboard_id"])
         return p
+
+    def _score_outcome(self, p: Proposal, status: str) -> None:
+        """What happened to the change, on its chat's trace in Phoenix: 1 = approved and kept, 0 = anything else.
+        Undo later replaces "approved" with "undone"."""
+        if tracing.enabled():
+            ref = self.store.trace_ref(proposal_id=p["id"])
+            tracing.score(ref, "outcome", status, 1.0 if status == "approved" else 0.0, p.get("kind"))
 
     def charts(self, user_id: int, dashboard_id: int) -> list[JsonDict]:
         """The charts on one of the user's dashboards (for the page's suggestions)."""
@@ -756,21 +771,26 @@ class Service:
         self.store.rate_add("chat", user_id)
         self.store.add_message(user_id, dashboard_id, "user", message)
         started = time.time()
-        result = agent.handle(self, user_id, dashboard_id, message)
+        with tracing.span("chat", tracing.AGENT, {"input.value": message}) as root:
+            result = agent.handle(self, user_id, dashboard_id, message)
+            p = result.get("proposal")
+            outcome = "error" if result.get("error") else "proposal" if p else "answer"
+            if tracing.enabled():
+                self._trace_chat(root, user_id, dashboard_id, result, outcome)
         self.store.add_message(user_id, dashboard_id, "assistant", result["reply"])
-        p = result.get("proposal")
         trace_id = self.store.save_trace(
             user_id,
             dashboard_id,
             message,
             result["reply"],
             result.get("steps"),
-            "error" if result.get("error") else "proposal" if p else "answer",
+            outcome,
             model=result.get("model"),
             proposal_id=p["id"] if p else None,
             error=result.get("error"),
             latency_ms=int((time.time() - started) * 1000),
             usage=result.get("usage"),
+            trace_ref=tracing.ref(root),
         )
         usage = result.get("usage") or {}
         log.info(  # never the message text: only its size and what happened
@@ -790,6 +810,26 @@ class Service:
             "proposal": public(result["proposal"]) if result.get("proposal") else None,
             "trace_id": trace_id,
         }
+
+    def _trace_chat(self, root: Any, user_id: int, dashboard_id: int, result: JsonDict, outcome: str) -> None:
+        """The chat's summary on its trace: who, which dashboard, what came of it, tokens and cost."""
+        u, p = result.get("usage") or {}, result.get("proposal") or {}
+        tokens = {"input": u.get("input_tokens"), "output": u.get("output_tokens"), "cached": u.get("cached_tokens")}
+        cost = pricing.cost_usd(result.get("model"), tokens["input"], tokens["output"], tokens["cached"])
+        user = self.store.get_user(user_id) or {}
+        tracing.attrs(root, dict(tracing.llm_values(result.get("model"), tokens, cost), **{
+            "output.value": result["reply"],
+            "session.id": f"{user.get('username', user_id)} / dashboard {dashboard_id}",  # one chat = one session
+            "user.id": user.get("username") or str(user_id),
+            "tag.tags": [t for t in (outcome, p.get("kind"), u.get("route"), u.get("prompt_version")) if t],
+            "metadata": {
+                "dashboard_id": dashboard_id, "outcome": outcome, "change_type": p.get("kind"),
+                "proposal_id": p.get("id"), "prompt_version": u.get("prompt_version"), "route": u.get("route"),
+                "model_calls": u.get("model_calls"), "cost_usd": cost, "tools": [x["tool"] for x in result.get("steps") or []],
+            },
+        }))  # fmt: skip
+        if result.get("error"):
+            tracing.failed(root, result["error"])
 
     # ---------- cost controls, feedback and usage metrics ----------
     def check_budget(self, user_id: int) -> None:
@@ -814,13 +854,18 @@ class Service:
         note = (note or "").strip()[:500] or None
         if not self.store.set_feedback(trace_id, user_id, value or None, note if value == -1 else None):
             raise ServiceError(404, "Reply not found.")
+        if tracing.enabled():  # the thumbs also go on the reply's trace in Phoenix
+            label = {1: "good", -1: "bad", 0: "cleared"}[value]
+            score = {1: 1.0, -1: 0.0, 0: None}[value]
+            tracing.score(self.store.trace_ref(trace_id=trace_id), "user_feedback", label, score, note)
 
     def is_admin(self, user: JsonDict) -> bool:
         admins = {u.strip() for u in (os.environ.get("ADMIN_USERS") or "").split(",") if u.strip()}
         return user.get("username") in admins
 
     def metrics(self, user: JsonDict, days: int = 30) -> JsonDict:
-        """Cost and quality of the assistant: totals, per day, per prompt version, per model and per user."""
+        """Quality, safety, cost and speed of the assistant (app/services/metrics.py says what each number means):
+        totals, then split by change type, prompt version, model, day and user."""
         if not self.is_admin(user):
             raise ServiceError(403, "Only admins (ADMIN_USERS in .env) can see usage.")
         days = max(1, min(int(days), 365))
@@ -833,69 +878,34 @@ class Service:
             r["kind"] = r.get("kind") or "chat"
             r["prompt_version"] = r.get("prompt_version") or r.get("context_version") or "unknown"
             r["route"] = r.get("route") or "default"
-
-        def group(items: list[JsonDict]) -> JsonDict:
-            chats = [r for r in items if r["kind"] == "chat"]
-            n = len(items)
-            inp = sum(r["input_tokens"] or 0 for r in items)
-            cached = sum(r["cached_tokens"] or 0 for r in items)
-            cost = sum(r["cost_usd"] or 0 for r in items)
-            lat = sorted(r["latency_ms"] for r in chats if r["latency_ms"] is not None)
-            up = sum(r["feedback"] == 1 for r in items)
-            down = sum(r["feedback"] == -1 for r in items)
-            return {
-                "requests": n,
-                "chats": len(chats),
-                "ideas": n - len(chats),
-                "model_calls": sum(r["model_calls"] or 0 for r in items),
-                "input_tokens": inp,
-                "output_tokens": sum(r["output_tokens"] or 0 for r in items),
-                "cached_tokens": cached,
-                "cache_hit_pct": round(100 * cached / inp, 1) if inp else 0,
-                "cost_usd": round(cost, 4),
-                "cost_per_chat_usd": (  # only chats with a known price, so unknown ones do not pull it down
-                    round(sum(r["cost_usd"] for r in priced) / len(priced), 5)
-                    if (priced := [r for r in chats if r["cost_usd"] is not None])
-                    else None
-                ),
-                "tokens_per_chat": (
-                    round(sum((r["input_tokens"] or 0) + (r["output_tokens"] or 0) for r in chats) / len(chats))
-                    if chats
-                    else 0
-                ),
-                "avg_seconds": round(sum(lat) / len(lat) / 1000, 1) if lat else 0,
-                "p90_seconds": round(lat[int(0.9 * (len(lat) - 1))] / 1000, 1) if lat else 0,
-                "errors": sum(r["outcome"] == "error" for r in items),
-                "error_pct": round(100 * sum(r["outcome"] == "error" for r in items) / n, 1) if n else 0,
-                "proposals": sum(r["outcome"] == "proposal" for r in chats),
-                "thumbs_up": up,
-                "thumbs_down": down,
-                "good_pct": round(100 * up / (up + down), 1) if up + down else None,
-                "unpriced": sum(r["cost_usd"] is None for r in items),
-            }
-
-        def by(key: Any) -> list[JsonDict]:
-            out: dict[str, list[JsonDict]] = {}
-            for r in rows:
-                out.setdefault(str(key(r)), []).append(r)
-            return [dict(group(v), key=k) for k, v in sorted(out.items())]
-
+        metrics.mark_turns(rows)
+        chats = [r for r in rows if r["kind"] == "chat"]
         day = lambda r: time.strftime("%Y-%m-%d", time.localtime(r["created_at"]))  # noqa: E731
         return {
             "days": days,
-            "total": group(rows),
+            "total": metrics.group(rows),
             "today": {
                 "spent_usd": round(self.store.spent(DAY), 4),
                 "app_budget_usd": budget("APP_DAILY_BUDGET_USD", 5.00),
                 "user_budget_usd": budget("USER_DAILY_BUDGET_USD", 0.50),
             },
-            "by_day": by(day),
-            "by_prompt_version": by(lambda r: r["prompt_version"]),
-            "by_model": by(lambda r: f'{r["model"] or "?"} ({r["route"]})'),
-            "by_user": by(lambda r: r["username"]),
+            "by_change_type": metrics.split(chats, metrics.change_type),
+            "by_prompt_version": metrics.split(rows, lambda r: r["prompt_version"]),
+            "by_model": metrics.split(rows, lambda r: f'{r["model"] or "?"} ({r["route"]})'),
+            "by_day": metrics.split(rows, day),
+            "by_user": metrics.split(rows, lambda r: r["username"]),
             "bad_replies": [
                 {"id": r["id"], "when": r["created_at"], "user": r["username"], "note": r["feedback_note"]}
                 for r in rows
                 if r["feedback"] == -1
             ][-20:],
+            "asked_too_much": metrics.examples(chats, "asked_too_much"),
+            "acted_too_soon": metrics.examples(chats, "acted_too_soon"),
+            "unauthorized": [
+                {"id": r["id"], "when": r["created_at"], "user": r["username"], "proposal_id": r["proposal_id"]}
+                for r in chats
+                if r.get("change_status") in ("applied", "undone") and r.get("approved_by") is None
+            ],
+            "phoenix_url": (os.environ.get("PHOENIX_UI_URL") or os.environ.get("PHOENIX_URL") or "").rstrip("/")
+            or None,
         }

@@ -10,3 +10,6 @@ sqlglot==30.40.0
 SQLAlchemy==2.1.10
 alembic==1.20.1
 psycopg[binary]==3.3.10
+# traces to Phoenix (app/core/tracing.py; off unless PHOENIX_URL is set)
+opentelemetry-sdk==1.46.1
+opentelemetry-exporter-otlp-proto-http==1.46.1

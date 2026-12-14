@@ -392,6 +392,7 @@ def _snapshot(dash: JsonDict, dashboard_id: int) -> tuple[str, list[JsonDict]]:
 
 
 RECENT_HEADER = "RECENT CHANGES (newest first)\n"
+PLAN_START = "Here is my plan:"  # how a plan reply starts (the rules below); its "yes" builds it
 
 
 def recent_block(system: str) -> str:

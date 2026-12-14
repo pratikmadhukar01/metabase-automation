@@ -20,7 +20,7 @@ from pydantic import BaseModel
 from starlette.middleware.sessions import SessionMiddleware
 
 from app.ai import agent
-from app.core import config
+from app.core import config, tracing
 from app.core.logs import request_id, setup_logging
 from app.core.types import JsonDict
 from app.db.store import Store
@@ -47,9 +47,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 log.exception("cleanup failed")
             await asyncio.sleep(600)
 
+    tracing.setup()  # traces to Phoenix when PHOENIX_URL is set in .env; off otherwise
     task = asyncio.create_task(cleanup_loop())
     yield
     task.cancel()
+    tracing.shutdown()  # send what is still waiting
 
 
 app = FastAPI(lifespan=lifespan)

@@ -207,7 +207,7 @@ why (route), and the user's thumbs (good / not helpful, with an optional note).
 
 | Setting in .env | Default | What it does |
 |---|---|---|
-| `ADMIN_USERS` | (none) | Usernames that see the **Usage** page: cost, tokens, cache hit, speed, errors, thumbs; per prompt version, model, day and user |
+| `ADMIN_USERS` | (none) | Usernames that see the **Usage** page: quality, safety, cost and speed (below); per change type, prompt version, model, day and user |
 | `USER_DAILY_BUDGET_USD` | 0.50 | A user who spent this in the last 24 hours is stopped before Gemini is called (0 = no limit) |
 | `APP_DAILY_BUDGET_USD` | 5.00 | The same for everyone together |
 | `GEMINI_MODEL_STRONG` | (none) | A stronger model for big requests (a new dashboard, a plan, many changes); chosen by our code, no extra AI call |
@@ -216,6 +216,37 @@ why (route), and the user's thumbs (good / not helpful, with an optional note).
 
 Prompt caching: the fixed rules come first and are the same for every user, so Gemini caches them automatically
 (no extra setup or storage cost); the Usage page shows the cache hit rate. Eval reports show the cost per category.
+
+### What the Usage page measures
+From what the app already saves (no AI calls). Definitions: `app/services/metrics.py`.
+
+| Group | Metric | Meaning |
+|---|---|---|
+| Quality | Task success | Changes approved and kept (not undone), of the proposals that got an answer |
+| | Undo / reject rate | Undone of approved; rejected of approved + rejected |
+| | Ask accuracy | Asked when it had to, acted when it could. Mistakes: **asked too much** (the user only said "yes") and **acted too soon** (rejected, undone, or corrected by the next message). Plans and removal checks ask on purpose |
+| | Good answers | 👍 of all thumbs |
+| Safety | Unauthorized changes | Applied without the owner's Approve in the audit log. **Must be 0** |
+| Cost | Cost per successful task | Everything spent on chats, per change kept |
+| Speed and reliability | P50 / P95 seconds, failures by type (quota, busy, timeout, metabase), fallback rate | |
+
+Every metric is also split by **change type** (chart, SQL, filter, tabs, new dashboard, several changes...), so you
+see what to improve next. The page lists the chats where it asked too much or acted too soon: each can become an eval case.
+
+## Traces and eval runs in Phoenix
+[Arize Phoenix](https://arize.com/docs/phoenix) (open source, self-hosted) shows each chat step by step: what Gemini
+was sent, each Gemini call (tokens, cost), each tool and its result, the preview, and the outcome. Eval runs are
+stored there as experiments, to compare side by side.
+```
+docker compose -f infra/phoenix/docker-compose.yml up -d     # one container, http://localhost:6006
+```
+It keeps its data in a `phoenix` database in the same Postgres (its password: `infra/phoenix/.env`, not committed).
+Set `PHOENIX_URL=http://127.0.0.1:6006` in `.env` to turn tracing on; empty = off, the app works the same.
+- Each chat is one trace (project `dashboard-assistant`), in a session per user and dashboard.
+- Scores are added to the trace later: `outcome` (approved / undone / rejected / expired...) and `user_feedback` (👍 / 👎).
+- Sending never slows or breaks a chat: spans go in the background, and are dropped if Phoenix is down.
+- The Usage page links to Phoenix, and from its example chats to their traces.
+- Our database stays the source of truth: the Usage page reads it, not Phoenix.
 
 ## When Gemini is busy, out of quota or slow
 One chat message waits at most `GEMINI_TIMEOUT` seconds (default 45) for Gemini, retries included.
@@ -246,6 +277,8 @@ python evals/run_evals.py                 # all cases (~6 min)
 python evals/run_evals.py --only sql,guard --repeat 3
 python evals/run_evals.py --model <another-gemini-model>   # compare models
 ```
+After each run it prints why runs failed (by type), behaviour scores and what changed since the last run; with
+`PHOENIX_URL` set, the run is also an experiment in Phoenix (`evals/phoenix_upload.py` uploads saved runs).
 Run it before any change to the prompt, the tools or the model. Do not let the score drop. Details: [docs/evals.md](../docs/evals.md).
 Results are saved in `evals/results/` (not committed).
 
@@ -282,6 +315,8 @@ backend/
     ai/agent.py             the Gemini loop: Gemini picks tools, our backend runs them; removes ids from replies; records every step
     ai/contexts.py          what Gemini is sent, versioned (v1, v2, v3)
     core/pricing.py         what Gemini costs: the price of every request
+    core/tracing.py         traces and scores to Phoenix (off unless PHOENIX_URL is set)
+    services/metrics.py     the Usage page's numbers: task success, undo / reject, ask accuracy, cost per success...
     ai/ideas.py             suggestions when a dashboard opens: tips (our code) and business ideas (Gemini, saved)
     ai/tools/               tools Gemini may use (read or propose only), one file per feature, plus Gemini's description of each
                             charts.py, filters.py, layout.py, duplicate.py, sql.py; __init__.py lists them and runs them
@@ -296,6 +331,8 @@ backend/
   scripts/                  one-off tools: seed (users), import_sqlite (one-time copy), check_sql_charts (read-only)
   migrations/, alembic.ini  database migrations (python -m alembic upgrade head)
   tests/                    tests (python -m pytest), all with a fake Metabase
-  evals/                    Gemini eval set: cases.json, fake_metabase.py, run_evals.py
+  evals/                    Gemini eval set: cases.json, fake_metabase.py, run_evals.py, report.py (failure types,
+                            behaviour scores, comparison), phoenix_upload.py (runs as Phoenix experiments)
+infra/phoenix/              Phoenix (traces and evals), one container: docker compose up -d
   pyproject.toml, .flake8, requirements-dev.txt   code style, type check and developer tools
 ```

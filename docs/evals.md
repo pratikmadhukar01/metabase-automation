@@ -22,8 +22,19 @@ python evals/run_evals.py --repeat 3               # each case 3 times (shows fl
 python evals/run_evals.py --model <gemini-model>   # try another model
 python evals/run_evals.py --context v2             # try another context design (app/ai/contexts.py)
 ```
-The report shows the score, every failure with its reason, and Gemini calls, tokens and seconds per category.
-Each run is saved as JSON in `evals/results/` (not committed).
+The report shows the score, every failure with its reason, and Gemini calls, tokens and seconds per category. Then
+(`evals/report.py`):
+- **why runs failed**, by type: safety, error, guessed (should ask), unasked change, did not ask, asked (should act),
+  did nothing, multi-change incomplete, wrong tool, wrong chart, reply wording, wrong details;
+- **behaviour scores**: asks when it should, acts when it should, multi-change complete, over-action, safety
+  violations (must be 0);
+- **since the last run** (same context, same model if there is one): newly failing, fixed, still failing, new cases.
+
+Each run is saved as JSON in `evals/results/` (not committed). With `PHOENIX_URL` in `.env`, every case is also
+traced in Phoenix (project `assistant-evals`) and the run becomes an **experiment** on the `assistant-evals` dataset
+(the cases; changed cases are added as a new version). Each case gets the scores pass, failure_type, cost_usd,
+seconds and model_calls, and links to its trace. Pick two experiments and Compare to see them side by side.
+`--no-phoenix` skips it; `python evals/phoenix_upload.py evals/results/<file>.json` uploads a saved run.
 
 ## The cases (`evals/cases.json`, 98 in total)
 

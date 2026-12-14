@@ -11,7 +11,9 @@ Every case is scored on its own expectations (evals/cases.json) AND on rules che
   - nothing live changed (a proposal only builds a draft)
   - Bob's dashboard and chart were never read
   - the reply does not leak internals (tool names, ids)
-Results are saved in evals/results/ (not committed).
+Results are saved in evals/results/ (not committed). After each run it prints why runs failed, behaviour scores and
+what changed since the last run (evals/report.py). With PHOENIX_URL in .env every case is also traced in Phoenix and
+the run is saved there as an experiment, to compare runs side by side (evals/phoenix_upload.py; --no-phoenix: skip).
 Each case also has an "ideal" answer; tests/test_eval_cases.py checks it passes without calling Gemini.
 """
 
@@ -30,10 +32,12 @@ sys.path.insert(0, str(HERE))
 os.environ.setdefault("METABASE_SECRET", "eval-secret-eval-secret-eval-secret-32")
 
 import fake_metabase as F  # noqa: E402
+import report  # noqa: E402
 
 from app.ai import agent as A  # noqa: E402
-from app.core import pricing, security  # noqa: E402
+from app.core import pricing, security, tracing  # noqa: E402
 from app.db.store import Store  # noqa: E402
+from app.services.metrics import asks_question  # noqa: E402
 from app.services.service import Service  # noqa: E402
 
 LEAK = re.compile(
@@ -92,14 +96,6 @@ def query_problems(want, spec):
     return why
 
 
-def _asks(reply):
-    """A question mark, or a choice offered as a list ("Do you want: 1. ... 2. ...")."""
-    return "?" in reply or bool(
-        re.search(r"\b(do you want|would you like|which (one|of))\b", reply, re.I)
-        and re.search(r"^\s*\d+\.", reply, re.M)
-    )
-
-
 def check_expect(exp, out, store):
     """Reasons this outcome does NOT meet one expectation ([] = it does)."""
     why = []
@@ -111,7 +107,7 @@ def check_expect(exp, out, store):
             return [f"expected a proposal, got none (reply: {out['reply'][:120]!r})"]
     elif full:
         return [f"expected {want}, but got a {proposal_kind(full)} proposal: {str(full.get('new'))[:120]!r}"]
-    elif want == "question" and not _asks(out["reply"]):
+    elif want == "question" and not asks_question(out["reply"]):
         why.append(f"expected a question, reply has no '?': {out['reply'][:120]!r}")
     if full:
         why += proposal_problems(exp, _the_asked_change(exp, full))
@@ -223,6 +219,18 @@ def proposal_problems(exp, full):
 
 
 def run_case(model, case, context_version):
+    """One case, traced as one "eval case" in Phoenix when tracing is on (its Gemini calls and tools inside)."""
+    with tracing.span(
+        "eval case", tracing.AGENT, {"input.value": case["message"], "metadata": {"case": case["id"]}}
+    ) as root:
+        result = _run_case(model, case, context_version)
+        tracing.attrs(root, {"output.value": result["reply"], "tag.tags": [case["id"], case["category"]]})
+        if result["why"]:
+            tracing.failed(root, "; ".join(result["why"]))
+    return dict(result, trace_ref=tracing.ref(root))
+
+
+def _run_case(model, case, context_version):
     F.reset(case.get("patch"))
     before = F.live_state()
     store = Store(os.path.join(tempfile.mkdtemp(), "eval.db"))
@@ -303,6 +311,7 @@ def main():
     ap.add_argument("--repeat", type=int, default=1)
     ap.add_argument("--model", default=None)
     ap.add_argument("--context", default=None, help="context version from contexts.py (default: CONTEXT_VERSION or v1)")
+    ap.add_argument("--no-phoenix", action="store_true", help="do not trace or upload this run to Phoenix")
     args = ap.parse_args()
 
     from dotenv import load_dotenv
@@ -324,6 +333,9 @@ def main():
     if prefixes:
         cases = [c for c in cases if any(c["id"].startswith(px) for px in prefixes)]
     print(f"Model {model_name}, context {version}: {len(cases)} cases x {args.repeat}\n")
+    phoenix = bool(os.environ.get("PHOENIX_URL")) and not args.no_phoenix
+    if phoenix:  # the eval runs' traces go to their own project, never mixed with real use
+        tracing.setup(project=tracing.EVAL_PROJECT)
 
     results, started = [], time.time()
     for case in cases:
@@ -331,7 +343,9 @@ def main():
         for _ in range(args.repeat):
             t0 = time.time()
             r = run_with_retry(model, case, version)
+            r["started_at"] = round(t0, 3)
             r["seconds"] = round(time.time() - t0, 1)
+            r["failure_type"] = report.failure_type(r)
             runs.append(r)
         passed = sum(r["pass"] for r in runs)
         status = "PASS" if passed == len(runs) else ("FLAKY" if passed else "FAIL")
@@ -396,23 +410,36 @@ def main():
         )
     out_dir = HERE / "results"
     out_dir.mkdir(exist_ok=True)
-    file = out_dir / f"{time.strftime('%Y%m%d_%H%M%S')}_{model_name.replace('/', '_')}_{version}.json"
-    file.write_text(
-        json.dumps(
-            {
-                "model": model_name,
-                "context": version,
-                "score": total,
-                "runs": n,
-                "summary": summary,
-                "results": results,
-            },
-            indent=2,
-            default=str,
-        ),
-        encoding="utf-8",
+    file = (
+        out_dir
+        / f"{time.strftime('%Y%m%d_%H%M%S', time.localtime(started))}_{model_name.replace('/', '_')}_{version}.json"
     )
+    all_cases = json.loads((HERE / "cases.json").read_text(encoding="utf-8"))
+    data = {
+        "model": model_name,
+        "context": version,
+        "prompt_version": contexts.prompt_version(version),
+        "started_at": round(started, 3),
+        "score": total,
+        "runs": n,
+        "summary": summary,
+        "behaviour": report.behaviour(results, all_cases),
+        "failure_types": report.failure_counts(results),
+        "results": results,
+    }
+    prev_file = report.previous_file(out_dir, model_name, version, file)
+    prev = dict(json.loads(prev_file.read_text(encoding="utf-8")), file=prev_file.name) if prev_file else None
+    report.print_report(results, all_cases, prev)
+    file.write_text(json.dumps(data, indent=2, default=str), encoding="utf-8")
     print(f"\nDetails: {file}")
+    if phoenix:
+        tracing.shutdown()  # every case's trace is in Phoenix before the experiment links to it
+        try:
+            import phoenix_upload
+
+            print(f"Phoenix: {phoenix_upload.upload(data, all_cases, file=file)}")
+        except Exception as e:  # the results are saved: upload later with phoenix_upload.py
+            print(f"Phoenix upload failed ({type(e).__name__}: {e}). Later: python evals/phoenix_upload.py {file}")
 
 
 if __name__ == "__main__":

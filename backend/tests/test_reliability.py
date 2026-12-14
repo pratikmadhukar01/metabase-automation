@@ -90,7 +90,7 @@ def test_no_call_is_made_after_the_deadline(slept):
 
 
 def test_no_retry_when_there_is_not_enough_time_left(slept):
-    s, client = session([busy(), OK], turn_seconds=4)  # waiting 2 s + 3 s margin does not fit
+    s, client = session([busy(), OK], turn_seconds=11)  # waiting 2 s leaves under 10 s: no retry
     with pytest.raises(ModelBusy):
         s.first()
     assert slept == []
@@ -129,3 +129,12 @@ def test_the_user_gets_a_clear_message_and_the_trace_keeps_the_kind(
     assert words in out["reply"] and out["proposal"] is None
     trace = store.traces(1)[0]
     assert trace["outcome"] == "error" and trace["error"].startswith(f"{kind}:")
+
+
+def test_gemini_is_never_sent_a_deadline_under_its_10_second_minimum(slept):
+    s, client = session([OK], turn_seconds=9)  # Gemini would refuse a 9 s deadline with 400 INVALID_ARGUMENT
+    with pytest.raises(ModelTimeout):
+        s.first()
+    assert client.timeouts == []
+    s, client = session([busy(), OK], turn_seconds=14)  # 2 s wait leaves 12 s: a retry still gets at least 10 s
+    assert s.first() and all(t >= 10_000 for t in client.timeouts)

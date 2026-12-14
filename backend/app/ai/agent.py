@@ -28,6 +28,7 @@ log = logging.getLogger(__name__)
 
 MAX_STEPS = 6  # most tool round-trips for one message
 TURN_SECONDS = 45  # most time one chat message may wait for Gemini, retries included (GEMINI_TIMEOUT in .env)
+MIN_CALL_SECONDS = 10  # Gemini refuses a request deadline shorter than 10 s (400 INVALID_ARGUMENT)
 RETRY_DELAYS = (2, 5)  # seconds to wait before each retry when Gemini is busy or slow
 
 
@@ -145,7 +146,7 @@ class GeminiSession:
         """One call to Gemini, never past the deadline. Busy or slow answers are retried while time is left."""
         for attempt in range(len(RETRY_DELAYS) + 1):
             left = self.deadline - time.monotonic()
-            if left < 1:
+            if left < MIN_CALL_SECONDS:  # too little time for a call Gemini accepts: give up (the fallback may answer)
                 raise ModelTimeout(f"no time left for Gemini (attempt {attempt + 1})")
             config = self.config.model_copy(update={"http_options": self.t.HttpOptions(timeout=int(left * 1000))})
             try:
@@ -158,7 +159,7 @@ class GeminiSession:
                     raise
                 retryable = isinstance(err, (ModelBusy, ModelTimeout)) and attempt < len(RETRY_DELAYS)
                 wait = RETRY_DELAYS[attempt] if retryable else 0
-                if not retryable or self.deadline - time.monotonic() < wait + 3:
+                if not retryable or self.deadline - time.monotonic() < wait + MIN_CALL_SECONDS:
                     raise err from e
                 log.info("Gemini %s, retrying in %ss: %s", err.kind, wait, err)
                 time.sleep(wait)

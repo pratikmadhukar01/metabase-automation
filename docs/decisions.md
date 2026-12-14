@@ -172,3 +172,8 @@ Second pass (12/16 after the first fixes): a guess is now refused in code and se
 to "it" / "this one" when no chart is named now or earlier in the chat, and a new filter on a column the user never
 mentioned. "90days" inside the unit is read as last 90 days. The eval counts "Do you want: 1. ... 2. ..." as a
 question.
+
+### 25. Renaming tabs and filters
+A user asked to rename tabs; with no tool for it Gemini renamed a chart instead. Now `propose_rename` renames tabs
+and filters (several at once; a tab may be named by position), previewed and undone like other dashboard edits. In
+code, a chart title change is sent back to Gemini when the user is talking about tabs or filters and names no chart.

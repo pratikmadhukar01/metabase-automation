@@ -302,9 +302,12 @@ def test_maximize_every_chart_on_both_tabs(svc, store, mb, alice):
 
 
 # ---------------------------------------------------------------- guesses are refused; Gemini must ask
-def test_it_with_no_chart_named_is_sent_back_to_ask(svc, store, mb, alice):
+@pytest.mark.parametrize("version", ["v1", "v2", "v3"])
+def test_it_with_no_chart_named_is_sent_back_to_ask(svc, store, mb, alice, version):
     guess = calls(("propose_change", {"chart_id": 41, "field": "display", "new_value": "line"}))
-    out, model = run_agent(svc, store, alice, 4, [guess, Turn(text="Which chart do you mean?")], "make it a line chart")
+    out, model = run_agent(
+        svc, store, alice, 4, [guess, Turn(text="Which chart do you mean?")], "make it a line chart", version
+    )
     assert out["proposal"] is None and "which chart" in model.results[0][0]["response"]["error"].lower()
 
 
@@ -325,9 +328,34 @@ def test_it_after_the_chart_was_named_in_the_chat_is_fine(svc, store, mb, alice)
     assert out["proposal"] is not None
 
 
-def test_a_filter_the_user_never_mentioned_is_sent_back_to_ask(svc, store, mb, alice):
+@pytest.mark.parametrize("version", ["v1", "v2", "v3"])
+def test_a_filter_the_user_never_mentioned_is_sent_back_to_ask(svc, store, mb, alice, version):
     guess = calls(("propose_add_filter", {"column": "payment_mode", "label": "Payment mode"}))
-    out, model = run_agent(svc, store, alice, 4, [guess, Turn(text="Filter on what?")], "add a filter")
+    out, model = run_agent(svc, store, alice, 4, [guess, Turn(text="Filter on what?")], "add a filter", version)
     assert out["proposal"] is None and "what to filter by" in model.results[0][0]["response"]["error"]
     ok = calls(("propose_add_filter", {"column": "payment_mode", "label": "Payment mode"}))
     assert run_agent(svc, store, alice, 4, [ok], "add a filter for payment type")[0]["proposal"] is not None
+
+
+@pytest.mark.parametrize("version", ["v1", "v2", "v3"])
+def test_renaming_a_chart_when_the_tabs_were_asked_is_sent_back(svc, store, mb, alice, version):
+    """The real chat: "can you rename the tabs?" -> "which?" -> "first should be First Tab ..." -> renamed a chart."""
+    mb.dashboards[4]["tabs"] = [{"id": 7, "name": "Tab 1", "position": 0}, {"id": 8, "name": "Tab 2", "position": 1}]
+    for dc in mb.dashboards[4]["dashcards"]:
+        dc["dashboard_tab_id"] = 7
+    store.add_message(alice, 4, "user", "can you remane the tabs?")
+    store.add_message(alice, 4, "assistant", "Which tab would you like to rename, and what should the new name be?")
+    wrong = calls(("propose_change", {"chart_id": 41, "field": "name", "new_value": "First Tab"}))
+    right = calls(("propose_rename", {"renames": [{"what": "tab", "name": "1", "new_name": "First Tab"},
+                                                  {"what": "tab", "name": "2", "new_name": "Second Tab"}]}))  # fmt: skip
+    out, model = run_agent(
+        svc, store, alice, 4, [wrong, right], "first should be First Tab second should be Second Tab", version
+    )
+    assert "not chart titles" in model.results[0][0]["response"]["error"]
+    assert out["proposal"]["edit"]["type"] == "rename" and mb.cards[41]["name"] == "Revenue"
+
+
+def test_a_chart_named_in_the_message_can_still_be_renamed_near_tab_talk(svc, store, mb, alice):
+    change = calls(("propose_change", {"chart_id": 41, "field": "name", "new_value": "Sales"}))
+    out, _ = run_agent(svc, store, alice, 4, [change], "rename Revenue to Sales, it is on the first tab")
+    assert out["proposal"] is not None

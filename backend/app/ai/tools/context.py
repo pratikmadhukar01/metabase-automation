@@ -19,6 +19,7 @@ class Context:
         self._dash: dict[int, JsonDict] = {}
         self.said = ""  # the user's message now ("" outside a chat: no guess checks then)
         self.earlier = ""  # the chat before it and recent changes: what "it" can point to
+        self.last_turn = ""  # just the previous question and answer ("rename the tabs?" -> "which ones?")
 
     def dashboard(self, dashboard_id: int) -> JsonDict:
         if dashboard_id not in self._dash:
@@ -78,6 +79,24 @@ def unclear_chart(ctx: "Context", dashboard_id: int, chart_id: Any) -> str | Non
         return None
     names = ", ".join(f'"{c["name"]}"' for c in list(charts.values())[:8])
     return f"The user did not say which chart they mean. Do not guess: ask them which one ({names})."
+
+
+_TAB_OR_FILTER = re.compile(r"\b(tabs?|filters?)\b", re.I)
+_ABOUT_CHARTS = re.compile(r"\b(charts?|graphs?|titles?|visuals?)\b", re.I)
+
+
+def wrong_kind(ctx: "Context", dashboard_id: int, args: JsonDict) -> str | None:
+    """A chart title change while the user talks about tabs or filters (and names no chart): the wrong thing."""
+    if not ctx.said or args.get("field") != "name":
+        return None
+    about = _TAB_OR_FILTER.search(ctx.said) or _TAB_OR_FILTER.search(ctx.last_turn)
+    chart = ctx.charts_on(dashboard_id).get(int(args["chart_id"])) if str(args.get("chart_id")).isdigit() else None
+    if not about or _ABOUT_CHARTS.search(ctx.said) or (chart and mentioned(chart["name"], ctx.said)):
+        return None
+    return (
+        f"The user is talking about {about.group(1).lower().rstrip('s')}s, not chart titles. "
+        "Use propose_rename for tabs or filters; do not rename a chart."
+    )
 
 
 def summary(card: JsonDict) -> JsonDict:

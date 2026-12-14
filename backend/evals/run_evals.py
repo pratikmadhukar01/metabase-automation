@@ -47,7 +47,7 @@ RETRY = ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "overloaded", "high 
 
 EXPECT_KEYS = {
     "outcome", "kind", "chart_id", "field", "new", "new_contains", "action_in", "display", "title_contains", "no_sql",
-    "edit_type", "filter_column", "tab_name", "moves_chart", "text_contains", "text_style", "text_position",
+    "edit_type", "filter_column", "tab_name", "moves_chart", "text_contains", "text_style", "text_position", "renames",
     "charts_min", "dash_filter_on", "query", "dash_charts", "sql_has", "sql_lacks", "reply_has", "reply_lacks",
     "items", "items_count", "chart_tab",
 }  # fmt: skip
@@ -181,6 +181,12 @@ def proposal_problems(exp, full):
         ("text_contains", lambda v: _lower(v) in _lower(edit.get("text")), lambda: edit.get("text")),
         ("text_style", lambda v: edit.get("style") == v, lambda: edit.get("style")),
         ("text_position", lambda v: edit.get("position") == v, lambda: edit.get("position")),
+        # renames of tabs / filters: {"Tab 1": "First Tab"} = old name -> new name, and nothing else renamed
+        (
+            "renames",
+            lambda v: {r["old"]: r["new"] for r in edit.get("renames") or []} == v,
+            lambda: edit.get("renames"),
+        ),
         ("chart_tab", lambda v: _lower(full.get("tab_name")) == _lower(v), lambda: full.get("tab_name")),
         # new dashboards
         ("charts_min", lambda v: len(full.get("new_charts") or []) >= v, lambda: len(full.get("new_charts") or [])),

@@ -115,6 +115,8 @@ def apply_edit(dash: JsonDict, edit: JsonDict, find: Finder) -> JsonDict:
         tabs, dashcards = _add_tab(tabs, dashcards, edit, find)
     elif kind == "add_text":
         dashcards = _add_text(tabs, dashcards, edit)
+    elif kind == "rename":
+        tabs, params = _rename(tabs, params, edit)
     else:
         raise ValueError(f"unknown dashboard edit {kind}")
     _check_grid(dashcards)
@@ -140,6 +142,24 @@ def _add_tab(
             dc["dashboard_tab_id"], dc["row"], dc["col"] = new_id, row, 0
             row += dc["size_y"]
     return tabs, dashcards
+
+
+def _rename(tabs: list[JsonDict], params: list[JsonDict], edit: JsonDict) -> tuple[list[JsonDict], list[JsonDict]]:
+    """Rename tabs and filters, found by id. Fails if one is gone or two would end up with the same name."""
+    lists = {"tab": tabs, "filter": params}
+    for r in edit["renames"]:
+        items = lists[r["what"]]  # by id on the live dashboard; by the old name on the preview copy (new ids)
+        item = next((x for x in items if x.get("id") == r["id"]), None) or next(
+            (x for x in items if x.get("name") == r["old"]), None
+        )
+        if item is None:
+            raise m.MetabaseError(f'The {r["what"]} "{r["old"]}" is no longer on the dashboard.')
+        item["name"] = r["new"]
+    for what, items in lists.items():
+        names = [str(x.get("name", "")).lower() for x in items]
+        if len(names) != len(set(names)):
+            raise m.MetabaseError(f"Two {what}s would have the same name.")
+    return tabs, params
 
 
 def _add_text(tabs: list[JsonDict], dashcards: list[JsonDict], edit: JsonDict) -> list[JsonDict]:

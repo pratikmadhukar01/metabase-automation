@@ -221,6 +221,53 @@ def propose_add_tab(
     return _edit(ctx, dashboard_id, dash, {"type": "add_tab", "name": name, "move_chart_ids": ids}, "New tab", old, new)
 
 
+def propose_rename(ctx: Context, dashboard_id: int | None = None, renames: list[Any] | None = None) -> ToolResult:
+    """Rename tabs and/or filters (not charts: those use propose_change). Several in one call."""
+    dash = _owned(ctx, dashboard_id)
+    if dash is None or dashboard_id is None:
+        return {"error": "The user does not have access to that dashboard."}
+    tabs = sorted(dash.get("tabs") or [], key=lambda t: t.get("position") or 0)
+    lists = {"tab": tabs, "filter": dash.get("parameters") or []}
+    out: list[JsonDict] = []
+    for r in renames or []:
+        if not isinstance(r, dict):
+            return {"error": 'Each rename must be like {"what": "tab", "name": "Overview", "new_name": "Summary"}.'}
+        what = str(r.get("what") or "tab").lower().rstrip("s")
+        if what not in lists:
+            return {"error": "Only tabs and filters are renamed here. For a chart's title use propose_change."}
+        items, key = lists[what], str(r.get("name") or "").strip()
+        new = str(r.get("new_name") or "").strip()[: 40 if what == "tab" else 60]
+        found = next((x for x in items if str(x.get("name", "")).lower() == key.lower()), None)
+        if found is None and key.isdigit() and 1 <= int(key) <= len(items):  # "the second tab" = 2
+            found = items[int(key) - 1]
+        if found is None:
+            names = ", ".join(f'"{x.get("name")}"' for x in items) or "none"
+            return {"error": f"No {what} called '{key}'. The {what}s are: {names}."}
+        if not new:
+            return {"error": f'What should the {what} "{found.get("name")}" be called?'}
+        if new != found.get("name"):
+            out.append({"what": what, "id": found["id"], "old": found.get("name"), "new": new})
+    if not out:
+        return {"error": "Nothing to rename: say which tab or filter, and its new name."}
+    for what, items in lists.items():
+        after = {x["id"]: x.get("name") for x in items} | {r["id"]: r["new"] for r in out if r["what"] == what}
+        lowered = [str(n).lower() for n in after.values()]
+        if len(lowered) != len(set(lowered)):
+            return {"error": f"Two {what}s would have the same name. Choose different names."}
+    kinds = sorted({r["what"] for r in out})
+
+    def listed(side: str) -> str:  # "Tabs: Tab 1, Tab 2; Filter: City"
+        parts = []
+        for k in kinds:
+            names = [str(r[side]) for r in out if r["what"] == k]
+            parts.append(f"{k.capitalize()}{'s' if len(names) > 1 else ''}: {', '.join(names)}")
+        return "; ".join(parts)
+
+    old, new = listed("old"), listed("new")
+    title = "Rename " + " and ".join(k + "s" if sum(r["what"] == k for r in out) > 1 else k for k in kinds)
+    return _edit(ctx, dashboard_id, dash, {"type": "rename", "renames": out}, title, old, new)
+
+
 def propose_add_text(
     ctx: Context, dashboard_id: int | None = None, text: str | None = None, style: str | None = "heading",
     position: str | None = "top", tab: str | None = None,
@@ -413,6 +460,29 @@ DECLARATIONS = [
                 "chart_ids": {"type": "array", "items": {"type": "integer"}, "description": "Charts to move to the new tab."},
             },
             "required": ["dashboard_id", "name"],
+        },
+    },
+    {
+        "name": "propose_rename",
+        "description": "Propose new names for tabs and/or filters on the dashboard (several at once). Not for charts.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "dashboard_id": _DASH,
+                "renames": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "what": {"type": "string", "description": "tab or filter"},
+                            "name": {"type": "string", "description": "Current name, or position (1 = first)."},
+                            "new_name": {"type": "string"},
+                        },
+                        "required": ["what", "name", "new_name"],
+                    },
+                },
+            },
+            "required": ["dashboard_id", "renames"],
         },
     },
     {

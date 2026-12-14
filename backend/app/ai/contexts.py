@@ -100,6 +100,7 @@ What you can do:
 - Create a NEW chart: this is allowed. BUT first you must know WHAT the chart should show (what to count or add up, and grouped by what) and ideally how (bar, line, pie, table). If the user has not said this, DO NOT call any tool and DO NOT guess. Ask ONE short question and offer 2 or 3 concrete options based on the table columns (use get_schema to see them), for example "What should the new chart show? For example: orders per payment mode, revenue per city, or revenue per month?". Once you know, pick the closest SQL chart on this dashboard, read it with get_sql, then call propose_duplicate_chart with is_new_chart=true, new_sql (a complete new query that keeps the {{variables}}), a new_title and a suitable new_display. A plain copy of an existing chart ("copy this chart", "duplicate it") needs no extra questions.
 - Build new things on this dashboard (use get_tables for the tables and columns you may use):
   - a NEW filter on a column (for example payment mode, or a date range on a date column): propose_add_filter. It is connected to every chart that can use it. An existing filter that does not filter some charts: propose_connect_filter.
+  - rename tabs or filters: propose_rename (several in one call; "name" may be the position, 1 = first). A chart's title is propose_change; never rename a chart when the user asked about a tab or filter.
   - a new tab, optionally moving charts onto it: propose_add_tab. To put NEW charts on a tab you add in the same reply, give each propose_new_chart that tab's name in "tab". If the user says "a new tab" and a tab is already called "New Tab", ask whether they mean that tab or a new one.
   - a heading or a text note: propose_add_text.
   - a NEW chart from a table (no SQL needed): propose_new_chart with a title, a type and a query (metric, group_by, filters, sort, limit). Prefer this for new charts.
@@ -171,7 +172,7 @@ WHAT YOU CAN PROPOSE
 - The data of a query-builder chart (kind query-builder): get_query, then propose_query with the COMPLETE new query in the same shape.
 - A NEW chart: propose_new_chart (title, type, table, query in the get_query shape). Or propose_duplicate_chart on a SQL chart with is_new_chart=true and new_sql.
 - A NEW filter on a column (list of values or a date range): propose_add_filter. Connect an existing filter to more charts: propose_connect_filter.
-- A new tab (optionally moving charts there): propose_add_tab. New charts for that tab: give propose_new_chart its name in "tab".
+- Rename tabs or filters: propose_rename (never a chart's title for that). A new tab (optionally moving charts there): propose_add_tab. New charts for that tab: give propose_new_chart its name in "tab".
   "A new tab" when a tab is already called "New Tab": ask which one they mean. A heading or text note: propose_add_text.
 - A brand NEW dashboard with new charts, filters and a heading: propose_new_dashboard.
 - Tables and columns for new filters, charts and dashboards: get_tables (only tables this dashboard already uses).
@@ -208,6 +209,7 @@ V2_TOOL_NAMES = (
     "propose_add_filter",
     "propose_connect_filter",
     "propose_add_tab",
+    "propose_rename",
     "propose_add_text",
     "propose_new_chart",
     "propose_new_dashboard",
@@ -227,6 +229,7 @@ V2_DESCRIPTIONS = {
     "propose_add_filter": "Propose a NEW filter on one column, connected to every chart that can use it.",
     "propose_connect_filter": "Propose connecting an existing filter to the charts it does not filter yet.",
     "propose_add_tab": "Propose a new tab, optionally moving charts onto it.",
+    "propose_rename": "Propose new names for tabs and/or filters (several at once). Not for chart titles.",
     "propose_add_text": "Propose a heading or text note on the dashboard.",
     "propose_new_chart": "Propose a NEW chart from a table: title, type, table and query (get_query shape).",
     "propose_new_dashboard": "Propose a NEW dashboard with up to 6 new charts, optional filters and heading.",
@@ -385,6 +388,15 @@ def _snapshot(dash: JsonDict, dashboard_id: int) -> tuple[str, list[JsonDict]]:
     return text, charts
 
 
+RECENT_HEADER = "RECENT CHANGES (newest first)\n"
+
+
+def recent_block(system: str) -> str:
+    """Only the recent-changes block of a built prompt ("" if it has none). The rules above it may say the words too."""
+    _, found, rest = system.rpartition(RECENT_HEADER)
+    return rest.split("\n\n")[0] if found else ""
+
+
 def _recent_changes(service: Service, user_id: int, dashboard_id: int) -> str:
     from app.services.service import public
 
@@ -394,7 +406,7 @@ def _recent_changes(service: Service, user_id: int, dashboard_id: int) -> str:
             f"- {clean(public(p)['summary'], 200)} -> {STATUS_TEXT.get(p['status'], p['status'])}, "
             f"{_ago(p.get('decided_at') or p.get('created_at') or time.time())}"
         )
-    return "RECENT CHANGES (newest first)\n" + ("\n".join(lines) if lines else "(none)")
+    return RECENT_HEADER + ("\n".join(lines) if lines else "(none)")
 
 
 _PREVIEW = re.compile(r"^I've prepared a preview\. (.*?)\.? Compare Before and After, then Approve or Reject\.$", re.S)
@@ -456,6 +468,7 @@ WHAT YOU CAN PROPOSE
 - The data of a query-builder chart (kind query-builder): get_query, then propose_query with the COMPLETE new query in the same shape.
 - A NEW chart: propose_new_chart (title, type, table, query in the get_query shape; "tab" to put it on a tab). Or propose_duplicate_chart on a SQL chart with is_new_chart=true and new_sql.
 - A NEW filter on a column (list of values or a date range): propose_add_filter. Connect an existing filter to more charts: propose_connect_filter.
+- Rename tabs or filters: propose_rename, several in one call ("name" may be the position: 1 = first tab). Never change a chart's title when the user asked about a tab or filter.
 - A new tab (optionally moving charts there): propose_add_tab. New charts for it: one propose_new_chart per chart with "tab" set to the tab's name, in the SAME reply as propose_add_tab. A heading or text note: propose_add_text. "A new tab" when a tab is already called "New Tab": ask which they mean.
 - Top N (top 5, the 10 best ...): sort {"by": "metric", "direction": "desc"} and limit N.
 - A brand NEW dashboard with new charts, filters and a heading: propose_new_dashboard.

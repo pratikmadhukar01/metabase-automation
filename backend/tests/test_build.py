@@ -138,6 +138,55 @@ def test_tab_names_must_be_new(svc, mb, alice):
     assert "already a tab" in expect(400, build, svc, alice, "propose_add_tab", name="trends")
 
 
+def _two_tabs(mb):
+    mb.dashboards[4]["tabs"] = [{"id": 7, "name": "Tab 1", "position": 0}, {"id": 8, "name": "Tab 2", "position": 1},
+                                {"id": 9, "name": "Trends", "position": 2}]  # fmt: skip
+    for dc in mb.dashboards[4]["dashcards"]:
+        dc["dashboard_tab_id"] = 7
+
+
+def test_rename_tabs_by_position_then_undo(svc, mb, alice):
+    _two_tabs(mb)
+    renames = [
+        {"what": "tab", "name": "1", "new_name": "First Tab"},
+        {"what": "tab", "name": "Tab 2", "new_name": "Second Tab"},
+    ]
+    p = build(svc, alice, "propose_rename", renames=renames)
+    assert public(p)["new"] == "Tabs: First Tab, Second Tab" and public(p)["old"] == "Tabs: Tab 1, Tab 2"
+    assert [t["name"] for t in mb.dashboards[4]["tabs"]] == ["Tab 1", "Tab 2", "Trends"]  # nothing changed yet
+    svc.approve(alice, p["id"])
+    assert [t["name"] for t in mb.dashboards[4]["tabs"]] == ["First Tab", "Second Tab", "Trends"]
+    assert {c["name"] for c in mb.cards.values()} >= {"Revenue"}  # no chart was renamed
+    svc.undo(alice, p["id"])
+    assert [t["name"] for t in mb.dashboards[4]["tabs"]] == ["Tab 1", "Tab 2", "Trends"]
+
+
+def test_rename_a_filter_keeps_its_links(svc, mb, alice):
+    before = links(mb, 4, "pcity")
+    p = build(svc, alice, "propose_rename", renames=[{"what": "filter", "name": "city", "new_name": "Town"}])
+    svc.approve(alice, p["id"])
+    assert [x["name"] for x in mb.dashboards[4]["parameters"]] == ["Town"] and links(mb, 4, "pcity") == before
+    svc.undo(alice, p["id"])
+    assert [x["name"] for x in mb.dashboards[4]["parameters"]] == ["City"]
+
+
+RENAME_REFUSALS = {
+    "no such tab": ([{"what": "tab", "name": "Sales", "new_name": "X"}], 'The tabs are: "Tab 1"'),
+    "duplicate": ([{"what": "tab", "name": "1", "new_name": "trends"}], "same name"),
+    "chart": ([{"what": "chart", "name": "Revenue", "new_name": "X"}], "propose_change"),
+    "nothing": ([], "Nothing to rename"),
+    "no new name": ([{"what": "tab", "name": "1", "new_name": " "}], "What should"),
+}
+
+
+@pytest.mark.parametrize("name", RENAME_REFUSALS)
+def test_rename_refusals_create_nothing(svc, mb, alice, name):
+    _two_tabs(mb)
+    renames, words = RENAME_REFUSALS[name]
+    assert words in expect(400, build, svc, alice, "propose_rename", renames=renames)
+    assert set(mb.dashboards) == {4, 6} and not mb.writes
+
+
 def test_heading_at_the_top_pushes_charts_down_and_undo_removes_it(svc, mb, alice):
     before = {c: mb.place(4, c) for c in (41, 42, 50)}
     p = build(svc, alice, "propose_add_text", text="Sales at a glance")

@@ -8,7 +8,7 @@ Gemini's answers vary from run to run, so this is measured with a score, not wit
 |---|---|---|
 | Gemini | fake (scripted) | **real** (uses the API key and costs quota) |
 | Metabase | fake | fake (`evals/fake_metabase.py`: a realistic Sales dashboard 4 for alice, Marketing dashboard 6 for bob) |
-| Time | ~30 s | ~9 min for all 98 cases |
+| Time | ~30 s | ~9 min for all 102 cases |
 | When | every change, and on GitHub | before changing the prompt, the tools, the context or the model |
 
 Nothing real is ever changed: Metabase is fake and each case gets its own temporary database.
@@ -79,7 +79,8 @@ What a case can expect:
 | `display`, `title_contains`, `no_sql` | copies, new charts and new dashboards |
 | `sql_has`, `sql_lacks` | patterns the new SQL must or must not contain |
 | `query` | query-builder changes and new charts: parts of the new query, e.g. `{"metric": "avg", "limit": 5, "group_by_has": ["city"], "group_unit": "month", "filter_on": "payment_mode", "filter_value": "UPI", "filter_op": "last", "sort_by": "metric", "sort_direction": "desc"}` |
-| `edit_type` | dashboard edits: `add_filter`, `connect_filter`, `add_tab` or `add_text` |
+| `edit_type` | dashboard edits: `add_filter`, `connect_filter`, `add_tab`, `add_text` or `rename` |
+| `renames` | renamed tabs/filters, old name -> new name, e.g. `{"Tab 1": "First Tab"}`; nothing else may be renamed |
 | `filter_column` | new or connected filter: the column it uses |
 | `tab_name`, `moves_chart` | new tab: its name, a chart moved onto it |
 | `chart_tab` | new chart: the tab it goes on |
@@ -115,6 +116,7 @@ and one that must be refused.
 | 2026-12-10 | gemini-3.5-flash-lite | v1 | 101/102 runs | After prompt rules and removing ids from replies (each case twice). Still flaky: "make it a line chart" guesses 1 time in 2 |
 | 2026-12-11 | (not run yet) | | | Set grew from 51 to 98 cases (4 for suggestion requests, 4 for big removals, 7 for act, ask or plan) (7 for several changes at once, 3 for charts on a new tab) for query-builder edits, new filters, tabs, text, new charts and dashboards. Old scores are not comparable: re-run when the Gemini quota is back |
 | 2026-12-14 | gemini-3.5-flash-lite | v3 | **82/98 (84%)** | 131 Gemini calls, 584k input tokens (21% from cache), 8.6k output, **$0.16** in total, 4.7 s per case. Weakest: query-builder edits 1/5 (3.2 calls, 15k tokens each), several changes at once 4/8, new charts 5/7. Strong: filters, guardrails, layout, removals, tips, copies all passed. Gemini often adds an extra change (a rename) next to the asked one, which makes a group instead of a single change |
+| 2026-12-14 | gemini-3.5-flash-lite | v3 | 16 failed cases re-run: **12/16**, then the last 4: **2/4** | After code fixes ($0.035 + $0.009). The 2 still failing ("make it a line chart", "add a filter") were let through by a bug in the new guess checks (they read the rules text as chat); fixed with tests on v1-v3, not re-run yet. 4 rename cases added (102 in total) |
 | (to do) | gemini-3.5-flash-lite | v1 vs v2 vs v3 | | Compare with `--repeat 2` once the Gemini quota allows. Make v2 the default only if it scores at least as well and is cheaper or faster |
 
 Add a row after every run that matters, so the history of the score stays in one place.

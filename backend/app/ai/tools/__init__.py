@@ -8,11 +8,11 @@ One file per feature: charts, filters, layout, duplicate, sql, query, build.
 from collections.abc import Callable
 
 from app.ai.tools import build, charts, duplicate, filters, layout, query, sql
-from app.ai.tools.context import Context
+from app.ai.tools.context import Context, unclear_chart
 from app.core.types import JsonDict, ToolResult
 from app.integrations import metabase as m
 
-__all__ = ["Context", "TOOLS", "TOOL_DECLARATIONS", "run_tool"]
+__all__ = ["Context", "unclear_chart", "TOOLS", "TOOL_DECLARATIONS", "run_tool"]
 
 TOOLS: dict[str, Callable[..., ToolResult]] = {
     "list_charts": charts.list_charts,

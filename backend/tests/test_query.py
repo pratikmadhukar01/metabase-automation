@@ -269,3 +269,9 @@ def test_plural_group_units_and_clear_messages():
         mbql.check({"metric": "count", "group_by": [{"column": "created_at", "unit": "fortnight"}]}, FIELDS)
     with pytest.raises(mbql.QueryError, match=r"The sum needs a column \(add \"column\"\)"):
         mbql.check({"metric": "sum", "group_by": ["city"]}, FIELDS)
+
+
+@pytest.mark.parametrize("unit", ["90days", "90 days", "90day"])
+def test_the_number_inside_the_unit(unit):
+    spec = mbql.check({"metric": "count", "filters": [{"column": "created_at", "op": "past", "unit": unit}]}, FIELDS)
+    assert spec["filters"][0]["values"] == [90] and spec["filters"][0]["unit"] == "day"

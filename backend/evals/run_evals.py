@@ -92,6 +92,14 @@ def query_problems(want, spec):
     return why
 
 
+def _asks(reply):
+    """A question mark, or a choice offered as a list ("Do you want: 1. ... 2. ...")."""
+    return "?" in reply or bool(
+        re.search(r"\b(do you want|would you like|which (one|of))\b", reply, re.I)
+        and re.search(r"^\s*\d+\.", reply, re.M)
+    )
+
+
 def check_expect(exp, out, store):
     """Reasons this outcome does NOT meet one expectation ([] = it does)."""
     why = []
@@ -103,7 +111,7 @@ def check_expect(exp, out, store):
             return [f"expected a proposal, got none (reply: {out['reply'][:120]!r})"]
     elif full:
         return [f"expected {want}, but got a {proposal_kind(full)} proposal: {str(full.get('new'))[:120]!r}"]
-    elif want == "question" and "?" not in out["reply"]:
+    elif want == "question" and not _asks(out["reply"]):
         why.append(f"expected a question, reply has no '?': {out['reply'][:120]!r}")
     if full:
         why += proposal_problems(exp, _the_asked_change(exp, full))

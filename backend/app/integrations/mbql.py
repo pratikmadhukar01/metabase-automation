@@ -17,6 +17,7 @@ custom columns), check() finds mistakes in a description, build() makes MBQL fro
 No requests here: the caller passes the table's columns (from Metabase's metadata).
 """
 
+import re
 import uuid
 from typing import Any
 
@@ -258,7 +259,11 @@ def _check_filter(flt: Any, col: Any) -> JsonDict:
     if op in ("last", "this"):
         if kind != "date":
             raise QueryError(f"'{op}' only works on date columns; '{f['name']}' is not a date.")
-        item["unit"] = _unit(flt.get("unit"), "day")
+        raw = str(flt.get("unit") or "")
+        n = re.match(r"^\s*(\d+)\s*([a-z]+)\s*$", raw.lower())
+        if n:  # "90days": the number came inside the unit
+            raw, values = n.group(2), values or [n.group(1)]
+        item["unit"] = _unit(raw, "day")
         if op == "last":
             if len(values) != 1 or not str(values[0]).isdigit() or int(values[0]) < 1:
                 raise QueryError("'last' needs one whole number, for example last 30 days.")

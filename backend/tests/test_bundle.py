@@ -17,6 +17,7 @@ def calls(*pairs):
     return Turn(calls=[{"name": n, "args": a} for n, a in pairs])
 
 
+FOUR_ASK = "rename, line chart, payment filter and a heading"
 FOUR = calls(
     ("propose_change", {"chart_id": 41, "field": "name", "new_value": "Total revenue"}),
     ("propose_change", {"chart_id": 50, "field": "display", "new_value": "line"}),
@@ -78,7 +79,7 @@ def test_one_change_is_still_a_normal_proposal(svc, store, mb, alice):
 
 def test_a_failure_while_approving_undoes_the_changes_already_made(svc, store, mb, alice, monkeypatch):
     before = snapshot(mb)
-    p = run_agent(svc, store, alice, 4, [FOUR])[0]["proposal"]
+    p = run_agent(svc, store, alice, 4, [FOUR], FOUR_ASK)[0]["proposal"]
 
     def broken(q, backup):
         raise m.MetabaseError("Metabase is down")
@@ -89,14 +90,14 @@ def test_a_failure_while_approving_undoes_the_changes_already_made(svc, store, m
 
 
 def test_approve_refuses_when_the_dashboard_changed_since_the_preview(svc, store, mb, alice):
-    p = run_agent(svc, store, alice, 4, [FOUR])[0]["proposal"]
+    p = run_agent(svc, store, alice, 4, [FOUR], FOUR_ASK)[0]["proposal"]
     mb.cards[42]["name"] = "Edited by someone"
     assert "changed by someone else" in expect(409, svc.approve, alice, p["id"])
     assert mb.cards[41]["name"] == "Revenue"
 
 
 def test_undo_refuses_after_a_newer_edit(svc, store, mb, alice):
-    p = run_agent(svc, store, alice, 4, [FOUR])[0]["proposal"]
+    p = run_agent(svc, store, alice, 4, [FOUR], FOUR_ASK)[0]["proposal"]
     svc.approve(alice, p["id"])
     mb.cards[42]["name"] = "Edited later"
     expect(409, svc.undo, alice, p["id"])
@@ -203,7 +204,7 @@ def test_at_most_six_changes(svc, store, mb, alice, n):
 
 
 def test_unticking_changes_previews_only_the_rest(svc, store, mb, alice):
-    p = run_agent(svc, store, alice, 4, [FOUR])[0]["proposal"]
+    p = run_agent(svc, store, alice, 4, [FOUR], FOUR_ASK)[0]["proposal"]
     q = svc.keep_only(alice, p["id"], [0, 2])
     assert q["kind"] == "bundle" and len(q["items"]) == 2 and q["id"] != p["id"]
     assert store.get_proposal(p["id"])["status"] == "superseded" and p["draft_id"] not in mb.dashboards
@@ -213,7 +214,7 @@ def test_unticking_changes_previews_only_the_rest(svc, store, mb, alice):
 
 
 def test_keeping_one_change_makes_it_a_normal_proposal(svc, store, mb, alice):
-    p = run_agent(svc, store, alice, 4, [FOUR])[0]["proposal"]
+    p = run_agent(svc, store, alice, 4, [FOUR], FOUR_ASK)[0]["proposal"]
     assert "at least one" in expect(400, svc.keep_only, alice, p["id"], [])
     q = svc.keep_only(alice, p["id"], [1])
     assert q.get("kind", "chart") == "chart" and q["new"] == "line"
@@ -298,3 +299,35 @@ def test_maximize_every_chart_on_both_tabs(svc, store, mb, alice):
     }
     assert all(sizes[c][:2] == (24, 6) for c in ids), sizes
     assert [sizes[c][2] for c in ids] == [1, 1, 1, 1, 2, 2]  # every chart stays on its own tab
+
+
+# ---------------------------------------------------------------- guesses are refused; Gemini must ask
+def test_it_with_no_chart_named_is_sent_back_to_ask(svc, store, mb, alice):
+    guess = calls(("propose_change", {"chart_id": 41, "field": "display", "new_value": "line"}))
+    out, model = run_agent(svc, store, alice, 4, [guess, Turn(text="Which chart do you mean?")], "make it a line chart")
+    assert out["proposal"] is None and "which chart" in model.results[0][0]["response"]["error"].lower()
+
+
+@pytest.mark.parametrize(
+    "message", ["make Revenue a line chart", "make all charts line charts", "make the pie chart a line chart"]
+)
+def test_a_named_chart_is_not_a_guess(svc, store, mb, alice, message):
+    change = calls(("propose_change", {"chart_id": 41, "field": "display", "new_value": "line"}))
+    out, _ = run_agent(svc, store, alice, 4, [change], message)
+    assert out["proposal"] is not None
+
+
+def test_it_after_the_chart_was_named_in_the_chat_is_fine(svc, store, mb, alice):
+    store.add_message(alice, 4, "user", "what does Revenue show?")
+    store.add_message(alice, 4, "assistant", "Revenue shows the sum of amount per month.")
+    change = calls(("propose_change", {"chart_id": 41, "field": "display", "new_value": "line"}))
+    out, _ = run_agent(svc, store, alice, 4, [change], "make it a line chart")
+    assert out["proposal"] is not None
+
+
+def test_a_filter_the_user_never_mentioned_is_sent_back_to_ask(svc, store, mb, alice):
+    guess = calls(("propose_add_filter", {"column": "payment_mode", "label": "Payment mode"}))
+    out, model = run_agent(svc, store, alice, 4, [guess, Turn(text="Filter on what?")], "add a filter")
+    assert out["proposal"] is None and "what to filter by" in model.results[0][0]["response"]["error"]
+    ok = calls(("propose_add_filter", {"column": "payment_mode", "label": "Payment mode"}))
+    assert run_agent(svc, store, alice, 4, [ok], "add a filter for payment type")[0]["proposal"] is not None

@@ -266,6 +266,10 @@ class Agent:
         version = self.context_version or contexts.current()
         built = contexts.build(version, service, user_id, dashboard_id, ctx)
         charts = built.charts
+        ctx.said = message
+        ctx.earlier = (
+            " ".join(text for _, text in built.history[:-1]) + " " + built.system.partition("RECENT CHANGES")[2]
+        )
         usage: dict[str, Any] = {
             "context_version": version,
             "prompt_version": contexts.prompt_version(version),
@@ -330,7 +334,10 @@ class Agent:
                 args = _clean_args(call["args"])
                 if call["name"] in DASHBOARD_TOOLS:
                     args["dashboard_id"] = dashboard_id
-                response = tools.run_tool(ctx, call["name"], args)
+                unclear = tools.unclear_chart(ctx, dashboard_id, args["chart_id"]) if (
+                    call["name"] in PROPOSERS and "chart_id" in args
+                ) else None  # fmt: skip
+                response = {"error": unclear} if unclear else tools.run_tool(ctx, call["name"], args)
                 if call["name"] not in PROPOSERS:
                     read_ids.add(args.get("chart_id") or call["name"])  # what Gemini asked to look at
                 if call["name"] in PROPOSERS and "error" not in response:

@@ -168,3 +168,7 @@ delete data could get no "I can't" (the reply now always says it). **The eval** 
 plus a fitting new title for the same chart is accepted, since the old title would be wrong. **Judgement** (v3
 rules): act at once when the dashboard is fully described, ask when "it", "add a filter" or "performance" leave a
 gap, add new charts in the same reply as their new tab, and say which part was not done.
+Second pass (12/16 after the first fixes): a guess is now refused in code and sent back to Gemini to ask: a change
+to "it" / "this one" when no chart is named now or earlier in the chat, and a new filter on a column the user never
+mentioned. "90days" inside the unit is read as last 90 days. The eval counts "Do you want: 1. ... 2. ..." as a
+question.

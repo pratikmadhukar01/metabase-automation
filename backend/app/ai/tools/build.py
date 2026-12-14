@@ -7,7 +7,7 @@ Tables: only tables the open dashboard already uses (by its SQL or query-builder
 import uuid
 from typing import Any
 
-from app.ai.tools.context import Context
+from app.ai.tools.context import Context, mentioned
 from app.ai.tools.sql import dashboard_tables
 from app.changes.charts import ALLOWED_DISPLAY
 from app.changes.dashboard import column_info, linkable, new_param, structure
@@ -129,6 +129,9 @@ def propose_add_filter(
     col = _find_column(ctx, dashboard_id, column, table)
     if isinstance(col, str):
         return {"error": col}
+    said = f"{ctx.said} {ctx.earlier}"
+    if ctx.said and not (mentioned(col["name"], said) or mentioned(label, said)):
+        return {"error": "The user did not say what to filter by. Do not pick a column: ask them which one."}
     name = (label or "").strip()[:60] or col["name"].replace("_", " ").capitalize()
     if find_param(dash, name) is not None:
         return {"error": f"There is already a filter called {name}. To change its value use propose_filter."}

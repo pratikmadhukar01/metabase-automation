@@ -1,6 +1,8 @@
 """Per-request state for the tools: who the user is and which dashboards and charts they own."""
 
+import re
 from collections.abc import Iterable
+from typing import Any
 
 from app.core.types import JsonDict, Proposal
 from app.integrations import metabase as m
@@ -15,6 +17,8 @@ class Context:
         self.proposals: dict[str, Proposal] = {}
         self._charts: dict[int, dict[int, JsonDict]] = {}  # dashboard_id -> {chart_id: summary}, cached for the request
         self._dash: dict[int, JsonDict] = {}
+        self.said = ""  # the user's message now ("" outside a chat: no guess checks then)
+        self.earlier = ""  # the chat before it and recent changes: what "it" can point to
 
     def dashboard(self, dashboard_id: int) -> JsonDict:
         if dashboard_id not in self._dash:
@@ -40,6 +44,40 @@ class Context:
 
     def owns_chart(self, chart_id: int) -> bool:
         return self.dashboard_of(chart_id) is not None
+
+
+_WORD = re.compile(r"[a-z0-9]+")
+_GENERIC = {"the", "and", "for", "by", "of", "filter", "chart", "total", "number", "count", "new", "per"}
+# "it", "this one", "this chart": points at one chart. Not "this dashboard", "this tab", "all charts".
+_POINTER = re.compile(r"\b(it|(this|that)(?!\s+(dashboard|tab|page|filter|heading|text|report)\b)|the chart)\b", re.I)
+_EVERY = re.compile(r"\b(all|every|each|both)\b", re.I)
+
+
+def words(text: Any) -> set[str]:
+    return {w for w in _WORD.findall(str(text or "").lower().replace("_", " ")) if len(w) >= 3} - _GENERIC
+
+
+def mentioned(name: Any, text: str) -> bool:
+    """The text names this thing: its full name, or at least half of its meaningful words."""
+    want, have = words(name), words(text)
+    if not want:
+        return False
+    return str(name).lower() in text.lower() or len(want & have) * 2 >= len(want)
+
+
+def unclear_chart(ctx: "Context", dashboard_id: int, chart_id: Any) -> str | None:
+    """'make it a line chart' with no chart named now or before: Gemini must ask, not pick one."""
+    charts = ctx.charts_on(dashboard_id) if ctx.said else {}
+    if len(charts) < 2 or not _POINTER.search(ctx.said) or _EVERY.search(ctx.said):
+        return None
+    if any(mentioned(c["name"], ctx.said) or (c.get("display") and f"{c['display']} chart" in ctx.said.lower())
+           for c in charts.values()):  # fmt: skip
+        return None
+    target = charts.get(int(chart_id)) if str(chart_id).isdigit() else None
+    if target and mentioned(target["name"], ctx.earlier):
+        return None
+    names = ", ".join(f'"{c["name"]}"' for c in list(charts.values())[:8])
+    return f"The user did not say which chart they mean. Do not guess: ask them which one ({names})."
 
 
 def summary(card: JsonDict) -> JsonDict:

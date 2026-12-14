@@ -224,7 +224,10 @@ def propose_add_tab(
         return {"error": "The new tab needs a name."}
     tabs = [t.get("name") for t in dash.get("tabs") or []]
     if any(str(t).lower() == name.lower() for t in tabs):
-        return {"error": f"There is already a tab called {name}."}
+        return {
+            "error": f"There is already a tab called {name}. To put charts on it use propose_move_to_tab "
+            f"(new charts: propose_new_chart with tab {name}); for a new tab pick another name."
+        }
     ids = [int(c) for c in chart_ids or []]
     moved = []
     for cid in ids:
@@ -239,6 +242,115 @@ def propose_add_tab(
     new = "Tabs: " + ", ".join(map(str, tabs or [f"{edit['first_tab']} (all current charts)"])) + f", {name}"
     new += f" (with {_names(moved)} moved there)" if moved else " (empty)"
     return _edit(ctx, dashboard_id, dash, edit, "New tab", old, new)
+
+
+def _tab_named(dash: JsonDict, name: Any) -> JsonDict | str:
+    tabs = dash.get("tabs") or []
+    if not tabs:
+        return "This dashboard has no tabs."
+    found = next((t for t in tabs if str(t.get("name", "")).strip().lower() == str(name or "").strip().lower()), None)
+    return found or f"There is no tab called '{name}'. Tabs: {', '.join(str(t.get('name')) for t in tabs)}."
+
+
+def _on_tab(dash: JsonDict, tab_id: Any) -> list[str]:
+    return [
+        str((dc.get("card") or {}).get("name"))
+        for dc in dash.get("dashcards", [])
+        if dc.get("dashboard_tab_id") == tab_id and dc.get("card_id")
+    ]
+
+
+def _charts(n: int) -> str:
+    return f"{n} chart{'' if n == 1 else 's'}"
+
+
+def _tab_line(dash: JsonDict, counts: dict[Any, int] | None = None) -> str:
+    counts = counts or {}
+    return "Tabs: " + ", ".join(
+        f"{t.get('name')} ({_charts(counts.get(t['id'], len(_on_tab(dash, t['id']))))})" for t in dash.get("tabs") or []
+    )
+
+
+def propose_move_to_tab(
+    ctx: Context,
+    dashboard_id: int | None = None,
+    tab: str | None = None,
+    chart_ids: list[Any] | None = None,
+    from_tab: str | None = None,
+) -> ToolResult:
+    """Move charts onto a tab that already exists: some charts by id, and/or everything on another tab."""
+    dash = _owned(ctx, dashboard_id)
+    if dash is None or dashboard_id is None:
+        return {"error": "The user does not have access to that dashboard."}
+    target = _tab_named(dash, tab)
+    if isinstance(target, str):
+        return {"error": target + " For a new tab use propose_add_tab."}
+    moved, counts = [], {t["id"]: len(_on_tab(dash, t["id"])) for t in dash.get("tabs") or []}
+    try:
+        ids = [int(c) for c in chart_ids or []]
+    except (TypeError, ValueError):
+        return {"error": "chart_ids must be chart ids (numbers)."}
+    for cid in ids:
+        dc = dashcard_for_chart(dash, cid)
+        if dc is None:
+            return {"error": f"Chart {cid} is not on this dashboard."}
+        if dc.get("dashboard_tab_id") != target["id"]:
+            moved.append(str((dc.get("card") or {}).get("name")))
+            counts[dc.get("dashboard_tab_id")] -= 1
+            counts[target["id"]] += 1
+    source_name = None
+    if from_tab:
+        source = _tab_named(dash, from_tab)
+        if isinstance(source, str):
+            return {"error": source}
+        if source["id"] == target["id"]:
+            return {"error": "Those charts are already on that tab."}
+        source_name = str(source.get("name"))
+        rest = [n for n in _on_tab(dash, source["id"]) if n not in moved]
+        moved += rest
+        counts[target["id"]] += counts[source["id"]]
+        counts[source["id"]] = 0
+    if not moved:
+        return {"error": "Nothing to move: those charts are already on that tab (or give chart_ids / from_tab)."}
+    edit = {"type": "move_to_tab", "tab": str(target.get("name")), "chart_ids": ids, "from_tab": source_name}
+    out = _edit(
+        ctx, dashboard_id, dash, edit, f"Move to {target.get('name')}", _tab_line(dash), _tab_line(dash, counts)
+    )
+    ctx.proposals[out["proposal_id"]]["new"] += f" ({_names(moved)} moved to {target.get('name')})"
+    return out
+
+
+def propose_remove_tab(
+    ctx: Context, dashboard_id: int | None = None, name: str | None = None, move_to: str | None = None
+) -> ToolResult:
+    """Take a tab off the dashboard. Its charts are never deleted: they move to another tab first."""
+    dash = _owned(ctx, dashboard_id)
+    if dash is None or dashboard_id is None:
+        return {"error": "The user does not have access to that dashboard."}
+    gone = _tab_named(dash, name)
+    if isinstance(gone, str):
+        return {"error": gone}
+    rest = [t for t in dash.get("tabs") or [] if t is not gone]
+    if not rest:
+        return {"error": "This is the dashboard's only tab, so it cannot be removed."}
+    to = _tab_named(dash, move_to) if move_to else rest[0]
+    if isinstance(to, str):
+        return {"error": to}
+    if to is gone:
+        return {"error": "Its charts must move to another tab than the one being removed."}
+    charts = _on_tab(dash, gone["id"])
+    counts = {t["id"]: len(_on_tab(dash, t["id"])) for t in rest}
+    counts[to["id"]] += len(charts)
+    after = "Tabs: " + ", ".join(f"{t.get('name')} ({_charts(counts[t['id']])})" for t in rest)
+    edit = {"type": "remove_tab", "name": str(gone.get("name")), "move_to": str(to.get("name"))}
+    out = _edit(ctx, dashboard_id, dash, edit, f"Remove tab {gone.get('name')}", _tab_line(dash), after)
+    if charts:
+        ctx.proposals[out["proposal_id"]]["new"] += f" ({_names(charts)} moved to {to.get('name')})"
+    ctx.proposals[out["proposal_id"]]["warnings"] = [
+        f"The tab {gone.get('name')} is removed; no chart is deleted"
+        + (f": its charts move to {to.get('name')}." if charts else ".")
+    ]
+    return out
 
 
 def propose_remove_filter(
@@ -515,6 +627,40 @@ DECLARATIONS = [
                 "dashboard_id": _DASH,
                 "name": {"type": "string"},
                 "chart_ids": {"type": "array", "items": {"type": "integer"}, "description": "Charts to move to the new tab."},
+            },
+            "required": ["dashboard_id", "name"],
+        },
+    },
+    {
+        "name": "propose_move_to_tab",
+        "description": (
+            "Propose moving charts onto a tab that ALREADY exists: some charts (chart_ids), and/or everything on "
+            "another tab (from_tab). They go below the charts already there. For a new tab use propose_add_tab."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "dashboard_id": _DASH,
+                "tab": {"type": "string", "description": "Name of the tab the charts go to."},
+                "chart_ids": {"type": "array", "items": {"type": "integer"}},
+                "from_tab": {"type": "string", "description": "Move everything on this tab."},
+            },
+            "required": ["dashboard_id", "tab"],
+        },
+    },
+    {
+        "name": "propose_remove_tab",
+        "description": (
+            "Propose removing a tab. Its charts are never deleted: they move to move_to (default: the first other "
+            "tab) in the same change. 'Move everything from tab 2 to tab 1 and delete tab 2' is ONE call: "
+            "name Tab 2, move_to Tab 1."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "dashboard_id": _DASH,
+                "name": {"type": "string", "description": "The tab to remove."},
+                "move_to": {"type": "string", "description": "The tab its charts move to."},
             },
             "required": ["dashboard_id", "name"],
         },

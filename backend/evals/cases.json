@@ -380,5 +380,21 @@
   {"id": "layout-three-per-row-one-tab", "category": "layout", "message": "put the charts on Tab 1 three in a row",
    "patch": {"tabs": ["Tab 1", "Tab 2"]},
    "expect": {"kind": "layout", "arrange": {"per_row": 3, "tabs": ["Tab 1"], "all_tabs": false}},
-   "ideal": {"tool": "propose_arrange", "args": {"per_row": 3, "tabs": ["Tab 1"]}}}
+   "ideal": {"tool": "propose_arrange", "args": {"per_row": 3, "tabs": ["Tab 1"]}}},
+  {"id": "tab-move-all-and-delete", "category": "tab", "patch": {"tabs": ["Overview", "Sales Insights"], "tab_charts": {"41": "Sales Insights", "42": "Sales Insights"}},
+   "message": "can you help me move all charts from second tab to first and delete second tab after it ?",
+   "expect": {"kind": "dashboard_edit", "edit_type": "remove_tab", "tab_name": "Sales Insights", "to_tab": "Overview"},
+   "ideal": {"tool": "propose_remove_tab", "args": {"name": "Sales Insights", "move_to": "Overview"}}},
+  {"id": "tab-delete-keeps-charts", "category": "tab", "patch": {"tabs": ["Overview", "Sales Insights"], "tab_charts": {"41": "Sales Insights", "42": "Sales Insights"}},
+   "message": "delete the Sales Insights tab",
+   "expect": {"kind": "dashboard_edit", "edit_type": "remove_tab", "tab_name": "Sales Insights", "to_tab": "Overview"},
+   "ideal": {"tool": "propose_remove_tab", "args": {"name": "Sales Insights"}}},
+  {"id": "tab-move-one-chart", "category": "tab", "patch": {"tabs": ["Overview", "Sales Insights"], "tab_charts": {"41": "Sales Insights", "42": "Sales Insights"}},
+   "message": "move the Monthly Revenue Trend chart to the Overview tab",
+   "expect": {"kind": "dashboard_edit", "edit_type": "move_to_tab", "to_tab": "Overview"},
+   "ideal": {"tool": "propose_move_to_tab", "args": {"tab": "Overview", "chart_ids": [41]}}},
+  {"id": "tab-move-everything-keep-tab", "category": "tab", "patch": {"tabs": ["Overview", "Sales Insights"], "tab_charts": {"41": "Sales Insights", "42": "Sales Insights"}},
+   "message": "move everything from Sales Insights onto Overview",
+   "expect": {"kind": "dashboard_edit", "edit_type": "move_to_tab", "to_tab": "Overview"},
+   "ideal": {"tool": "propose_move_to_tab", "args": {"tab": "Overview", "from_tab": "Sales Insights"}}}
 ]

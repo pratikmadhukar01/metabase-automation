@@ -133,6 +133,25 @@ def whole_layout(ctx: "Context", dashboard_id: int, args: JsonDict) -> str | Non
     )
 
 
+_TAB_MOVE = re.compile(r"\b(move|moving|put|shift|transfer|merge|combine|delete|remove|drop|empty)\b.*\btabs?\b", re.I)
+_TITLE_WORDS = re.compile(r"\b(title|titles|rename|renaming|call(ed)?|name it|name them)\b", re.I)
+
+
+def tab_rename(ctx: "Context", dashboard_id: int, new_title: str) -> str | None:
+    """A chart title change that is really a (wrong) way to do a tab change: the user asks to move charts between
+    tabs or remove a tab, or the new title is a tab's name, and the user did not ask for a title."""
+    if not ctx.said or _TITLE_WORDS.search(ctx.said):  # outside a chat (approve, dev tools): no guess checks
+        return None
+    tabs = [str(t.get("name", "")) for t in ctx.dashboard(dashboard_id).get("tabs") or []]
+    is_tab = new_title.strip().lower() in {t.strip().lower() for t in tabs}
+    if not is_tab and not (ctx.said and _TAB_MOVE.search(ctx.said)):
+        return None
+    return (
+        "Do not rename charts for this: the user wants a tab change. Move charts onto an existing tab with "
+        "propose_move_to_tab; remove a tab with propose_remove_tab (its charts move to move_to)."
+    )
+
+
 def summary(card: JsonDict) -> JsonDict:
     return {
         "id": card["id"],

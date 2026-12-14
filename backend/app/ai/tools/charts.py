@@ -2,7 +2,7 @@
 
 import uuid
 
-from app.ai.tools.context import Context, summary
+from app.ai.tools.context import Context, summary, tab_rename
 from app.changes.charts import ALLOWED_DISPLAY, display_warnings
 from app.core.types import ToolResult
 from app.integrations import metabase as m
@@ -36,6 +36,11 @@ def propose_change(ctx: Context, chart_id: int, field: str, new_value: str | Non
             }
     if field == "name" and not new_value:
         return {"error": "A chart title cannot be empty."}
+    if field == "name":
+        dashboard_id = ctx.dashboard_of(chart_id)
+        guard = tab_rename(ctx, dashboard_id, new_value) if dashboard_id is not None else None
+        if guard:
+            return {"error": guard}
     card = m.get_card(chart_id)
     old = card.get(field)
     if old == new_value:

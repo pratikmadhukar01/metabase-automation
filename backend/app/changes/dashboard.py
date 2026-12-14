@@ -1,5 +1,6 @@
 """Changes to the dashboard itself (kind "dashboard_edit"): add a filter, connect a filter to charts, add a tab,
-add a heading or text box. Preview on a draft copy -> approve (backup first) -> undo.
+move charts to another tab, remove a tab (its charts move first), add a heading or text box.
+Preview on a draft copy -> approve (backup first) -> undo.
 
 Every change is a small description in p["edit"]; apply_edit() turns it into the dashboard Metabase should save. The
 same function runs on the draft copy (preview) and on the live dashboard (approve), so both always match.
@@ -23,6 +24,8 @@ EDIT_TYPES = (
     "add_text",
     "rename",
     "remove_filter",
+    "move_to_tab",
+    "remove_tab",
 )  # every kind of dashboard edit
 FIRST_TAB = "Overview"  # name of the first tab when a dashboard without tabs gets its first extra tab
 OTHER_FIRST_TAB = "Main"  # ... when the new tab itself is called "Overview": two tabs never share a name
@@ -133,6 +136,24 @@ def apply_edit(dash: JsonDict, edit: JsonDict, find: Finder) -> JsonDict:
             dc["parameter_mappings"] = [pm for pm in dc["parameter_mappings"] if pm.get("parameter_id") not in gone]
     elif kind == "rename":
         tabs, params = _rename(tabs, params, edit)
+    elif kind == "move_to_tab":
+        target = _tab(tabs, edit["tab"])
+        found = [find(cid) for cid in edit.get("chart_ids") or []]
+        if any(f is None for f in found):
+            raise m.MetabaseError("A chart to move is no longer on the dashboard.")
+        move_ids = {f["id"] for f in found if f is not None}
+        if edit.get("from_tab"):  # everything on that tab, its headings and text too
+            source = _tab(tabs, edit["from_tab"])["id"]
+            move_ids |= {dc["id"] for dc in dashcards if dc.get("dashboard_tab_id") == source}
+        _move_cards(dashcards, move_ids, target["id"])
+    elif kind == "remove_tab":
+        gone_tab = _tab(tabs, edit["name"])
+        rest = [t for t in tabs if t is not gone_tab]
+        if not rest:
+            raise m.MetabaseError("A dashboard with tabs keeps at least one tab.")
+        to = _tab(rest, edit["move_to"]) if edit.get("move_to") else rest[0]
+        _move_cards(dashcards, {dc["id"] for dc in dashcards if dc.get("dashboard_tab_id") == gone_tab["id"]}, to["id"])
+        tabs = [dict(t, position=i) for i, t in enumerate(rest)]
     else:
         raise ValueError(f"unknown dashboard edit {kind}")
     _check_grid(dashcards)
@@ -168,6 +189,30 @@ def _add_tab(
             dc["dashboard_tab_id"], dc["row"], dc["col"] = new_id, row, 0
             row += dc["size_y"]
     return tabs, dashcards
+
+
+def _tab(tabs: list[JsonDict], name: str) -> JsonDict:
+    """A tab by name (ids differ on the preview copy). Fails when it is not there."""
+    found = next((t for t in tabs if str(t.get("name", "")).strip().lower() == str(name).strip().lower()), None)
+    if found is None:
+        raise m.MetabaseError(f"There is no tab called {name} (any more).")
+    return found
+
+
+def _move_cards(dashcards: list[JsonDict], ids: set[Any], tab_id: Any) -> None:
+    """Put these cards on a tab, below what is already there, keeping their places relative to each other
+    (cards from different tabs one block after another)."""
+    bottom = max(
+        [dc["row"] + dc["size_y"] for dc in dashcards if dc.get("dashboard_tab_id") == tab_id and dc["id"] not in ids],
+        default=0,
+    )
+    moving = [dc for dc in dashcards if dc["id"] in ids and dc.get("dashboard_tab_id") != tab_id]
+    for source in dict.fromkeys(dc.get("dashboard_tab_id") for dc in moving):
+        block = [dc for dc in moving if dc.get("dashboard_tab_id") == source]
+        top = min(dc["row"] for dc in block)
+        for dc in block:
+            dc["row"], dc["dashboard_tab_id"] = dc["row"] - top + bottom, tab_id
+        bottom = max(dc["row"] + dc["size_y"] for dc in block)
 
 
 def _rename(tabs: list[JsonDict], params: list[JsonDict], edit: JsonDict) -> tuple[list[JsonDict], list[JsonDict]]:
@@ -303,8 +348,18 @@ def undo_edit(p: Proposal) -> JsonDict:
         if dc["id"] not in current:
             dc["id"], new_id = new_id, new_id - 1
         restored.append(dc)
-    before_tabs = p["before_state"]["tabs"]
+    before_tabs = [dict(t) for t in p["before_state"]["tabs"]]
     now_tabs = clean_tabs(fresh.get("tabs") or [])
+    now_ids, new_tab = {t.get("id") for t in now_tabs}, min(
+        [0] + [t["id"] for t in now_tabs if isinstance(t.get("id"), int)]
+    )
+    for t in before_tabs:  # a tab this change removed: Metabase gave its id away, so it is made again
+        if t.get("id") not in now_ids:
+            new_tab -= 1
+            for dc in restored:
+                if dc.get("dashboard_tab_id") == t["id"]:
+                    dc["dashboard_tab_id"] = new_tab
+            t["id"] = new_tab
     if before_tabs and len(now_tabs) > len(before_tabs):
         # Metabase deletes a tab together with the cards on it: move the cards back first, then drop the tab
         m.update_dashboard(p["dashboard_id"], {"dashcards": restored, "tabs": now_tabs})

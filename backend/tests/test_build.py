@@ -161,6 +161,113 @@ def test_rename_tabs_by_position_then_undo(svc, mb, alice):
     assert [t["name"] for t in mb.dashboards[4]["tabs"]] == ["Tab 1", "Tab 2", "Trends"]
 
 
+def _tab_of(mb):
+    """{chart id: tab name} on dashboard 4."""
+    names = {t["id"]: t["name"] for t in mb.dashboards[4]["tabs"]}
+    return {dc["card_id"]: names.get(dc.get("dashboard_tab_id")) for dc in mb.dashboards[4]["dashcards"]}
+
+
+def _split_tabs(mb):
+    """Tab 1: Revenue; Tab 2: Revenue (no variable), Avg by city and a heading."""
+    _two_tabs(mb)
+    d = mb.dashboards[4]
+    d["tabs"] = d["tabs"][:2]
+    for dc, tab, row in zip(d["dashcards"], (7, 8, 8), (0, 1, 5)):
+        dc["dashboard_tab_id"], dc["row"] = tab, row
+    d["dashcards"].append(
+        {**fakes.dashcard(9, None, 0, 0, 24, 1, tab_id=8), "visualization_settings": {"text": "## Two"}}
+    )
+
+
+def test_remove_a_tab_moves_its_charts_below_the_others_and_undo_brings_the_tab_back(svc, mb, alice):
+    _split_tabs(mb)
+    before = copy.deepcopy(mb.dashboards[4])
+    p = build(svc, alice, "propose_remove_tab", name="tab 2", move_to="Tab 1")
+    assert public(p)["old"] == "Tabs: Tab 1 (1 chart), Tab 2 (2 charts)"
+    assert public(p)["new"] == "Tabs: Tab 1 (3 charts) (Revenue (no variable), Avg by city moved to Tab 1)"
+    assert "no chart is deleted" in p["warnings"][0]
+    assert [t["name"] for t in mb.dashboards[p["draft_id"]]["tabs"]] == ["Tab 1"]
+    assert mb.dashboards[4]["tabs"] == before["tabs"]  # live untouched until Approve
+    svc.approve(alice, p["id"])
+    d = mb.dashboards[4]
+    assert [t["name"] for t in d["tabs"]] == ["Tab 1"] and set(_tab_of(mb).values()) == {"Tab 1"}
+    rows = {dc["id"]: dc["row"] for dc in d["dashcards"]}
+    assert (rows[9], rows[2], rows[3]) == (4, 5, 9)  # below Revenue (rows 0-3), heading first, order kept
+    assert {41, 42, 50} <= set(mb.cards)  # no chart deleted
+    svc.undo(alice, p["id"])
+    assert [t["name"] for t in d["tabs"]] == ["Tab 1", "Tab 2"]
+    assert _tab_of(mb) == {41: "Tab 1", 42: "Tab 2", 50: "Tab 2", None: "Tab 2"}
+    assert sorted((dc["row"], dc["col"]) for dc in d["dashcards"]) == sorted(
+        (dc["row"], dc["col"]) for dc in before["dashcards"]
+    )
+
+
+def test_move_charts_onto_an_existing_tab_by_id_or_a_whole_tab(svc, mb, alice):
+    _split_tabs(mb)
+    p = build(svc, alice, "propose_move_to_tab", tab="Tab 1", chart_ids=[50])
+    assert public(p)["new"] == "Tabs: Tab 1 (2 charts), Tab 2 (1 chart) (Avg by city moved to Tab 1)"
+    svc.approve(alice, p["id"])
+    assert _tab_of(mb)[50] == "Tab 1" and _tab_of(mb)[42] == "Tab 2" and mb.place(4, 50)[0] == 4
+    svc.undo(alice, p["id"])
+    p = build(svc, alice, "propose_move_to_tab", tab="Tab 1", from_tab="Tab 2")
+    svc.approve(alice, p["id"])
+    assert set(_tab_of(mb).values()) == {"Tab 1"} and [t["name"] for t in mb.dashboards[4]["tabs"]] == [
+        "Tab 1",
+        "Tab 2",
+    ]
+
+
+@pytest.mark.parametrize("tool, args, words", [
+    ("propose_remove_tab", {"name": "Nope"}, "There is no tab called 'Nope'. Tabs: Tab 1, Tab 2."),
+    ("propose_remove_tab", {"name": "Tab 2", "move_to": "Tab 2"}, "another tab than the one being removed"),
+    ("propose_move_to_tab", {"tab": "Tab 9", "chart_ids": [50]}, "For a new tab use propose_add_tab"),
+    ("propose_move_to_tab", {"tab": "Tab 2", "chart_ids": [50]}, "Nothing to move"),
+    ("propose_move_to_tab", {"tab": "Tab 1", "chart_ids": [999]}, "Chart 999 is not on this dashboard"),
+    ("propose_move_to_tab", {"tab": "Tab 2", "from_tab": "Tab 2"}, "already on that tab"),
+])  # fmt: skip
+def test_tab_move_and_remove_refusals(svc, mb, alice, tool, args, words):
+    _split_tabs(mb)
+    assert words in expect(400, build, svc, alice, tool, **args)
+
+
+def test_the_only_tab_cannot_be_removed_and_a_dashboard_without_tabs_has_none(svc, mb, alice):
+    assert "no tabs" in expect(400, build, svc, alice, "propose_remove_tab", name="Overview")
+    mb.dashboards[4]["tabs"] = [{"id": 7, "name": "Only", "position": 0}]
+    for dc in mb.dashboards[4]["dashcards"]:
+        dc["dashboard_tab_id"] = 7
+    assert "only tab" in expect(400, build, svc, alice, "propose_remove_tab", name="Only")
+
+
+def test_the_reported_chat_moves_and_removes_the_tab_instead_of_renaming_charts(svc, store, mb, alice):
+    """Reported: "move all charts from second tab to first and delete second tab" renamed two charts "Overview"."""
+    _split_tabs(mb)
+    mb.dashboards[4]["tabs"][0]["name"] = "Overview"
+    said = "can you help me move all charts from second tab to first and delete second tab after it ?"
+    res, model = run_agent(svc, store, alice, 4, [
+        Turn(calls=[{"name": "propose_add_tab", "args": {"name": "Overview", "chart_ids": [42, 50]}},
+                    {"name": "propose_change", "args": {"field": "name", "chart_id": 42, "new_value": "Overview"}},
+                    {"name": "propose_change", "args": {"field": "name", "chart_id": 50, "new_value": "Overview"}}]),
+        Turn(calls=[{"name": "propose_remove_tab", "args": {"name": "Tab 2", "move_to": "Overview"}}]),
+        Turn(text="Here it is."),
+    ], said)  # fmt: skip
+    errors = [r["response"].get("error", "") for r in model.results[0]]
+    assert "propose_move_to_tab" in errors[0] and all("Do not rename charts" in e for e in errors[1:])
+    p = res["proposal"]
+    assert p["edit"] == {"type": "remove_tab", "name": "Tab 2", "move_to": "Overview"}
+    svc.approve(alice, p["id"])
+    assert set(_tab_of(mb).values()) == {"Overview"} and mb.cards[42]["name"] == "Revenue (no variable)"
+
+
+def test_a_chart_may_still_get_a_title_that_matches_a_tab_when_the_user_asks_for_that_title(svc, store, mb, alice):
+    _split_tabs(mb)
+    res, model = run_agent(svc, store, alice, 4, [call("propose_change", chart_id=50, field="name", new_value="Tab 2"),
+                                                  Turn(text="ok")], "rename Avg by city to Tab 2")  # fmt: skip
+    assert res["proposal"]["new"] == "Tab 2"
+    res, model = run_agent(svc, store, alice, 4, [call("propose_change", chart_id=50, field="name", new_value="Tab 1"),
+                                                  Turn(text="ok")], "put avg by city on the first one")  # fmt: skip
+    assert "Do not rename charts" in model.results[0][0]["response"]["error"]
+
+
 def test_rename_a_filter_keeps_its_links(svc, mb, alice):
     before = links(mb, 4, "pcity")
     p = build(svc, alice, "propose_rename", renames=[{"what": "filter", "name": "city", "new_name": "Town"}])

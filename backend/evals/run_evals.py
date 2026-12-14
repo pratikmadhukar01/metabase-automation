@@ -53,7 +53,7 @@ EXPECT_KEYS = {
     "outcome", "kind", "chart_id", "field", "new", "new_contains", "action_in", "display", "title_contains", "no_sql",
     "edit_type", "filter_column", "tab_name", "moves_chart", "text_contains", "text_style", "text_position", "renames",
     "charts_min", "dash_filter_on", "query", "dash_charts", "sql_has", "sql_lacks", "reply_has", "reply_lacks",
-    "items", "items_count", "chart_tab", "next_steps_min", "dash_filters_count", "removes_filters", "arrange",
+    "items", "items_count", "chart_tab", "next_steps_min", "dash_filters_count", "removes_filters", "arrange", "to_tab",
 }  # fmt: skip
 ITEM_EXPECT_KEYS = EXPECT_KEYS - {"outcome", "items", "items_count", "reply_has", "reply_lacks"}
 
@@ -190,6 +190,8 @@ def proposal_problems(exp, full):
             lambda: edit.get("column"),
         ),
         ("tab_name", lambda v: _lower(edit.get("name")) == _lower(v), lambda: edit.get("name")),
+        # the tab charts go to: moved there, or where a removed tab's charts go
+        ("to_tab", lambda v: _lower(edit.get("move_to") or edit.get("tab")) == _lower(v), lambda: edit),
         ("moves_chart", lambda v: v in (edit.get("move_chart_ids") or []), lambda: edit.get("move_chart_ids")),
         ("text_contains", lambda v: _lower(v) in _lower(edit.get("text")), lambda: edit.get("text")),
         ("text_style", lambda v: edit.get("style") == v, lambda: edit.get("style")),

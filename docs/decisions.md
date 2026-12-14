@@ -236,3 +236,14 @@ One-chart layout steps are refused, with a pointer to `propose_arrange`, when th
 `layout-same-size-all`, `layout-same-size-all-tabs`, `layout-stack-full-width`, `layout-two-per-row`,
 `layout-two-per-row-follow-up`, `layout-three-per-row-one-tab`; `multi-maximize-all` (12 steps) became
 `layout-maximize-all` (one arrange). Checked on a copy of a real two-tab dashboard: 2 per row and 1 per row, Undo exact.
+
+### 31. Moving charts between existing tabs, and removing a tab
+**Bug:** "move all charts from the second tab to the first and delete the second tab" renamed two charts to
+"Overview". The assistant could only add a new tab (refused: the name existed), so it made up a change.
+**Fix (code):** two dashboard edits, `move_to_tab` (some charts, or everything on a tab, placed below what is there)
+and `remove_tab` (its charts move to another tab first, in the same change; the last tab cannot be removed). Tabs are
+found by name, so the preview copy works; Undo makes a removed tab again and puts its charts back where they were.
+Refused in code: renaming a chart when the user asks to move charts between tabs or remove a tab, or to a tab's name
+(unless the user asks for that title); the "tab already exists" error now points to `propose_move_to_tab`. Eval cases:
+`tab-move-all-and-delete` (the reported chat), `tab-delete-keeps-charts`, `tab-move-one-chart`,
+`tab-move-everything-keep-tab`. Checked on a copy of a real two-tab dashboard: 12 of 12 charts kept, Undo exact.

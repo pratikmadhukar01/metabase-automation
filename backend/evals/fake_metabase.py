@@ -225,6 +225,9 @@ def reset(patch=None):
         on = {int(c): t for c, t in ((patch or {}).get("tab_charts") or {}).items()}  # {chart id: tab name}
         for dc in dashboards[4]["dc"]:
             dc["dashboard_tab_id"] = names.index(on[dc["card_id"]]) + 1 if dc["card_id"] in on else 1
+    for cid, place in ((patch or {}).get("places") or {}).items():  # {chart id: [row, col, width, height]}
+        dc = next(x for x in dashboards[4]["dc"] if x["card_id"] == int(cid))
+        dc["row"], dc["col"], dc["size_x"], dc["size_y"] = place
     drop = set((patch or {}).get("drop_filters") or [])
     if drop:
         d = dashboards[4]

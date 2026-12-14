@@ -232,12 +232,16 @@ def usual_size(dashcards: list[JsonDict], tabs: list[Any]) -> tuple[int, int]:
     return max(1, min(MAX_PER_ROW, round(GRID / width))), most([dc["size_y"] for dc in charts])
 
 
-def arrange(dashcards: list[JsonDict], tabs: list[Any], per_row: int, height: int) -> list[JsonDict]:
+def arrange(dashcards: list[JsonDict], tabs: list[Any], per_row: int | None, height: int | None) -> list[JsonDict]:
     """Every chart on these tabs the same size, `per_row` to a row, in their reading order (top to bottom, left to
-    right). Headings and text boxes stay full width where they were in that order. Other tabs are untouched."""
+    right). Headings and text boxes stay full width where they were in that order. Other tabs are untouched.
+    per_row / height None: each tab keeps the size most of its charts already have (the odd ones out join them)."""
     cards = [dict(dc) for dc in clean_dashcards(dashcards)]
-    width = GRID // per_row
+    asked = (per_row, height)
     for tab in tabs:
+        usual = usual_size(dashcards, [tab])
+        per_row, height = asked[0] or usual[0], asked[1] or usual[1]
+        width = GRID // per_row
         row = 0
         line: list[JsonDict] = []
 
@@ -266,12 +270,23 @@ def arranged(dash: JsonDict, p: Proposal) -> list[JsonDict]:
     return arrange(dash["dashcards"], tab_ids(dash.get("tabs") or [], a.get("tabs")), a["per_row"], a["height"])
 
 
-def arrange_text(dash: JsonDict, tabs: list[Any], per_row: int | None = None, height: int | None = None) -> str:
-    """How the charts on these tabs are laid out, in words (the Before and After of an arrange proposal)."""
+def arrange_text(
+    dash: JsonDict, tabs: list[Any], per_row: int | None = None, height: int | None = None, after: bool = False
+) -> str:
+    """How the charts on these tabs are laid out, in words (the Before, or with after=True the After, of an
+    arrange proposal; per_row / height None there: each tab's usual size)."""
     charts = [dc for dc in dash["dashcards"] if _is_chart(dc) and dc.get("dashboard_tab_id") in tabs]
     count = f"{len(charts)} chart{'' if len(charts) == 1 else 's'}"
-    if per_row is not None and height is not None:
-        return f"{count}, {per_row} per row, each {GRID // per_row} of {GRID} columns wide " f"and {height} rows tall"
+    if after:
+        per_tab: dict[Any, str] = {}
+        for tab in tabs:
+            usual = usual_size(dash["dashcards"], [tab])
+            n, h = per_row or usual[0], height or usual[1]
+            per_tab[tab] = f"{n} per row, each {GRID // n} of {GRID} columns wide and {h} rows tall"
+        if len(set(per_tab.values())) == 1:
+            return f"{count}, {next(iter(per_tab.values()))}"
+        names = {t["id"]: t.get("name") for t in dash.get("tabs") or []}
+        return f"{count}; " + "; ".join(f"{names.get(t)}: {v}" for t, v in per_tab.items())
     sizes = sorted({(dc["size_x"], dc["size_y"]) for dc in charts}, key=lambda s: (-s[0], -s[1]))
     if len(sizes) == 1:
         return f"{count}, each {sizes[0][0]} of {GRID} columns wide and {sizes[0][1]} rows tall"

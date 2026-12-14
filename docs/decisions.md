@@ -247,3 +247,12 @@ Refused in code: renaming a chart when the user asks to move charts between tabs
 (unless the user asks for that title); the "tab already exists" error now points to `propose_move_to_tab`. Eval cases:
 `tab-move-all-and-delete` (the reported chat), `tab-delete-keeps-charts`, `tab-move-one-chart`,
 `tab-move-everything-keep-tab`. Checked on a copy of a real two-tab dashboard: 12 of 12 charts kept, Undo exact.
+
+### 32. "Why is the last chart not like the others": the odd one joins the others
+**Bug:** on a tab with 9 full-width charts and one half-width chart, "why last chart is not same size as other charts?"
+made all of them half width: Gemini picked "2 per row" although the user gave no size.
+**Fix (code):** `propose_arrange` without per_row / height gives each tab the size most of its charts already have,
+so the odd ones join the others (and each tab keeps its own look). A per_row or height the user did not ask for (no
+number, width, height, full, half, per row, stack ... in the message or the turn before) is refused, telling Gemini to
+leave them out. Eval cases `layout-odd-one-joins-others` (the reported chat) and `layout-odd-one-joins-others-arrange`.
+Checked on a copy of dashboard 136 set up as it was: the last chart became full width, the other tab was unchanged.

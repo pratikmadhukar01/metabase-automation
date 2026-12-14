@@ -116,6 +116,19 @@ _WHOLE_LAYOUT = re.compile(
 _LAYOUT_FOLLOW_UP = re.compile(rf"\b{_LAYOUT_WORD}\b", re.I)
 
 
+_SIZE_ASKED = re.compile(
+    r"\b([1-4]|two|three|four)\b|\b(half|full|wide|wider|widen|width|narrow\w*|tall\w*|height|short\w*|bigger|smaller|"
+    r"maxim\w*|minim\w*|columns?|stack\w*)\b|\bper\s+row\b|\b(in|on)\s+(one|a|single)(\s+single)?\s+row\b"
+    r"|\bside\s+by\s+side\b",
+    re.I,
+)
+
+
+def size_asked(text: str) -> bool:
+    """The user gave a size or a number per row (not just "the same size as the others")."""
+    return bool(_SIZE_ASKED.search(text or ""))
+
+
 def whole_layout(ctx: "Context", dashboard_id: int, args: JsonDict) -> str | None:
     """A move or resize of ONE chart while the user asks to lay out every chart (same size, N per row, stacked):
     one chart at a time cannot do that (each step pushes the others around). Point Gemini to propose_arrange."""

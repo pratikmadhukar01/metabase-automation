@@ -396,5 +396,7 @@
   {"id": "tab-move-everything-keep-tab", "category": "tab", "patch": {"tabs": ["Overview", "Sales Insights"], "tab_charts": {"41": "Sales Insights", "42": "Sales Insights"}},
    "message": "move everything from Sales Insights onto Overview",
    "expect": {"kind": "dashboard_edit", "edit_type": "move_to_tab", "to_tab": "Overview"},
-   "ideal": {"tool": "propose_move_to_tab", "args": {"tab": "Overview", "from_tab": "Sales Insights"}}}
+   "ideal": {"tool": "propose_move_to_tab", "args": {"tab": "Overview", "from_tab": "Sales Insights"}}},
+  {"id": "layout-odd-one-joins-others", "category": "layout", "patch": {"places": {"40": [0, 0, 24, 6], "45": [6, 0, 24, 6], "41": [12, 0, 24, 6], "42": [18, 0, 24, 6], "43": [24, 0, 24, 6], "44": [30, 0, 12, 6]}}, "message": "why last chart is not same size as other charts?", "expect": {"kind": "layout", "odd_one_joins": 44}, "ideal": {"tool": "propose_layout", "args": {"chart_id": 44, "action": "full_width"}}},
+  {"id": "layout-odd-one-joins-others-arrange", "category": "layout", "patch": {"places": {"40": [0, 0, 24, 6], "45": [6, 0, 24, 6], "41": [12, 0, 24, 6], "42": [18, 0, 24, 6], "43": [24, 0, 24, 6], "44": [30, 0, 12, 6]}}, "message": "make the last chart the same size as the others", "expect": {"kind": "layout", "odd_one_joins": 44}, "ideal": {"tool": "propose_arrange", "args": {}}}
 ]

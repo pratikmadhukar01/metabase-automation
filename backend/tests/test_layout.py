@@ -283,7 +283,9 @@ def test_arrange_one_tab_by_name_defaults_to_the_usual_size_and_refuses_bad_inpu
 def test_arrange_that_changes_nothing_is_refused_and_a_renamed_tab_makes_it_stale(svc, store, mb, alice):
     res, model = run_agent(svc, store, alice, 7, [call("propose_arrange", per_row=2, height=4), Turn(text="ok")], "x")
     assert "already laid out like that" in model.results[0][0]["response"]["error"]
-    res, _ = run_agent(svc, store, alice, 8, [call("propose_arrange", tabs=["Tab B"], per_row=1), Turn(text="ok")], "x")
+    res, _ = run_agent(
+        svc, store, alice, 8, [call("propose_arrange", tabs=["Tab B"], per_row=1), Turn(text="ok")], "tab b full width"
+    )
     mb.dashboards[8]["tabs"][1]["name"] = "Renamed"
     expect(409, svc.approve, alice, res["proposal"]["id"])
 
@@ -301,3 +303,40 @@ def test_one_chart_steps_are_refused_when_the_user_asks_to_lay_out_every_chart(s
     res, _ = run_agent(svc, store, alice, 8, [call("propose_layout", chart_id=81, action="remove"), Turn(text="ok")],
                        "remove the A2 chart, all of it")  # fmt: skip
     assert res["proposal"]["layout_action"] == "remove"
+
+
+def _odd_one_out(mb):
+    """Tab A: A1 and A2 full width, then a half-width chart; Tab B: B1 half width."""
+    d = mb.dashboards[8]
+    d["dashcards"][0].update(row=0, size_x=24, size_y=6)
+    d["dashcards"][1].update(row=6, size_x=24, size_y=6)
+    d["dashcards"].append(dc(24, 70, 12, 0, 12, 6, tab_id=20))
+    mb.cards[70] = fakes.card(70, "Orders")
+
+
+def test_the_odd_chart_joins_the_others_when_no_size_is_asked(svc, store, mb, alice):
+    """Reported: "why is the last chart not the same size as the others?" made every chart half width, like the last
+    one. The last one must become like the others; each tab keeps the size most of its charts have."""
+    _odd_one_out(mb)
+    said = "why last chart is not same size as other charts?"
+    res, model = run_agent(svc, store, alice, 8, [call("propose_arrange", per_row=2, height=6),
+                                                  call("propose_arrange"), Turn(text="ok")], said)  # fmt: skip
+    assert "did not ask for a size" in model.results[0][0]["response"]["error"]
+    p = res["proposal"]
+    assert p["new"] == ("4 charts; Tab A: 1 per row, each 24 of 24 columns wide and 6 rows tall; "
+                        "Tab B: 2 per row, each 12 of 24 columns wide and 4 rows tall")  # fmt: skip
+    svc.approve(alice, p["id"])
+    assert places(mb, 8) == {80: (0, 0, 24, 6), 81: (6, 0, 24, 6), 70: (12, 0, 24, 6), 82: (0, 0, 12, 4)}
+
+
+def test_a_size_the_user_asks_for_is_kept(svc, store, mb, alice):
+    _odd_one_out(mb)
+    for said, per_row in (("two charts per row", 2), ("put them side by side, 3 in a row", 3)):
+        res, model = run_agent(svc, store, alice, 8, [call("propose_arrange", per_row=per_row), Turn(text="ok")], said)
+        assert res["proposal"]["arrange"]["per_row"] == per_row, said
+        svc.reject(alice, res["proposal"]["id"])
+    store.add_message(alice, 8, "user", "two charts in one row")
+    store.add_message(alice, 8, "assistant", "Done.")
+    res, _ = run_agent(svc, store, alice, 8, [call("propose_arrange", per_row=2), Turn(text="ok")],
+                       "still not in the same row")  # fmt: skip
+    assert res["proposal"]["arrange"]["per_row"] == 2  # the size was given just before

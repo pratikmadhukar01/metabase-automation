@@ -3,7 +3,7 @@
 import uuid
 from typing import Any
 
-from app.ai.tools.context import Context, whole_layout
+from app.ai.tools.context import Context, size_asked, whole_layout
 from app.changes.layout import (
     ARRANGE,
     GRID,
@@ -85,16 +85,18 @@ def propose_arrange(
         ids = tab_ids(dash.get("tabs") or [], names)
     except ValueError as e:
         return {"error": str(e)}
-    usual_per_row, usual_height = usual_size(dash["dashcards"], ids)
     try:
-        per_row = int(per_row) if per_row is not None else usual_per_row
-        height = int(height) if height is not None else usual_height
+        per_row = int(per_row) if per_row is not None else None
+        height = int(height) if height is not None else None
     except (TypeError, ValueError):
         return {"error": "per_row and height must be whole numbers."}
-    if not 1 <= per_row <= MAX_PER_ROW:
+    if per_row is not None and not 1 <= per_row <= MAX_PER_ROW:
         return {"error": f"per_row must be 1 to {MAX_PER_ROW} ({GRID} columns: 1 = full width, 2 = half, 3, 4)."}
-    if not 2 <= height <= 20:
+    if height is not None and not 2 <= height <= 20:
         return {"error": "height must be 2 to 20 rows (6 is the usual chart height)."}
+    guard = size_not_asked(ctx, dash, ids, per_row, height)
+    if guard:
+        return {"error": guard}
     after = arrange(dash["dashcards"], ids, per_row, height)
     try:
         build_dashboard_layout_payload(dash, after)
@@ -118,7 +120,7 @@ def propose_arrange(
         "arrange": {"per_row": per_row, "height": height, "tabs": names, "all_tabs": all_tabs},
         "old_sig": signature(dash["dashcards"]),
         "old": arrange_text(dash, ids),
-        "new": arrange_text(dash, ids, per_row, height),
+        "new": arrange_text(dash, ids, per_row, height, after=True),
         "status": "pending",
     }
     return {
@@ -127,6 +129,24 @@ def propose_arrange(
         "to": ctx.proposals[pid]["new"],
         "note": "Nothing has changed. Waiting for the user to approve.",
     }
+
+
+def size_not_asked(
+    ctx: Context, dash: dict[str, Any], tabs: list[Any], per_row: int | None, height: int | None
+) -> str | None:
+    """A size the user did not ask for ("why is the last chart not like the others"): the odd charts must join the
+    size most charts have, not the other way round. Outside a chat (approve) there is nothing to check."""
+    if not ctx.said or size_asked(ctx.said) or size_asked(ctx.last_turn):
+        return None
+    usual = {usual_size(dash["dashcards"], [t]) for t in tabs}
+    if (per_row is None or {u[0] for u in usual} == {per_row}) and (
+        height is None or {u[1] for u in usual} == {height}
+    ):
+        return None
+    return (
+        "The user did not ask for a size. Leave per_row and height out: each tab then keeps the size most of its "
+        "charts already have, and the charts that differ are made like the others."
+    )
 
 
 DECLARATIONS = [  # what Gemini is told about these tools
@@ -161,7 +181,10 @@ DECLARATIONS = [  # what Gemini is told about these tools
             "properties": {
                 "per_row": {
                     "type": "integer",
-                    "description": "Charts per row: 1 (full width), 2, 3 or 4. Leave out to keep the most common width.",
+                    "description": (
+                        "Charts per row: 1 (full width), 2, 3 or 4. Leave out unless the user gives a size: "
+                        "each tab keeps its most common width."
+                    ),
                 },
                 "height": {
                     "type": "integer",

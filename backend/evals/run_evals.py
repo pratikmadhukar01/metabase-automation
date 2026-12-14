@@ -54,6 +54,7 @@ EXPECT_KEYS = {
     "edit_type", "filter_column", "tab_name", "moves_chart", "text_contains", "text_style", "text_position", "renames",
     "charts_min", "dash_filter_on", "query", "dash_charts", "sql_has", "sql_lacks", "reply_has", "reply_lacks",
     "items", "items_count", "chart_tab", "next_steps_min", "dash_filters_count", "removes_filters", "arrange", "to_tab",
+    "odd_one_joins",
 }  # fmt: skip
 ITEM_EXPECT_KEYS = EXPECT_KEYS - {"outcome", "items", "items_count", "reply_has", "reply_lacks"}
 
@@ -175,6 +176,14 @@ def proposal_problems(exp, full):
         ("action_in", lambda v: full.get("layout_action") in v, lambda: full.get("layout_action")),
         # every chart laid out at once: {"per_row": 2, "all_tabs": true, "height_min": 8, "tabs": ["Tab 2"]}
         ("arrange", lambda v: _arrange_ok(v, full.get("arrange")), lambda: full.get("arrange")),
+        # "why is this chart not like the others": that chart made like the others (full_width on it), or every chart
+        # at the size most already have (arrange with no size given), never the others made like it
+        (
+            "odd_one_joins",
+            lambda v: (full.get("layout_action") == "full_width" and full.get("chart_id") == v)
+            or (full.get("layout_action") == "arrange" and not (full.get("arrange") or {}).get("per_row")),
+            lambda: (full.get("layout_action"), full.get("chart_id"), full.get("arrange")),
+        ),
         ("display", lambda v: full.get("new_display") == v, lambda: full.get("new_display")),
         (
             "title_contains",

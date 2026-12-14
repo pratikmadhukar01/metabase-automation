@@ -827,7 +827,9 @@ class Service:
         rows = self.store.traces_since(days * DAY)
         for r in rows:  # older traces have no saved cost: price them from their tokens
             if r.get("cost_usd") is None:
-                r["cost_usd"] = pricing.cost_usd(r["model"], r["input_tokens"], r["output_tokens"], r["cached_tokens"])
+                r["cost_usd"] = pricing.cost_usd(
+                    r["model"], r["input_tokens"], r["output_tokens"], r["cached_tokens"], r.get("created_at")
+                )
             r["kind"] = r.get("kind") or "chat"
             r["prompt_version"] = r.get("prompt_version") or r.get("context_version") or "unknown"
             r["route"] = r.get("route") or "default"

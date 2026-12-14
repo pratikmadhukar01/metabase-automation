@@ -170,3 +170,21 @@ def test_a_busy_model_falls_back_once(svc, store, sales, alice, gemini, monkeypa
     assert say(svc, alice)["reply"] == "Hi from the backup"
     t = store.traces(1)[0]
     assert (t["model"], t["route"]) == ("backup-model", "fallback") and t["cost_usd"] is None  # no price set for it
+
+
+def test_flash_is_priced_and_its_announced_price_change_applies_from_its_date():
+    from datetime import datetime, timezone
+
+    dec = datetime(2026, 12, 31, 12, tzinfo=timezone.utc).timestamp()
+    jan = datetime(2027, 1, 1, 0, 1, tzinfo=timezone.utc).timestamp()
+    assert pricing.cost_usd("gemini-3.6-flash", 1_000_000, 0, 0, at=dec) == pytest.approx(0.75)
+    assert pricing.cost_usd("gemini-3.6-flash", 1_000_000, 1_000_000, 1_000_000, at=jan) == pytest.approx(0.15 + 7.50)
+    assert pricing.cost_usd("gemini-3.5-flash-lite", 1_000_000, 0, 0, at=jan) == pytest.approx(0.30)  # no change
+
+
+def test_a_price_in_env_wins_over_the_dated_ones(monkeypatch):
+    from datetime import datetime, timezone
+
+    monkeypatch.setenv("MODEL_PRICES", '{"gemini-3.6-flash": [1, 1, 1]}')
+    jan = datetime(2027, 1, 2, tzinfo=timezone.utc).timestamp()
+    assert pricing.cost_usd("gemini-3.6-flash", 1_000_000, 0, 0, at=jan) == pytest.approx(1.0)

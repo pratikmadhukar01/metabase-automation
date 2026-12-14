@@ -348,7 +348,8 @@ class Agent:
                 if call["name"] in DASHBOARD_TOOLS:
                     args["dashboard_id"] = dashboard_id
                 unclear = (tools.unclear_chart(ctx, dashboard_id, args["chart_id"])
-                           or (tools.wrong_kind(ctx, dashboard_id, args) if call["name"] == "propose_change" else None)
+                           or (tools.wrong_kind(ctx, dashboard_id, args)
+                               if call["name"] in ("propose_change", "propose_layout") else None)
                            ) if call["name"] in PROPOSERS and "chart_id" in args else None  # fmt: skip
                 response = {"error": unclear} if unclear else tools.run_tool(ctx, call["name"], args)
                 if call["name"] not in PROPOSERS:

@@ -16,7 +16,14 @@ from app.integrations import mbql
 from app.integrations import metabase as m
 from app.integrations.shapes import clean_dashcards, clean_tabs, dashcard_for_chart, native_sql, template_tags
 
-EDIT_TYPES = ("add_filter", "connect_filter", "add_tab", "add_text")  # every kind of dashboard edit
+EDIT_TYPES = (
+    "add_filter",
+    "connect_filter",
+    "add_tab",
+    "add_text",
+    "rename",
+    "remove_filter",
+)  # every kind of dashboard edit
 FIRST_TAB = "Overview"  # name of the first tab when a dashboard without tabs gets its first extra tab
 PARAM_TYPES = {"text": ("string/=", "string"), "number": ("number/=", "number"), "date": ("date/all-options", "date")}
 TAG_FITS = {"text": ("text",), "number": ("number",), "date": ("date",)}  # SQL variable types per filter kind
@@ -115,6 +122,14 @@ def apply_edit(dash: JsonDict, edit: JsonDict, find: Finder) -> JsonDict:
         tabs, dashcards = _add_tab(tabs, dashcards, edit, find)
     elif kind == "add_text":
         dashcards = _add_text(tabs, dashcards, edit)
+    elif kind == "remove_filter":
+        gone = set(edit["param_ids"])
+        missing = gone - {p.get("id") for p in params}
+        if missing:
+            raise m.MetabaseError("That filter is no longer on the dashboard.")
+        params = [p for p in params if p.get("id") not in gone]
+        for dc in dashcards:
+            dc["parameter_mappings"] = [pm for pm in dc["parameter_mappings"] if pm.get("parameter_id") not in gone]
     elif kind == "rename":
         tabs, params = _rename(tabs, params, edit)
     else:

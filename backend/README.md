@@ -26,6 +26,7 @@ and only after **Approve** is it applied. A backup is saved first and **Undo** r
 - **Resize a chart**, or make it **full width**.
 - **Remove a chart from the dashboard** (the chart itself stays saved in Metabase).
 - **Add a tab**, and move charts onto it, or put new charts on it. Example: "Add a Breakdown tab with a bar chart of revenue by city".
+- **Remove filters**, several at once; the charts stay. Example: "Remove the City and Payment Mode filters".
 - **Rename tabs or filters**, several at once; tabs can be named by position. Example: "Rename the first tab to Summary and the City filter to Town".
 - **Add a heading or a note**. Example: "Add a heading at the top: Sales at a glance".
 

@@ -8,7 +8,7 @@ Gemini's answers vary from run to run, so this is measured with a score, not wit
 |---|---|---|
 | Gemini | fake (scripted) | **real** (uses the API key and costs quota) |
 | Metabase | fake | fake (`evals/fake_metabase.py`: a realistic Sales dashboard 4 for alice, Marketing dashboard 6 for bob) |
-| Time | ~30 s | ~9 min for all 105 cases |
+| Time | ~30 s | ~9 min for all 108 cases |
 | When | every change, and on GitHub | before changing the prompt, the tools, the context or the model |
 
 Nothing real is ever changed: Metabase is fake and each case gets its own temporary database.
@@ -79,7 +79,9 @@ What a case can expect:
 | `display`, `title_contains`, `no_sql` | copies, new charts and new dashboards |
 | `sql_has`, `sql_lacks` | patterns the new SQL must or must not contain |
 | `query` | query-builder changes and new charts: parts of the new query, e.g. `{"metric": "avg", "limit": 5, "group_by_has": ["city"], "group_unit": "month", "filter_on": "payment_mode", "filter_value": "UPI", "filter_op": "last", "sort_by": "metric", "sort_direction": "desc"}` |
-| `edit_type` | dashboard edits: `add_filter`, `connect_filter`, `add_tab`, `add_text` or `rename` |
+| `edit_type` | dashboard edits: `add_filter`, `connect_filter`, `add_tab`, `add_text`, `rename` or `remove_filter` |
+| `removes_filters` | names of the filters removed (exactly these) |
+| `dash_filters_count` | a new dashboard has exactly this many filters |
 | `renames` | renamed tabs/filters, old name -> new name, e.g. `{"Tab 1": "First Tab"}`; nothing else may be renamed |
 | `filter_column` | new or connected filter: the column it uses |
 | `tab_name`, `moves_chart` | new tab: its name, a chart moved onto it |

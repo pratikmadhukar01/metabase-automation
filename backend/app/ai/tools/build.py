@@ -4,6 +4,7 @@ a new dashboard from scratch. All only save a proposal; app/changes/dashboard.py
 Tables: only tables the open dashboard already uses (by its SQL or query-builder charts) may be used.
 """
 
+import re
 import uuid
 from typing import Any
 
@@ -221,6 +222,38 @@ def propose_add_tab(
     return _edit(ctx, dashboard_id, dash, {"type": "add_tab", "name": name, "move_chart_ids": ids}, "New tab", old, new)
 
 
+def propose_remove_filter(
+    ctx: Context, dashboard_id: int | None = None, filter_names: list[Any] | None = None
+) -> ToolResult:
+    """Take filters off the dashboard (several at once). Charts stay; they just stop being filtered by them."""
+    dash = _owned(ctx, dashboard_id)
+    if dash is None or dashboard_id is None:
+        return {"error": "The user does not have access to that dashboard."}
+    params = dash.get("parameters") or []
+    if not params:
+        return {"error": "This dashboard has no filters."}
+    found = []
+    for name in filter_names or []:
+        prm = find_param(dash, str(name))
+        if prm is None:
+            return {"error": f"No filter called '{name}'. Filters: {', '.join(str(p.get('name')) for p in params)}."}
+        if prm not in found:
+            found.append(prm)
+    if not found:
+        return {"error": "Which filters should be removed?"}
+    names = [str(p.get("name")) for p in found]
+    left = [str(p.get("name")) for p in params if p not in found]
+    out = _edit(
+        ctx, dashboard_id, dash, {"type": "remove_filter", "param_ids": [p["id"] for p in found], "names": names},
+        "Remove filter" + ("s" if len(found) > 1 else ""), "Filters: " + ", ".join(str(p.get("name")) for p in params),
+        "Filters: " + (", ".join(left) or "none"),
+    )  # fmt: skip
+    ctx.proposals[out["proposal_id"]]["warnings"] = [
+        "The charts stay; they will no longer be filtered by " + " or ".join(names) + ". Undo puts the filters back."
+    ]
+    return out
+
+
 def propose_rename(ctx: Context, dashboard_id: int | None = None, renames: list[Any] | None = None) -> ToolResult:
     """Rename tabs and/or filters (not charts: those use propose_change). Several in one call."""
     dash = _owned(ctx, dashboard_id)
@@ -290,6 +323,7 @@ def propose_add_text(
 
 
 # ---------------------------------------------------------------- new charts and dashboards
+_FILTER_WORD = re.compile(r"\bfilters?\b", re.I)
 SPLIT_DISPLAYS = ("pie", "bar", "row", "line", "area", "combo", "funnel", "waterfall")
 
 
@@ -367,6 +401,10 @@ def propose_new_dashboard(
         if isinstance(col, str):
             return {"error": col}
         label = (f.get("label") if isinstance(f, dict) else None) or col["name"].replace("_", " ").capitalize()
+        said = f"{ctx.said} {ctx.earlier}"
+        if ctx.said and not (_FILTER_WORD.search(said) and (mentioned(col["name"], said) or mentioned(label, said))):
+            return {"error": f'The user did not ask for a "{label}" filter (it is not in their request or the plan '
+                             "they approved). Leave it out; offer it afterwards if it would help."}  # fmt: skip
         new_filters.append({"name": str(label)[:60], "column": col})
     lines = [f'{s["title"]} ({s["display"]}): {s["words"]}' for s in specs]
     new = f'A new dashboard "{name}" with {len(specs)} chart{"s" if len(specs) > 1 else ""}: ' + "; ".join(lines)
@@ -460,6 +498,15 @@ DECLARATIONS = [
                 "chart_ids": {"type": "array", "items": {"type": "integer"}, "description": "Charts to move to the new tab."},
             },
             "required": ["dashboard_id", "name"],
+        },
+    },
+    {
+        "name": "propose_remove_filter",
+        "description": "Propose taking one or more filters off the dashboard. The charts stay. Not for charts.",
+        "parameters": {
+            "type": "object",
+            "properties": {"dashboard_id": _DASH, "filter_names": {"type": "array", "items": {"type": "string"}}},
+            "required": ["dashboard_id", "filter_names"],
         },
     },
     {

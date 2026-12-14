@@ -49,7 +49,7 @@ EXPECT_KEYS = {
     "outcome", "kind", "chart_id", "field", "new", "new_contains", "action_in", "display", "title_contains", "no_sql",
     "edit_type", "filter_column", "tab_name", "moves_chart", "text_contains", "text_style", "text_position", "renames",
     "charts_min", "dash_filter_on", "query", "dash_charts", "sql_has", "sql_lacks", "reply_has", "reply_lacks",
-    "items", "items_count", "chart_tab", "next_steps_min",
+    "items", "items_count", "chart_tab", "next_steps_min", "dash_filters_count", "removes_filters",
 }  # fmt: skip
 ITEM_EXPECT_KEYS = EXPECT_KEYS - {"outcome", "items", "items_count", "reply_has", "reply_lacks"}
 
@@ -196,6 +196,13 @@ def proposal_problems(exp, full):
             "dash_filter_on",
             lambda v: _lower(v) in [_lower(f["column"]["name"]) for f in full.get("new_filters") or []],
             lambda: full.get("new_filters"),
+        ),
+        ("dash_filters_count", lambda v: len(full.get("new_filters") or []) == v, lambda: full.get("new_filters")),
+        # removed filters, by name (exactly these)
+        (
+            "removes_filters",
+            lambda v: sorted(map(_lower, edit.get("names") or [])) == sorted(map(_lower, v)),
+            lambda: edit.get("names"),
         ),
     ]
     for key, ok, got in checks:

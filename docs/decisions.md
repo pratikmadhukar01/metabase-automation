@@ -186,3 +186,11 @@ dashboard as it will be. No extra call (about 50-100 more output tokens). They a
 no repeat of an existing chart), kept on the proposal, and become the dashboard's ideas only when it is approved (a
 rejected change brings none). Saved that way they count as fresh, so opening the dashboard asks Gemini for nothing
 more. The open-dashboard ideas call stays for dashboards opened without a chat.
+
+### 27. Removing filters, and filters nobody asked for
+A user approved a plan with 3 charts; the built dashboard also had City and Payment Mode filters Gemini added on
+its own. In the new dashboard's chat Gemini had no record of that, said the filters were "already there", and with
+no tool to remove filters it offered to remove every chart, twice. Fixed in code: `propose_remove_filter` (charts
+stay; preview and undo as usual); removing or renaming charts while the user talks about filters or tabs (no chart
+named) is sent back to Gemini; a new dashboard gets only filters the user asked for or that were in the approved
+plan; and a new dashboard's chat starts with a message saying exactly what was built.

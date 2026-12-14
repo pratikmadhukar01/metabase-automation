@@ -336,5 +336,19 @@
   {"id": "next-not-on-question", "category": "next_steps",
    "message": "What does Orders by City show?",
    "expect": {"outcome": "no_change"},
-   "ideal": {"reply": "It shows the number of orders in each city."}}
+   "ideal": {"reply": "It shows the number of orders in each city."}},
+  {"id": "remove-filter", "category": "remove_filter",
+   "message": "Remove the Order Date filter from this dashboard",
+   "expect": {"kind": "dashboard_edit", "edit_type": "remove_filter", "removes_filters": ["Order Date"]},
+   "ideal": {"tool": "propose_remove_filter", "args": {"filter_names": ["Order Date"]}}},
+  {"id": "remove-filters-not-charts", "category": "remove_filter",
+   "history": [["user", "why did you add filters?"], ["assistant", "The City and Order Date filters are on this dashboard. Would you like me to remove them?"]],
+   "message": "i want to remove both filters permenantly from the dashboard",
+   "expect": {"kind": "dashboard_edit", "edit_type": "remove_filter", "removes_filters": ["City", "Order Date"]},
+   "ideal": {"tool": "propose_remove_filter", "args": {"filter_names": ["City", "Order Date"]}}},
+  {"id": "new-dashboard-only-planned-filters", "category": "new_dashboard",
+   "history": [["user", "regiional performance and metrices am not sure"], ["assistant", "Here is my plan:\n1. Regional Performance: a new dashboard named \"Regional Performance\"\n2. Revenue by City: sum of amount by city, bar chart\n3. Orders by City: count of orders by city, bar chart\n\nShall I build it? You can also tell me what to change."]],
+   "message": "yes works",
+   "expect": {"kind": "new_dashboard", "title_contains": "Regional Performance", "dash_filters_count": 0},
+   "ideal": {"tool": "propose_new_dashboard", "args": {"name": "Regional Performance", "charts": [{"title": "Revenue by City", "display": "bar", "table": "orders", "query": {"metric": "sum", "column": "amount", "group_by": [{"column": "city"}]}}, {"title": "Orders by City", "display": "bar", "table": "orders", "query": {"metric": "count", "group_by": [{"column": "city"}]}}]}}}
 ]

@@ -170,6 +170,25 @@ def test_rename_a_filter_keeps_its_links(svc, mb, alice):
     assert [x["name"] for x in mb.dashboards[4]["parameters"]] == ["City"]
 
 
+def test_remove_filters_keeps_charts_and_undo_brings_them_back(svc, mb, alice):
+    before = links(mb, 4, "pcity")
+    charts = sorted(dc["card_id"] for dc in mb.dashboards[4]["dashcards"])
+    p = build(svc, alice, "propose_remove_filter", filter_names=["city"])
+    assert public(p)["new"] == "Filters: none" and "charts stay" in public(p)["warnings"][0]
+    assert [x["name"] for x in mb.dashboards[4]["parameters"]] == ["City"]  # nothing changed yet
+    svc.approve(alice, p["id"])
+    assert mb.dashboards[4]["parameters"] == [] and not links(mb, 4, "pcity")
+    assert sorted(dc["card_id"] for dc in mb.dashboards[4]["dashcards"]) == charts  # every chart is still there
+    svc.undo(alice, p["id"])
+    assert [x["name"] for x in mb.dashboards[4]["parameters"]] == ["City"] and links(mb, 4, "pcity") == before
+
+
+@pytest.mark.parametrize("names, words", [(["Region"], "No filter called 'Region'"), ([], "Which filters")])
+def test_remove_filter_refusals(svc, mb, alice, names, words):
+    assert words in expect(400, build, svc, alice, "propose_remove_filter", filter_names=names)
+    assert not mb.writes
+
+
 RENAME_REFUSALS = {
     "no such tab": ([{"what": "tab", "name": "Sales", "new_name": "X"}], 'The tabs are: "Tab 1"'),
     "duplicate": ([{"what": "tab", "name": "1", "new_name": "trends"}], "same name"),

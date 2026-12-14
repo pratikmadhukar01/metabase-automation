@@ -359,3 +359,62 @@ def test_a_chart_named_in_the_message_can_still_be_renamed_near_tab_talk(svc, st
     change = calls(("propose_change", {"chart_id": 41, "field": "name", "new_value": "Sales"}))
     out, _ = run_agent(svc, store, alice, 4, [change], "rename Revenue to Sales, it is on the first tab")
     assert out["proposal"] is not None
+
+
+# ---------------------------------------------------------------- the reported chat on a new dashboard
+@pytest.mark.parametrize("version", ["v1", "v2", "v3"])
+def test_removing_charts_when_filters_were_asked_is_sent_back(svc, store, mb, alice, version):
+    ids = [dc["card_id"] for dc in mb.dashboards[4]["dashcards"]]
+    wrong = calls(*[("propose_layout", {"chart_id": c, "action": "remove"}) for c in ids])
+    right = calls(("propose_remove_filter", {"filter_names": ["City"]}))
+    msg = "i want to remove both filters permenantly from the dashboard"
+    out, model = run_agent(svc, store, alice, 4, [wrong, right], msg, version)
+    assert "not charts" in model.results[0][0]["response"]["error"]
+    assert out["proposal"]["edit"]["type"] == "remove_filter" and "confirm" not in out["reply"].lower()
+
+
+def test_a_new_dashboard_only_gets_filters_that_were_asked_for(svc, store, mb, alice):
+    store.add_message(alice, 4, "user", "regional performance, not sure")
+    store.add_message(
+        alice, 4, "assistant", "Here is my plan:\n1. Regional: a new dashboard\n2. Orders by city: count by city"
+    )
+    chart = {
+        "title": "Orders by city",
+        "display": "bar",
+        "table": "orders",
+        "query": {"metric": "count", "group_by": ["city"]},
+    }
+    extra = calls(("propose_new_dashboard", {"name": "Regional", "charts": [chart], "filters": [{"column": "city"}]}))
+    plain = calls(("propose_new_dashboard", {"name": "Regional", "charts": [chart]}))
+    out, model = run_agent(svc, store, alice, 4, [extra, plain], "yes works", "v3")
+    assert "did not ask for a" in model.results[0][0]["response"]["error"]
+    assert out["proposal"]["new_filters"] == []
+
+
+def test_filters_in_the_request_are_kept(svc, store, mb, alice):
+    chart = {
+        "title": "Orders by city",
+        "display": "bar",
+        "table": "orders",
+        "query": {"metric": "count", "group_by": ["city"]},
+    }
+    turn = calls(("propose_new_dashboard", {"name": "Regional", "charts": [chart], "filters": [{"column": "city"}]}))
+    out, _ = run_agent(
+        svc, store, alice, 4, [turn], "new dashboard Regional with orders by city and a City filter", "v3"
+    )
+    assert [f["name"] for f in out["proposal"]["new_filters"]] == ["City"]
+
+
+def test_the_new_dashboards_chat_starts_with_what_was_built(svc, store, mb, alice):
+    chart = {
+        "title": "Orders by city",
+        "display": "bar",
+        "table": "orders",
+        "query": {"metric": "count", "group_by": ["city"]},
+    }
+    turn = calls(("propose_new_dashboard", {"name": "Regional", "charts": [chart]}))
+    p = run_agent(svc, store, alice, 4, [turn], "new dashboard Regional with orders by city", "v3")[0]["proposal"]
+    svc.approve(alice, p["id"])
+    first = store.messages(alice, p["new_dashboard_id"])[0]
+    assert first["role"] == "assistant" and first["content"].startswith("I built this dashboard from your request")
+    assert "Orders by city" in first["content"]

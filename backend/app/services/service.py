@@ -635,6 +635,12 @@ class Service:
             raise ServiceError(409, out["message"])
         if p.get("kind") in NEW_DASHBOARD_KINDS:  # the new dashboard now belongs to this user
             self.store.add_dashboard(user_id, p["new_dashboard_id"], p["new_title"])
+            # its chat starts with what was built, so the assistant there knows (and never claims it was "already there")
+            self.store.add_message(
+                user_id, p["new_dashboard_id"], "assistant",
+                f"I built this dashboard from your request: {str(p.get('new') or '').rstrip('.')}. "
+                "Ask me here for any change to it.",
+            )  # fmt: skip
         p["decided_at"] = time.time()
         self.store.update_proposal(p)
         self._save_next_steps(p)

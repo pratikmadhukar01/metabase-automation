@@ -86,13 +86,19 @@ _ABOUT_CHARTS = re.compile(r"\b(charts?|graphs?|titles?|visuals?)\b", re.I)
 
 
 def wrong_kind(ctx: "Context", dashboard_id: int, args: JsonDict) -> str | None:
-    """A chart title change while the user talks about tabs or filters (and names no chart): the wrong thing."""
-    if not ctx.said or args.get("field") != "name":
+    """Renaming or removing a chart while the user talks about tabs or filters (and names no chart): the wrong thing."""
+    removing = args.get("action") == "remove"
+    if not ctx.said or not (args.get("field") == "name" or removing):
         return None
     about = _TAB_OR_FILTER.search(ctx.said) or _TAB_OR_FILTER.search(ctx.last_turn)
     chart = ctx.charts_on(dashboard_id).get(int(args["chart_id"])) if str(args.get("chart_id")).isdigit() else None
     if not about or _ABOUT_CHARTS.search(ctx.said) or (chart and mentioned(chart["name"], ctx.said)):
         return None
+    if removing:
+        return (
+            f"The user is talking about {about.group(1).lower().rstrip('s')}s, not charts. Do not remove charts: "
+            "use propose_remove_filter for filters (or say plainly what you cannot do)."
+        )
     return (
         f"The user is talking about {about.group(1).lower().rstrip('s')}s, not chart titles. "
         "Use propose_rename for tabs or filters; do not rename a chart."

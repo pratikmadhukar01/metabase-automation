@@ -62,10 +62,22 @@
   /* ---------- top bar ---------- */
   #appView { height: 100%; display: flex; flex-direction: column; }
   .top { flex: 0 0 var(--bar); display: flex; align-items: center; gap: 16px; padding: 0 12px 0 16px; background: var(--surface); border-bottom: 1px solid var(--line); }
-  .dash-tabs { display: flex; align-self: stretch; gap: 4px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
-  .dash-tabs button { border: 0; background: none; padding: 0 10px; color: var(--muted); white-space: nowrap; cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px; }
-  .dash-tabs button:hover { color: var(--text); }
-  .dash-tabs button.active { color: var(--text); font-weight: 600; border-bottom-color: var(--accent); }
+  .dash-pick { position: relative; flex: 1; min-width: 0; display: flex; align-items: center; }
+  .dash-btn { display: inline-flex; align-items: center; gap: 8px; max-width: min(420px, 100%); border: 1px solid var(--line); background: var(--surface);
+              border-radius: 8px; padding: 6px 10px; cursor: pointer; color: var(--text); font: inherit; font-weight: 600; }
+  .dash-btn:hover, .dash-btn[aria-expanded="true"] { border-color: var(--line-strong); background: var(--subtle); }
+  .dash-btn .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dash-btn .chev { flex: none; color: var(--faint); font-size: 11px; }
+  .dash-btn .n { flex: none; font-weight: 500; color: var(--faint); font-size: 12px; }
+  .dash-menu { position: absolute; left: 0; top: calc(100% + 6px); z-index: 40; width: 340px; max-width: 90vw; background: var(--surface); border: 1px solid var(--line);
+               border-radius: 8px; box-shadow: var(--float); padding: 6px; }
+  .dash-menu input { width: 100%; font: inherit; padding: 7px 10px; border: 1px solid var(--line-strong); border-radius: 6px; margin-bottom: 6px; }
+  .dash-menu .opts { max-height: 320px; overflow-y: auto; }
+  .dash-menu button { display: flex; width: 100%; align-items: center; gap: 8px; text-align: left; border: 0; background: none; padding: 7px 10px; border-radius: 6px; cursor: pointer; color: var(--text); font: inherit; }
+  .dash-menu button:hover, .dash-menu button:focus-visible { background: var(--subtle); outline: none; }
+  .dash-menu button.active { font-weight: 600; color: var(--accent); }
+  .dash-menu button.active::after { content: '\2713'; margin-left: auto; }
+  .dash-menu .none { padding: 8px 10px; color: var(--faint); font-size: 13px; }
   .top-actions { display: flex; align-items: center; gap: 4px; }
   .sep { width: 1px; height: 20px; background: var(--line); margin: 0 6px; }
   .pending { background: var(--warn-soft); border-color: #ecd49c; color: var(--warn); }
@@ -254,7 +266,13 @@
 <div id="appView" hidden>
   <header class="top">
     <div class="brand"><span class="mark"></span><span>Dashboard Assistant</span></div>
-    <nav class="dash-tabs" id="dashTabs" aria-label="Your dashboards"></nav>
+    <div class="dash-pick">
+      <button class="dash-btn" id="dashBtn" type="button" aria-haspopup="listbox" aria-expanded="false" title="Choose a dashboard"></button>
+      <div class="dash-menu" id="dashMenu" hidden>
+        <input id="dashSearch" type="search" placeholder="Search dashboards" aria-label="Search dashboards" autocomplete="off">
+        <div class="opts" id="dashOpts" role="listbox" aria-label="Your dashboards"></div>
+      </div>
+    </div>
     <div class="top-actions">
       <button class="btn small pending" id="pendingBtn" hidden><span class="dot"></span>Change to review</button>
       <button class="btn quiet" id="historyBtn" title="Changes made on this dashboard"><svg class="icon"><use href="#i-clock"/></svg><span class="label">History</span></button>
@@ -814,13 +832,44 @@ async function loadHistory() {
 }
 
 /* ---------------------------------------------------------------- dashboards */
+/* the dashboard picker: one button with the open dashboard's name; the list (with search) opens below it */
 function renderTabs() {
-  const nav = $('dashTabs'); nav.innerHTML = '';
-  state.dashboards.forEach(d => {
-    const b = el('button', d.id === state.current ? 'active' : '', d.name); b.type = 'button';
-    b.onclick = () => selectDashboard(d.id); nav.appendChild(b);
-  });
+  const cur = state.dashboards.find(d => d.id === state.current), btnEl = $('dashBtn');
+  btnEl.replaceChildren(el('span', 'name', cur ? cur.name : (state.dashboards.length ? 'Choose a dashboard' : 'No dashboards yet')));
+  if (state.dashboards.length > 1) btnEl.appendChild(el('span', 'n', String(state.dashboards.length)));
+  btnEl.appendChild(el('span', 'chev', '\u25BE'));
+  btnEl.disabled = !state.dashboards.length;
+  renderDashOptions();
 }
+function renderDashOptions() {
+  const q = $('dashSearch').value.trim().toLowerCase(), box = $('dashOpts'); box.innerHTML = '';
+  const list = state.dashboards.filter(d => !q || d.name.toLowerCase().includes(q));
+  list.forEach(d => {
+    const b = el('button', d.id === state.current ? 'active' : '', d.name); b.type = 'button'; b.setAttribute('role', 'option');
+    b.setAttribute('aria-selected', String(d.id === state.current));
+    b.onclick = () => { toggleDashMenu(false); if (d.id !== state.current) selectDashboard(d.id); };
+    box.appendChild(b);
+  });
+  if (!list.length) box.appendChild(el('div', 'none', 'No dashboard matches.'));
+}
+function toggleDashMenu(open) {
+  $('dashMenu').hidden = !open; $('dashBtn').setAttribute('aria-expanded', String(open));
+  if (open) {
+    $('dashSearch').value = ''; renderDashOptions();
+    $('dashSearch').hidden = state.dashboards.length < 7;   // search only when the list is long
+    (state.dashboards.length < 7 ? $('dashOpts').querySelector('button.active, button') : $('dashSearch'))?.focus();
+  }
+}
+$('dashBtn').onclick = e => { e.stopPropagation(); toggleDashMenu($('dashMenu').hidden); };
+$('dashSearch').oninput = renderDashOptions;
+$('dashMenu').addEventListener('keydown', e => {
+  const opts = [...$('dashOpts').querySelectorAll('button')], i = opts.indexOf(document.activeElement);
+  if (e.key === 'Escape') { e.stopPropagation(); toggleDashMenu(false); $('dashBtn').focus(); }
+  else if (e.key === 'ArrowDown') { e.preventDefault(); (opts[i + 1] || opts[0])?.focus(); }
+  else if (e.key === 'ArrowUp') { e.preventDefault(); (opts[i - 1] || opts[opts.length - 1])?.focus(); }
+  else if (e.key === 'Enter' && document.activeElement === $('dashSearch') && opts.length) { e.preventDefault(); opts[0].click(); }
+});
+document.addEventListener('click', e => { if (!$('dashMenu').hidden && !e.target.closest('.dash-pick')) toggleDashMenu(false); });
 async function selectDashboard(id) {
   state.current = id; state.pending = null; closeReview(); hideBanner(); renderTabs();
   $('chatLog').innerHTML = ''; state.sugg = null; state.ideasNote = ''; renderSuggestions();

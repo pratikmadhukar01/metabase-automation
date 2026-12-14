@@ -39,6 +39,7 @@ PROPOSAL_FIELDS = (
     "new_default",
     "warnings",
     "layout_action",
+    "arrange",  # per_row, height and tabs of a whole-dashboard layout
     "old_sig",
     "new_title",
     "new_display",

@@ -53,7 +53,7 @@ EXPECT_KEYS = {
     "outcome", "kind", "chart_id", "field", "new", "new_contains", "action_in", "display", "title_contains", "no_sql",
     "edit_type", "filter_column", "tab_name", "moves_chart", "text_contains", "text_style", "text_position", "renames",
     "charts_min", "dash_filter_on", "query", "dash_charts", "sql_has", "sql_lacks", "reply_has", "reply_lacks",
-    "items", "items_count", "chart_tab", "next_steps_min", "dash_filters_count", "removes_filters",
+    "items", "items_count", "chart_tab", "next_steps_min", "dash_filters_count", "removes_filters", "arrange",
 }  # fmt: skip
 ITEM_EXPECT_KEYS = EXPECT_KEYS - {"outcome", "items", "items_count", "reply_has", "reply_lacks"}
 
@@ -138,6 +138,21 @@ def _the_asked_change(exp, full):
     return full
 
 
+def _arrange_ok(want, got):
+    if not got:
+        return False
+    for k, v in want.items():
+        if k == "height_min":
+            ok = got.get("height", 0) >= v
+        elif k == "tabs":
+            ok = sorted(map(_lower, got.get("tabs") or [])) == sorted(map(_lower, v))
+        else:
+            ok = got.get(k) == v
+        if not ok:
+            return False
+    return True
+
+
 def proposal_problems(exp, full):
     """Reasons one proposal (or one change of a group) does not match the expectation."""
     why = []
@@ -158,6 +173,8 @@ def proposal_problems(exp, full):
         ("new", lambda v: str(full.get("new", "")).strip().lower() == v.lower(), lambda: full.get("new")),
         ("new_contains", lambda v: v.lower() in str(full.get("new", "")).lower(), lambda: full.get("new")),
         ("action_in", lambda v: full.get("layout_action") in v, lambda: full.get("layout_action")),
+        # every chart laid out at once: {"per_row": 2, "all_tabs": true, "height_min": 8, "tabs": ["Tab 2"]}
+        ("arrange", lambda v: _arrange_ok(v, full.get("arrange")), lambda: full.get("arrange")),
         ("display", lambda v: full.get("new_display") == v, lambda: full.get("new_display")),
         (
             "title_contains",

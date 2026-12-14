@@ -35,6 +35,7 @@ TOOLS: dict[str, Callable[..., ToolResult]] = {
     "list_filters": filters.list_filters,
     "propose_filter": filters.propose_filter,
     "propose_layout": layout.propose_layout,
+    "propose_arrange": layout.propose_arrange,
     "propose_duplicate_chart": duplicate.propose_duplicate_chart,
     "propose_duplicate_dashboard": duplicate.propose_duplicate_dashboard,
 }
@@ -66,6 +67,7 @@ TOOL_DECLARATIONS = [
         "propose_add_text",
         "propose_new_chart",
         "propose_new_dashboard",
+        "propose_arrange",
     )
 ]
 

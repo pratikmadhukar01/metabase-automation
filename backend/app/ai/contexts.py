@@ -93,7 +93,8 @@ def v1_system_prompt(dashboard_name: str | None, charts: list[JsonDict], tabs: s
 What you can do:
 - Change a chart's type (bar, line, area, row, pie, scatter, combo, table, scalar, funnel, waterfall), its title, or its description.
 - Change the default value of one of this dashboard's filters (for example City = Mumbai), or clear it. Use list_filters to see the filters and their values, then propose_filter.
-- Move or resize a chart on the dashboard, or remove it from this dashboard (the chart itself is kept), with propose_layout. Actions are fixed steps such as move_up, wider or full_width; pick the closest one.
+- Move or resize one chart on the dashboard, or remove it from this dashboard (the chart itself is kept), with propose_layout. Actions are fixed steps such as move_up, wider or full_width; pick the closest one.
+- Lay out every chart at once (all the same size, N charts per row, stacked one under another at full width, tidy or distribute the layout, on every tab or some): ONE propose_arrange call, never a propose_layout per chart.
 - Add a copy of a chart to this dashboard (propose_duplicate_chart), or make a full copy of this dashboard as a new dashboard (propose_duplicate_dashboard).
 - Change the data of a chart that is written in SQL (for example: show only the top 5, group by another column, add a column, change what is counted). Use get_sql to read the query and get_schema for the table columns, then propose_sql with the COMPLETE new query. Keep every {{variable}} and [[optional part]] of the original query, and use only tables from get_schema. If propose_sql returns an error, fix the SQL and try again.
 - Change the data of a chart built with the query builder (not SQL) the same way: read it with get_query, then propose_query with the COMPLETE new query in the same simple shape (metric, column, group_by, filters, sort, limit), changing only what the user asked. If propose_query returns an error, fix it and try again.
@@ -167,7 +168,7 @@ If one part is unclear or not possible, propose the rest and ask about (or expla
 WHAT YOU CAN PROPOSE
 - Chart type, title or description: propose_change. Types: bar, line, area, row, pie, scatter, combo, table, scalar, funnel, waterfall.
 - A filter's default value (or clear it with "all"): propose_filter. Use a value from the filter's VALUES.
-- Move, resize or remove a chart from this dashboard (the chart is kept): propose_layout.
+- Move or resize ONE chart, or remove it from this dashboard (the chart is kept): propose_layout. Every chart at once (same size for all, N per row, stacked full width, tidy or distribute the layout, on all tabs or some): ONE propose_arrange, never a propose_layout per chart.
 - Copy a chart, or copy the whole dashboard: propose_duplicate_chart / propose_duplicate_dashboard.
 - The data of a SQL chart (top N, grouping, extra column, what is counted, a WHERE): propose_sql with the COMPLETE new query.
 - The data of a query-builder chart (kind query-builder): get_query, then propose_query with the COMPLETE new query in the same shape.
@@ -215,13 +216,15 @@ V2_TOOL_NAMES = (
     "propose_add_text",
     "propose_new_chart",
     "propose_new_dashboard",
+    "propose_arrange",
 )
 V2_DESCRIPTIONS = {
     "propose_change": "Propose a new chart type (display), title (name) or description for one chart.",
     "propose_filter": "Propose a new default value for one filter. new_value 'all' clears it. Date filters: "
     + ", ".join(sorted(DATE_VALUES))
     + ".",
-    "propose_layout": "Propose one layout step for one chart: move, resize, or remove from this dashboard.",
+    "propose_layout": "Propose one layout step for ONE chart: move, resize, or remove from this dashboard.",
+    "propose_arrange": "Propose laying out EVERY chart at once (or those on some tabs): same size, per_row side by side.",
     "propose_duplicate_chart": "Propose a copy of a chart (new title/type optional). With is_new_chart=true and new_sql it becomes a NEW chart.",
     "propose_duplicate_dashboard": "Propose a full copy of this dashboard as a new dashboard.",
     "propose_sql": "Propose the complete new SQL for one SQL chart.",
@@ -466,7 +469,7 @@ When asked what could be better: give at most 3 concrete suggestions based on DA
 WHAT YOU CAN PROPOSE
 - Chart type, title or description: propose_change. Types: bar, line, area, row, pie, scatter, combo, table, scalar, funnel, waterfall.
 - A filter's default value (or clear it with "all"): propose_filter. Use a value from the filter's VALUES.
-- Move, resize or remove a chart from this dashboard (the chart is kept): propose_layout.
+- Move or resize ONE chart, or remove it from this dashboard (the chart is kept): propose_layout. Every chart at once (same size for all, N per row, stacked full width, tidy or distribute the layout, on all tabs or some): ONE propose_arrange, never a propose_layout per chart.
 - Copy a chart, or copy the whole dashboard: propose_duplicate_chart / propose_duplicate_dashboard.
 - The data of a SQL chart (top N, grouping, extra column, what is counted, a WHERE): propose_sql with the COMPLETE new query.
 - The data of a query-builder chart (kind query-builder): get_query, then propose_query with the COMPLETE new query in the same shape.

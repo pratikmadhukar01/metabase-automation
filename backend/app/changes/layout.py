@@ -23,6 +23,8 @@ LAYOUT_ACTIONS = (
     "full_width",
     "remove",
 )
+ARRANGE = "arrange"  # the whole dashboard (or some tabs) at once: same size for every chart, N per row
+MAX_PER_ROW = 4  # 24 columns: 1, 2, 3 or 4 charts per row (24, 12, 8 or 6 columns each)
 
 
 class LayoutValidationError(ValueError):
@@ -199,23 +201,109 @@ def add_dashcard(dashcards: list[JsonDict], card_id: int, like: JsonDict | None 
     return cards
 
 
+def _is_chart(dc: JsonDict) -> bool:
+    return bool(dc.get("card_id") or (dc.get("card") or {}).get("id"))
+
+
+def tab_ids(tabs: list[JsonDict], names: list[str] | None) -> list[Any]:
+    """The ids of the named tabs (all tabs when no names; [None] for a dashboard without tabs).
+    Raises ValueError naming a tab that does not exist."""
+    if not tabs:
+        return [None]
+    if not names:
+        return [t["id"] for t in tabs]
+    by_name = {str(t.get("name", "")).strip().lower(): t["id"] for t in tabs}
+    missing = [n for n in names if str(n).strip().lower() not in by_name]
+    if missing:
+        raise ValueError(f"There is no tab called {missing[0]}. Tabs: {', '.join(t.get('name', '') for t in tabs)}.")
+    return [by_name[str(n).strip().lower()] for n in names]
+
+
+def usual_size(dashcards: list[JsonDict], tabs: list[Any]) -> tuple[int, int]:
+    """(charts per row, height) most charts on these tabs already have: the default when the user did not say."""
+    charts = [dc for dc in dashcards if _is_chart(dc) and dc.get("dashboard_tab_id") in tabs]
+    if not charts:
+        return 2, 6
+
+    def most(values: list[int]) -> int:
+        return max(set(values), key=lambda v: (values.count(v), v))
+
+    width = most([dc["size_x"] for dc in charts])
+    return max(1, min(MAX_PER_ROW, round(GRID / width))), most([dc["size_y"] for dc in charts])
+
+
+def arrange(dashcards: list[JsonDict], tabs: list[Any], per_row: int, height: int) -> list[JsonDict]:
+    """Every chart on these tabs the same size, `per_row` to a row, in their reading order (top to bottom, left to
+    right). Headings and text boxes stay full width where they were in that order. Other tabs are untouched."""
+    cards = [dict(dc) for dc in clean_dashcards(dashcards)]
+    width = GRID // per_row
+    for tab in tabs:
+        row = 0
+        line: list[JsonDict] = []
+
+        def flush() -> None:
+            nonlocal row, line
+            for i in range(0, len(line), per_row):
+                for j, dc in enumerate(line[i : i + per_row]):
+                    dc["row"], dc["col"], dc["size_x"], dc["size_y"] = row, j * width, width, height
+                row += height
+            line = []
+
+        for dc in sorted((c for c in cards if c.get("dashboard_tab_id") == tab), key=lambda d: (d["row"], d["col"])):
+            if _is_chart(dc):
+                line.append(dc)
+            else:  # a heading or text: its own full-width row
+                flush()
+                dc["row"], dc["col"], dc["size_x"] = row, 0, GRID
+                row += dc["size_y"]
+        flush()
+    return cards
+
+
+def arranged(dash: JsonDict, p: Proposal) -> list[JsonDict]:
+    """The dashboard's cards after an arrange proposal (tabs found by name: ids differ on the preview copy)."""
+    a = p["arrange"]
+    return arrange(dash["dashcards"], tab_ids(dash.get("tabs") or [], a.get("tabs")), a["per_row"], a["height"])
+
+
+def arrange_text(dash: JsonDict, tabs: list[Any], per_row: int | None = None, height: int | None = None) -> str:
+    """How the charts on these tabs are laid out, in words (the Before and After of an arrange proposal)."""
+    charts = [dc for dc in dash["dashcards"] if _is_chart(dc) and dc.get("dashboard_tab_id") in tabs]
+    count = f"{len(charts)} chart{'' if len(charts) == 1 else 's'}"
+    if per_row is not None and height is not None:
+        return f"{count}, {per_row} per row, each {GRID // per_row} of {GRID} columns wide " f"and {height} rows tall"
+    sizes = sorted({(dc["size_x"], dc["size_y"]) for dc in charts}, key=lambda s: (-s[0], -s[1]))
+    if len(sizes) == 1:
+        return f"{count}, each {sizes[0][0]} of {GRID} columns wide and {sizes[0][1]} rows tall"
+    shown = ", ".join(f"{x}x{y}" for x, y in sizes[:4]) + (" ..." if len(sizes) > 4 else "")
+    return f"{count} in {len(sizes)} sizes (columns x rows: {shown})"
+
+
+def _after(dash: JsonDict, p: Proposal, target: JsonDict | None) -> list[JsonDict]:
+    if p.get("layout_action") == ARRANGE:
+        return arranged(dash, p)
+    assert target is not None
+    return apply_layout(dash["dashcards"], target["id"], p["layout_action"])
+
+
 def preview_layout(p: Proposal) -> JsonDict:
     """Copy the dashboard, then rearrange the COPY. The live dashboard is untouched."""
     live = m.get_dashboard(p["dashboard_id"])
-    live_target = dashcard_for_chart(live, p["chart_id"])
-    if live_target is None:
+    whole = p.get("layout_action") == ARRANGE
+    live_target = None if whole else dashcard_for_chart(live, p["chart_id"])
+    if live_target is None and not whole:
         raise m.MetabaseError("That chart is no longer on the dashboard.")
     # Validate tabs & geometry on the live dashboard before creating a draft in Metabase
-    build_dashboard_layout_payload(live, apply_layout(live["dashcards"], live_target["id"], p["layout_action"]))
+    build_dashboard_layout_payload(live, _after(live, p, live_target))
     draft = m.copy_dashboard(p["dashboard_id"], f"[Draft] {live.get('name', 'Dashboard')}")
     p["draft_id"] = draft["id"]
     p["draft_deep"] = bool(draft.get("deep_copy"))
     try:
         copy = m.get_dashboard(draft["id"])
-        target = _in_copy(live, copy, p["chart_id"])
-        if target is None:
+        target = None if whole else _in_copy(live, copy, p["chart_id"])
+        if target is None and not whole:
             raise m.MetabaseError("That chart is not on the draft copy of the dashboard.")
-        moved = apply_layout(copy["dashcards"], target["id"], p["layout_action"])
+        moved = _after(copy, p, target)
         payload = build_dashboard_layout_payload(copy, moved)
         m.update_dashboard(draft["id"], payload)
         m.publish_dashboard(draft["id"])
@@ -232,10 +320,13 @@ def approve_layout(p: Proposal, backup: BackupFn = no_backup) -> JsonDict:
             "status": "stale",
             "message": "The dashboard layout was changed by someone else since the proposal. Please ask again.",
         }
-    target = dashcard_for_chart(fresh, p["chart_id"])
-    if target is None:
+    target = None if p.get("layout_action") == ARRANGE else dashcard_for_chart(fresh, p["chart_id"])
+    if target is None and p.get("layout_action") != ARRANGE:
         return {"status": "stale", "message": "That chart is no longer on the dashboard."}
-    moved = apply_layout(fresh["dashcards"], target["id"], p["layout_action"])
+    try:
+        moved = _after(fresh, p, target)
+    except ValueError as e:  # a tab it arranges was renamed or removed since
+        return {"status": "stale", "message": str(e)}
     payload = build_dashboard_layout_payload(fresh, moved)
     p["before_state"] = {
         "dashcards": clean_dashcards(fresh["dashcards"]),

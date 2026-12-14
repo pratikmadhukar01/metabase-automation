@@ -1,15 +1,23 @@
-"""Gemini tool: propose moving, resizing or removing a chart on the dashboard."""
+"""Gemini tools: move, resize or remove one chart (propose_layout), or lay out every chart at once (propose_arrange)."""
 
 import uuid
+from typing import Any
 
-from app.ai.tools.context import Context
+from app.ai.tools.context import Context, whole_layout
 from app.changes.layout import (
+    ARRANGE,
+    GRID,
     LAYOUT_ACTIONS,
+    MAX_PER_ROW,
     LayoutValidationError,
     apply_layout,
+    arrange,
+    arrange_text,
     build_dashboard_layout_payload,
     position_text,
     signature,
+    tab_ids,
+    usual_size,
 )
 from app.core.types import ToolResult
 from app.integrations.shapes import dashcard_for_chart
@@ -21,6 +29,9 @@ def propose_layout(ctx: Context, chart_id: int, action: str) -> ToolResult:
         return {"error": "That chart is not on one of the user's dashboards."}
     if action not in LAYOUT_ACTIONS:
         return {"error": f"Unknown layout action '{action}'. Use one of: {', '.join(LAYOUT_ACTIONS)}."}
+    guard = whole_layout(ctx, dashboard_id, {"chart_id": chart_id, "action": action})
+    if guard:
+        return {"error": guard}
     dash = ctx.dashboard(dashboard_id)
     dc = dashcard_for_chart(dash, chart_id)
     if dc is None:
@@ -58,6 +69,66 @@ def propose_layout(ctx: Context, chart_id: int, action: str) -> ToolResult:
     }
 
 
+def propose_arrange(
+    ctx: Context,
+    dashboard_id: int | None = None,
+    per_row: int | None = None,
+    height: int | None = None,
+    tabs: list[Any] | None = None,
+) -> ToolResult:
+    """Every chart on the dashboard (or on the named tabs) the same size, per_row to a row, in reading order."""
+    if dashboard_id is None or dashboard_id not in ctx.dashboard_ids:
+        return {"error": "The user does not have access to that dashboard."}
+    dash = ctx.dashboard(dashboard_id)
+    names = [str(t).strip() for t in tabs or [] if str(t).strip()] or None
+    try:
+        ids = tab_ids(dash.get("tabs") or [], names)
+    except ValueError as e:
+        return {"error": str(e)}
+    usual_per_row, usual_height = usual_size(dash["dashcards"], ids)
+    try:
+        per_row = int(per_row) if per_row is not None else usual_per_row
+        height = int(height) if height is not None else usual_height
+    except (TypeError, ValueError):
+        return {"error": "per_row and height must be whole numbers."}
+    if not 1 <= per_row <= MAX_PER_ROW:
+        return {"error": f"per_row must be 1 to {MAX_PER_ROW} ({GRID} columns: 1 = full width, 2 = half, 3, 4)."}
+    if not 2 <= height <= 20:
+        return {"error": "height must be 2 to 20 rows (6 is the usual chart height)."}
+    after = arrange(dash["dashcards"], ids, per_row, height)
+    try:
+        build_dashboard_layout_payload(dash, after)
+    except LayoutValidationError as e:
+        return {"error": str(e)}
+    if signature(after) == signature(dash["dashcards"]):
+        return {"error": "The charts are already laid out like that."}
+    all_tabs = names is None or len(set(ids)) == len(dash.get("tabs") or [])
+    tab_names = [str(t.get("name")) for t in dash.get("tabs") or [] if t["id"] in ids]
+    where = "All charts" if all_tabs else f"Charts on {', '.join(tab_names)}"
+    pid = uuid.uuid4().hex[:8]
+    ctx.proposals[pid] = {
+        "id": pid,
+        "user_id": ctx.user_id,
+        "kind": "layout",
+        "chart_id": 0,  # the whole dashboard, not one chart
+        "field": "layout",
+        "dashboard_id": dashboard_id,
+        "chart_name": where,
+        "layout_action": ARRANGE,
+        "arrange": {"per_row": per_row, "height": height, "tabs": names, "all_tabs": all_tabs},
+        "old_sig": signature(dash["dashcards"]),
+        "old": arrange_text(dash, ids),
+        "new": arrange_text(dash, ids, per_row, height),
+        "status": "pending",
+    }
+    return {
+        "status": "proposal_saved",
+        "proposal_id": pid,
+        "to": ctx.proposals[pid]["new"],
+        "note": "Nothing has changed. Waiting for the user to approve.",
+    }
+
+
 DECLARATIONS = [  # what Gemini is told about these tools
     {
         "name": "propose_layout",
@@ -74,6 +145,34 @@ DECLARATIONS = [  # what Gemini is told about these tools
                 "action": {"type": "string", "enum": list(LAYOUT_ACTIONS)},
             },
             "required": ["chart_id", "action"],
+        },
+    },
+    {
+        "name": "propose_arrange",
+        "description": (
+            "Propose laying out EVERY chart of the open dashboard at once (or only the charts on the given tabs): the "
+            "same width and height for all, per_row charts side by side in each row, in their current order; "
+            "headings and text stay full width. One call does it all. Use it, never propose_layout steps, for: all "
+            "charts the same size, N charts per row, stack them one after another at full width (per_row 1), tidy up "
+            "or distribute the layout. Nothing changes until the user approves."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "per_row": {
+                    "type": "integer",
+                    "description": "Charts per row: 1 (full width), 2, 3 or 4. Leave out to keep the most common width.",
+                },
+                "height": {
+                    "type": "integer",
+                    "description": "Height of every chart in grid rows (6 is usual). Leave out to keep the most common.",
+                },
+                "tabs": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Names of the tabs to arrange. Leave out for every tab.",
+                },
+            },
         },
     },
 ]

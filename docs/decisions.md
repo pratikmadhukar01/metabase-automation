@@ -223,3 +223,16 @@ new charts matched the first of the two by name and landed with the old charts; 
 "Overview", or "Main" when the new tab is itself called "Overview". Applying an older proposal without it picks the
 same way, and refuses if the two names would still be equal. Tested on the reported chat, as an eval case
 (`tab-first-named-overview`), and on a copy of a real dashboard without tabs.
+
+### 30. "All charts the same size" is one change, made in code
+**Bug:** "all charts the same size", "two charts in one row", "stack them full width on both tabs" never came out
+right. Gemini could only use one-chart steps (wider = +4 columns, taller = +2 rows), each pushing the other charts
+down, so it took several tries and charts ended up 16 or 20 columns wide, never side by side.
+**Fix (code):** a new tool, `propose_arrange` (per_row 1-4, height, tabs), lays out every chart on the chosen tabs in
+one change: the same size for all, N per row in reading order, headings kept full width, other tabs untouched. The
+preview, Approve and Undo are the normal layout ones (tabs found by name, so it also works on the preview copy).
+One-chart layout steps are refused, with a pointer to `propose_arrange`, when the user's message is about every chart
+(all / both / each, same size, N per row, stack, distribute), so Gemini cannot fall back to the old way. Eval cases:
+`layout-same-size-all`, `layout-same-size-all-tabs`, `layout-stack-full-width`, `layout-two-per-row`,
+`layout-two-per-row-follow-up`, `layout-three-per-row-one-tab`; `multi-maximize-all` (12 steps) became
+`layout-maximize-all` (one arrange). Checked on a copy of a real two-tab dashboard: 2 per row and 1 per row, Undo exact.

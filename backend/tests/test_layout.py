@@ -4,12 +4,13 @@ import copy
 
 import pytest
 
+from app.ai.agent import Turn
 from app.changes import charts, layout
 from app.core import security
 from app.integrations import metabase as m
 from app.integrations import shapes
 from tests import fakes
-from tests.helpers import expect
+from tests.helpers import call, expect, run_agent
 
 dc = fakes.dashcard
 NAMES = {40: "Revenue", 41: "Trend", 42: "By Mode", 43: "By City", 60: "Chart 60", 70: "Orders", 71: "Profit"}
@@ -207,3 +208,96 @@ def test_chart_type_warnings(mb):
     assert "single value" in charts.display_warnings(two_columns, "scalar")[0]
     assert "two numeric" in charts.display_warnings(two_columns, "scatter")[0]
     assert charts.display_warnings({"id": 2}, "pie") == []
+
+
+def places(mb, did):
+    """{chart id: (row, col, width, height)} of every chart on a dashboard."""
+    return {x["card_id"]: (x["row"], x["col"], x["size_x"], x["size_y"]) for x in mb.dashboards[did]["dashcards"]}
+
+
+def test_arrange_gives_every_chart_the_same_size_n_per_row_on_every_tab(mb):
+    cards = shapes.clean_dashcards(mb.dashboards[8]["dashcards"])
+    out = layout.arrange(cards, [20, 21], 2, 6)
+    by = {c["card_id"]: (c["row"], c["col"], c["size_x"], c["size_y"]) for c in out}
+    assert by == {80: (0, 0, 12, 6), 81: (0, 12, 12, 6), 82: (0, 0, 12, 6)}  # A1, A2 side by side; B1 on Tab B
+    stacked = layout.arrange(shapes.clean_dashcards(mb.dashboards[4]["dashcards"]), [None], 1, 5)
+    assert [(c["row"], c["col"], c["size_x"], c["size_y"]) for c in stacked] == [
+        (0, 0, 24, 5), (5, 0, 24, 5), (10, 0, 24, 5), (15, 0, 24, 5)
+    ]  # fmt: skip
+    for per_row in (1, 2, 3, 4):
+        out = layout.arrange(cards, [20, 21], per_row, 4)
+        for tab in (20, 21):
+            assert no_overlap([c for c in out if c["dashboard_tab_id"] == tab])
+
+
+def test_arrange_keeps_reading_order_and_headings_full_width_and_leaves_other_tabs(mb):
+    heading = {**dc(30, None, 4, 0, 24, 1, tab_id=20), "visualization_settings": {"text": "## Part two"}}
+    cards = shapes.clean_dashcards(mb.dashboards[8]["dashcards"] + [heading])
+    cards[1]["row"] = 5  # A2 below the heading
+    out = {c["id"]: c for c in layout.arrange(cards, [20], 3, 6)}
+    assert (out[21]["row"], out[21]["size_x"]) == (0, 8)  # A1 alone in its row: the heading comes next
+    assert (out[30]["row"], out[30]["col"], out[30]["size_x"], out[30]["size_y"]) == (6, 0, 24, 1)
+    assert (out[22]["row"], out[22]["col"]) == (7, 0)
+    assert (out[23]["row"], out[23]["size_x"], out[23]["size_y"]) == (0, 12, 4)  # Tab B untouched
+
+
+def test_arrange_through_the_agent_previews_approves_and_undoes_the_whole_dashboard(svc, store, mb, alice):
+    before = copy.deepcopy(mb.dashboards[8]["dashcards"])
+    res, _ = run_agent(
+        svc, store, alice, 8, [call("propose_arrange", per_row=2, height=6), Turn(text="Here it is.")],
+        "two charts in one row, same size, for both tabs",
+    )  # fmt: skip
+    p = res["proposal"]
+    assert p["kind"] == "layout" and p["chart_name"] == "All charts"
+    assert p["old"] == "3 charts, each 12 of 24 columns wide and 4 rows tall"
+    assert p["new"] == "3 charts, 2 per row, each 12 of 24 columns wide and 6 rows tall"
+    assert places(mb, p["draft_id"])[81] == (0, 12, 12, 6) and mb.dashboards[8]["dashcards"] == before
+    svc.approve(alice, p["id"])
+    assert places(mb, 8) == {80: (0, 0, 12, 6), 81: (0, 12, 12, 6), 82: (0, 0, 12, 6)}
+    svc.undo(alice, p["id"])
+    assert sorted(layout.signature(mb.dashboards[8]["dashcards"])) == sorted(layout.signature(before))
+
+
+def test_arrange_one_tab_by_name_defaults_to_the_usual_size_and_refuses_bad_input(svc, store, mb, alice):
+    for args, error in (
+        ({"tabs": ["Nope"]}, "There is no tab called Nope. Tabs: Tab A, Tab B."),
+        ({"per_row": 6}, "per_row must be 1 to 4"),
+        ({"height": 1}, "height must be 2 to 20"),
+        ({"per_row": "two"}, "whole numbers"),
+    ):
+        res, model = run_agent(svc, store, alice, 8, [call("propose_arrange", **args), Turn(text="ok")], "x")
+        assert error in model.results[0][0]["response"]["error"] and not res.get("proposal"), args
+    res, _ = run_agent(
+        svc, store, alice, 8, [call("propose_arrange", tabs=["tab b"], per_row=1), Turn(text="ok")],
+        "make the charts on tab b full width",
+    )  # fmt: skip
+    p = res["proposal"]
+    assert (
+        p["chart_name"] == "Charts on Tab B"
+        and p["new"] == "1 chart, 1 per row, each 24 of 24 columns wide and 4 rows tall"
+    )
+    svc.approve(alice, p["id"])
+    assert places(mb, 8)[82] == (0, 0, 24, 4) and places(mb, 8)[80] == (0, 0, 12, 4)  # Tab A untouched
+
+
+def test_arrange_that_changes_nothing_is_refused_and_a_renamed_tab_makes_it_stale(svc, store, mb, alice):
+    res, model = run_agent(svc, store, alice, 7, [call("propose_arrange", per_row=2, height=4), Turn(text="ok")], "x")
+    assert "already laid out like that" in model.results[0][0]["response"]["error"]
+    res, _ = run_agent(svc, store, alice, 8, [call("propose_arrange", tabs=["Tab B"], per_row=1), Turn(text="ok")], "x")
+    mb.dashboards[8]["tabs"][1]["name"] = "Renamed"
+    expect(409, svc.approve, alice, res["proposal"]["id"])
+
+
+def test_one_chart_steps_are_refused_when_the_user_asks_to_lay_out_every_chart(svc, store, mb, alice):
+    for said in ("all charts size should be same", "two charts in one row, distribute it for both tabs",
+                 "make all charts width full and stacked one after another"):  # fmt: skip
+        res, model = run_agent(svc, store, alice, 8, [call("propose_layout", chart_id=80, action="wider"),
+                                                      Turn(text="ok")], said)  # fmt: skip
+        assert "propose_arrange" in model.results[0][0]["response"]["error"], said
+        assert not res.get("proposal")
+    res, _ = run_agent(svc, store, alice, 4, [call("propose_layout", chart_id=41, action="wider"), Turn(text="ok")],
+                       "make the trend chart wider")  # fmt: skip
+    assert res["proposal"]["layout_action"] == "wider"  # one named chart: the step is fine
+    res, _ = run_agent(svc, store, alice, 8, [call("propose_layout", chart_id=81, action="remove"), Turn(text="ok")],
+                       "remove the A2 chart, all of it")  # fmt: skip
+    assert res["proposal"]["layout_action"] == "remove"

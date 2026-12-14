@@ -105,6 +105,34 @@ def wrong_kind(ctx: "Context", dashboard_id: int, args: JsonDict) -> str | None:
     )
 
 
+_LAYOUT_WORD = (
+    r"(sizes?|width|wide|height|tall|same|rows?|stack\w*|distribut\w*|arrang\w*|layout|align\w*|uniform|equal|grid)"
+)
+_WHOLE_LAYOUT = re.compile(
+    rf"\b(all|every|each|both)\b.*\b{_LAYOUT_WORD}\b|\b{_LAYOUT_WORD}\b.*\b(all|every|each|both)\b"
+    r"|\b(\w+)\s+(charts?|graphs?)\s+(per|in\s+(one|a|each|every|single))\s+(single\s+)?row\b|\bside\s+by\s+side\b",
+    re.I,
+)
+_LAYOUT_FOLLOW_UP = re.compile(rf"\b{_LAYOUT_WORD}\b", re.I)
+
+
+def whole_layout(ctx: "Context", dashboard_id: int, args: JsonDict) -> str | None:
+    """A move or resize of ONE chart while the user asks to lay out every chart (same size, N per row, stacked):
+    one chart at a time cannot do that (each step pushes the others around). Point Gemini to propose_arrange."""
+    if not ctx.said or args.get("action") == "remove":
+        return None
+    asked = _WHOLE_LAYOUT.search(ctx.said) or (
+        _LAYOUT_FOLLOW_UP.search(ctx.said) and _WHOLE_LAYOUT.search(ctx.last_turn)
+    )  # "still not on one row" after "two charts in one row"
+    chart = ctx.charts_on(dashboard_id).get(int(args["chart_id"])) if str(args.get("chart_id")).isdigit() else None
+    if not asked or (chart and mentioned(chart["name"], ctx.said)):
+        return None
+    return (
+        "The user wants every chart laid out together. Do not move or resize charts one by one: call propose_arrange "
+        "ONCE (per_row: 1 full width, 2, 3 or 4 side by side; height in rows; tabs: leave out for every tab)."
+    )
+
+
 def summary(card: JsonDict) -> JsonDict:
     return {
         "id": card["id"],

@@ -212,9 +212,6 @@ RENAME_AND_NEXT = Turn(
 def test_next_steps_come_in_the_same_call_and_show_after_approve_with_no_extra_call(svc, store, mb, alice):
     out, model = run_agent(svc, store, alice, 4, [RENAME_AND_NEXT], "make Revenue a line chart", "v3")
     assert len(model.results) == 0  # one Gemini call: the change and its next steps together
-    assert all(
-        "next_steps" in d["parameters"]["required"] for d in model.declarations if d["name"].startswith("propose_")
-    )
     p = out["proposal"]
     assert [s["title"] for s in p["next_steps"]] == ["Revenue by city", "Payment share"]
     assert svc.suggestions(alice, 4)["ideas"] == []  # not before the change is approved

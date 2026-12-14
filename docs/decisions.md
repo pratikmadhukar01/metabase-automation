@@ -196,3 +196,6 @@ no tool to remove filters it offered to remove every chart, twice. Fixed in code
 stay; preview and undo as usual); removing or renaming charts while the user talks about filters or tabs (no chart
 named) is sent back to Gemini; a new dashboard gets only filters the user asked for or that were in the approved
 plan; and a new dashboard's chat starts with a message saying exactly what was built.
+Update: as a required field on every change tool, next steps made Gemini stop after the first change of a
+multi-part request (5/5 failed, with the steps asked in the first or the last call). The field was removed from the
+tools; how next steps are made is open again (see the next entry once decided).

@@ -137,6 +137,38 @@ def test_a_new_chart_and_a_tab_for_it_in_one_bundle(svc, store, mb, alice):
     assert set(mb.cards) == {41, 42, 50}
 
 
+def test_a_first_tab_called_overview_gets_the_new_charts_and_the_old_charts_go_on_main(svc, store, mb, alice):
+    # the reported chat: a dashboard without tabs, "add a new tab with two charts", Gemini names the tab "Overview".
+    # The current charts used to go on a first tab also called "Overview", and the new charts landed there.
+    chart = {"table": "orders", "display": "bar", "tab": "Overview"}
+    turn = calls(
+        ("propose_add_tab", {"name": "Overview", "chart_ids": []}),
+        ("propose_new_chart", dict(chart, title="Orders by city", query={"metric": "count", "group_by": ["city"]})),
+        (
+            "propose_new_chart",
+            dict(chart, title="Orders by payment", query={"metric": "count", "group_by": ["payment_mode"]}),
+        ),
+    )
+    p = run_agent(svc, store, alice, 4, [turn])[0]["proposal"]
+    assert "Main (all current charts), Overview (empty)" in str(p["items"][0]["new"])
+    svc.approve(alice, p["id"])
+    dash = mb.dashboards[4]
+    tabs = {t["name"]: t["id"] for t in dash["tabs"]}
+    on = {mb.cards[dc["card_id"]]["name"]: dc["dashboard_tab_id"] for dc in dash["dashcards"] if dc.get("card_id")}
+    assert list(tabs) == ["Main", "Overview"]
+    assert on["Orders by city"] == on["Orders by payment"] == tabs["Overview"]
+    assert {on[mb.cards[c]["name"]] for c in (41, 42, 50)} == {tabs["Main"]}
+
+
+def test_an_older_tab_proposal_without_a_first_tab_name_still_never_doubles_a_name():
+    from app.changes.dashboard import _add_tab
+
+    tabs, cards = _add_tab([], [{"id": 1, "row": 0, "col": 0, "size_y": 4}], {"name": "overview"}, lambda cid: None)
+    assert [t["name"] for t in tabs] == ["Main", "overview"] and cards[0]["dashboard_tab_id"] == tabs[0]["id"]
+    tabs, _ = _add_tab([], [], {"name": "Trends"}, lambda cid: None)
+    assert [t["name"] for t in tabs] == ["Overview", "Trends"]
+
+
 def test_a_failing_part_goes_back_to_gemini_and_the_rest_is_previewed(svc, store, mb, alice):
     first = calls(
         ("propose_change", {"chart_id": 41, "field": "name", "new_value": "Total revenue"}),

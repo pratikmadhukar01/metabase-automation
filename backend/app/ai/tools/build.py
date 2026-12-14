@@ -11,7 +11,7 @@ from typing import Any
 from app.ai.tools.context import Context, mentioned
 from app.ai.tools.sql import dashboard_tables
 from app.changes.charts import ALLOWED_DISPLAY
-from app.changes.dashboard import column_info, linkable, new_param, structure
+from app.changes.dashboard import column_info, first_tab_name, linkable, new_param, structure
 from app.changes.filters import DATE_VALUES, find_param
 from app.changes.layout import signature
 from app.core.types import JsonDict, ToolResult
@@ -232,10 +232,13 @@ def propose_add_tab(
         if dc is None:
             return {"error": f"Chart {cid} is not on this dashboard."}
         moved.append((dc.get("card") or {}).get("name") or "a chart")
+    edit: JsonDict = {"type": "add_tab", "name": name, "move_chart_ids": ids}
+    if not tabs:  # the current charts go on a first tab, never named like the new one
+        edit["first_tab"] = first_tab_name(name)
     old = "Tabs: " + ", ".join(map(str, tabs)) if tabs else "No tabs"
-    new = "Tabs: " + ", ".join(map(str, tabs or ["Overview (all current charts)"])) + f", {name}"
+    new = "Tabs: " + ", ".join(map(str, tabs or [f"{edit['first_tab']} (all current charts)"])) + f", {name}"
     new += f" (with {_names(moved)} moved there)" if moved else " (empty)"
-    return _edit(ctx, dashboard_id, dash, {"type": "add_tab", "name": name, "move_chart_ids": ids}, "New tab", old, new)
+    return _edit(ctx, dashboard_id, dash, edit, "New tab", old, new)
 
 
 def propose_remove_filter(

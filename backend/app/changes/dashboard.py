@@ -25,6 +25,7 @@ EDIT_TYPES = (
     "remove_filter",
 )  # every kind of dashboard edit
 FIRST_TAB = "Overview"  # name of the first tab when a dashboard without tabs gets its first extra tab
+OTHER_FIRST_TAB = "Main"  # ... when the new tab itself is called "Overview": two tabs never share a name
 PARAM_TYPES = {"text": ("string/=", "string"), "number": ("number/=", "number"), "date": ("date/all-options", "date")}
 TAG_FITS = {"text": ("text",), "number": ("number",), "date": ("date",)}  # SQL variable types per filter kind
 
@@ -138,13 +139,23 @@ def apply_edit(dash: JsonDict, edit: JsonDict, find: Finder) -> JsonDict:
     return {"parameters": params, "dashcards": dashcards, "tabs": tabs}
 
 
+def first_tab_name(new_tab: str) -> str:
+    """The name for the tab the current charts go on, when a dashboard without tabs gets its first tab."""
+    return OTHER_FIRST_TAB if new_tab.strip().lower() == FIRST_TAB.lower() else FIRST_TAB
+
+
 def _add_tab(
     tabs: list[JsonDict], dashcards: list[JsonDict], edit: JsonDict, find: Finder
 ) -> tuple[list[JsonDict], list[JsonDict]]:
     if any(t.get("name", "").lower() == edit["name"].lower() for t in tabs):
         raise m.MetabaseError(f"There is already a tab called {edit['name']}.")
     if not tabs:  # Metabase needs every card on a tab once tabs exist: the current cards go on a first tab
-        tabs = [{"id": -1, "name": FIRST_TAB, "position": 0}]
+        first = edit.get("first_tab") or first_tab_name(
+            edit["name"]
+        )  # chosen when it was proposed (the preview says it)
+        if first.lower() == edit["name"].lower():
+            raise m.MetabaseError(f"There is already a tab called {edit['name']}.")
+        tabs = [{"id": -1, "name": first, "position": 0}]
         for dc in dashcards:
             dc["dashboard_tab_id"] = -1
     new_id = min([t["id"] for t in tabs if isinstance(t.get("id"), int)] + [0]) - 1

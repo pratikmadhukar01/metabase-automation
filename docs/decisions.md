@@ -214,3 +214,12 @@ signal, so they are computed where that data lives.
 **Never in the way:** tracing is off without `PHOENIX_URL`; spans are sent in the background and dropped if
 Phoenix is down; scores go through one background thread with a short timeout.
 **Left for later:** an AI judge for reply wording, repeated runs for flakiness (`--repeat` exists), active users.
+
+### 29. Two tabs never share a name, also the first one
+**Bug:** on a dashboard without tabs, "add a new tab with two charts" with the tab named "Overview" made two tabs
+called "Overview": our code puts the current charts on a first tab, and that one was always called "Overview". The
+new charts matched the first of the two by name and landed with the old charts; the new tab stayed empty.
+**Fix (code):** the first tab is named when the change is proposed (`first_tab` on the edit, shown in the preview):
+"Overview", or "Main" when the new tab is itself called "Overview". Applying an older proposal without it picks the
+same way, and refuses if the two names would still be equal. Tested on the reported chat, as an eval case
+(`tab-first-named-overview`), and on a copy of a real dashboard without tabs.

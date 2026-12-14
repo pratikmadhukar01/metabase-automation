@@ -554,10 +554,13 @@ function renderGuide() {
 }
 /* ---------------------------------------------------------------- suggestions (tips from the app, ideas from Gemini) */
 // shown when a dashboard opens. A suggestion changes nothing: "Try it" sends its request to the chat as usual.
-async function loadSuggestions() {
+async function loadSuggestions(afterApprove) {
   const id = state.current; if (!id) return;
   try {
     const s = await api('GET', `/api/dashboards/${id}/suggestions`); if (id !== state.current) return;
+    const seen = new Set(((state.sugg || {}).ideas || []).map(i => i.key));
+    // next steps that came with the change just approved: open the box once so they are seen (choice not saved)
+    if (afterApprove && s.ideas.some(i => i.source === 'next' && !seen.has(i.key))) state.ideasClosed = false;
     state.sugg = s; renderSuggestions();
     if (!s.ideas_fresh && !state.ideasAsked[id]) {   // new business ideas at most once per dashboard per page load
       state.ideasAsked[id] = true; state.ideasLoading = true; state.ideasNote = ''; renderSuggestions();
@@ -568,7 +571,8 @@ async function loadSuggestions() {
   } catch (e) { state.sugg = null; renderSuggestions(); }
 }
 function renderSuggestions() {
-  const s = state.sugg || { tips: [], ideas: [] }, box = $('ideasBox'), items = [...s.tips, ...s.ideas];
+  const s = state.sugg || { tips: [], ideas: [] }, box = $('ideasBox');
+  const items = [...s.ideas.filter(i => i.source === 'next'), ...s.tips, ...s.ideas.filter(i => i.source !== 'next')];
   const badge = $('askBtn').querySelector('.count'); if (badge) badge.remove();
   if (items.length) $('askBtn').appendChild(el('span', 'count', String(items.length)));
   box.innerHTML = '';
@@ -580,10 +584,10 @@ function renderSuggestions() {
   box.appendChild(head);
   if (state.ideasClosed) return;
   items.forEach(i => {
-    const card = el('div', 'idea ' + (i.source === 'idea' ? 'idea-ai' : 'idea-tip'));
+    const card = el('div', 'idea ' + (i.source === 'tip' ? 'idea-tip' : 'idea-ai'));
     const x = el('button', 'x', '\u00d7'); x.type = 'button'; x.title = 'Not useful: hide it'; x.setAttribute('aria-label', 'Hide this suggestion');
     x.onclick = () => dismissIdea(i);
-    card.append(el('span', 'src', i.source === 'idea' ? 'Business idea' : 'Tip'), el('b', '', i.title), el('p', '', i.why),
+    card.append(el('span', 'src', { next: 'Next step', idea: 'Business idea' }[i.source] || 'Tip'), el('b', '', i.title), el('p', '', i.why || ''),
                 btn('small', 'Try it', () => tryIdea(i)), x);
     box.appendChild(card);
   });
@@ -795,7 +799,7 @@ async function decide(action) {
     if (e.status === 409 || e.status === 404) { state.pending = null; closeReview(); settleLine(p.id, 'No longer available'); }
     else $('approveBtn').disabled = $('rejectBtn').disabled = false;
   }
-  loadHistory(); if (action === 'approve') loadSuggestions();
+  loadHistory(); if (action === 'approve') loadSuggestions(true);
 }
 async function undo(id) {
   try {

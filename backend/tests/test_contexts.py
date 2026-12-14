@@ -143,9 +143,10 @@ PLAN = "Here is my plan:\n" + "\n".join(f"{i}. Chart {i}: sum of amount by city,
 PLAN += "\nShall I build it? You can also tell me what to change."
 
 
-def test_v3_decides_between_act_ask_and_plan_with_the_v2_tools(svc, alice):
+def test_v3_decides_between_act_ask_and_plan_with_the_v2_tools_plus_next_steps(svc, alice):
     v2, v3 = build(svc, alice, "v2"), build(svc, alice, "v3")
-    assert v3.version == "v3" and v3.declarations == v2.declarations
+    assert v3.version == "v3" and v3.declarations[:-1] == v2.declarations
+    assert v3.declarations[-1]["name"] == "suggest_next" and "NEXT STEPS" in v3.system
     for words in (
         "business analyst",
         "ACT",

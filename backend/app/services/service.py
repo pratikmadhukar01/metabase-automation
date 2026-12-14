@@ -209,6 +209,31 @@ class Service:
             "ideas_fresh": idea_rules.is_fresh(saved, fingerprint),
         }
 
+    def set_next_steps(self, user_id: int, proposal_id: str, raw: Any) -> list[JsonDict]:
+        """Keep the next steps Gemini gave with a change on that change, until it is approved. Cleaned here."""
+        p = self._mine(user_id, proposal_id, {"pending"})
+        names = {str(i.get("new_title") or i.get("chart_name") or "").lower() for i in p.get("items") or [p]}
+        p["next_steps"] = idea_rules.clean_ideas(raw, names - {""}, source="next")
+        self.store.update_proposal(p)
+        return p["next_steps"]
+
+    def _save_next_steps(self, p: Proposal) -> None:
+        """An approved change brings its next steps: they become the dashboard's ideas (no extra Gemini call)."""
+        if not p.get("next_steps"):
+            return
+        target = int(p.get("new_dashboard_id") or 0) if p.get("kind") in NEW_DASHBOARD_KINDS else int(p["dashboard_id"])
+        if not target:
+            return
+        try:
+            _, fingerprint, dash, _ = idea_rules.snapshot(target)
+        except m.MetabaseError as e:  # suggestions are optional: never fail an approve over them
+            log.warning("next steps not saved for proposal %s: %s", p["id"], e)
+            return
+        names = {str((dc.get("card") or {}).get("name") or "").lower() for dc in dash.get("dashcards") or []}
+        steps = [s for s in p["next_steps"] if s["title"].lower() not in names]
+        if steps:
+            self.store.save_ideas(target, fingerprint, steps)
+
     def suggestions(self, user_id: int, dashboard_id: int) -> JsonDict:
         """What to show when the dashboard opens. No AI call: business ideas come from the saved ones."""
         self.require_dashboard(user_id, dashboard_id)
@@ -612,6 +637,7 @@ class Service:
             self.store.add_dashboard(user_id, p["new_dashboard_id"], p["new_title"])
         p["decided_at"] = time.time()
         self.store.update_proposal(p)
+        self._save_next_steps(p)
         self.store.audit("approved", user_id, p["dashboard_id"], p["id"], {"backup_id": out.get("backup_id")})
         log.info(
             "approved proposal=%s user=%s dashboard=%s backup=%s",

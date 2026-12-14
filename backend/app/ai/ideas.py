@@ -25,6 +25,7 @@ log = logging.getLogger("dashboard.ideas")
 
 MAX_TIPS = 4
 MAX_IDEAS = 4
+MAX_NEXT = 3  # next steps that come with a change
 IDEAS_PER_DAY = 10  # Gemini idea calls per user per day
 IDEAS_MIN_AGE = 6 * 3600  # saved ideas are reused this long even if the dashboard changed meanwhile
 DISMISS_SECONDS = 30 * 86400  # a dismissed suggestion stays hidden this long
@@ -207,8 +208,9 @@ def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:60]
 
 
-def clean_ideas(raw: Any, existing_names: set[str]) -> list[JsonDict]:
-    """Keep well-formed, short ideas; drop ones that repeat an existing chart. Never trusts Gemini's output shape."""
+def clean_ideas(raw: Any, existing_names: set[str], source: str = "idea") -> list[JsonDict]:
+    """Keep well-formed, short ideas; drop ones that repeat an existing chart. Never trusts Gemini's output shape.
+    source "next": next steps Gemini gave with a change (see NEXT STEPS in the v3 rules)."""
     out, seen = [], set()
     for item in raw if isinstance(raw, list) else []:
         if not isinstance(item, dict):
@@ -220,8 +222,8 @@ def clean_ideas(raw: Any, existing_names: set[str]) -> list[JsonDict]:
         if not (title and prompt and key) or key in seen or title.lower() in existing_names:
             continue
         seen.add(key)
-        out.append({"key": "idea:" + key, "title": title, "why": why, "prompt": prompt, "source": "idea"})
-    return out[:MAX_IDEAS]
+        out.append({"key": f"{source}:{key}", "title": title, "why": why, "prompt": prompt, "source": source})
+    return out[: MAX_NEXT if source == "next" else MAX_IDEAS]
 
 
 def snapshot(dashboard_id: int) -> tuple[str, str, JsonDict, dict[str, list[tuple[Any, str]]]]:

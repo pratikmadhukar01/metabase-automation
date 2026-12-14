@@ -49,7 +49,7 @@ EXPECT_KEYS = {
     "outcome", "kind", "chart_id", "field", "new", "new_contains", "action_in", "display", "title_contains", "no_sql",
     "edit_type", "filter_column", "tab_name", "moves_chart", "text_contains", "text_style", "text_position", "renames",
     "charts_min", "dash_filter_on", "query", "dash_charts", "sql_has", "sql_lacks", "reply_has", "reply_lacks",
-    "items", "items_count", "chart_tab",
+    "items", "items_count", "chart_tab", "next_steps_min",
 }  # fmt: skip
 ITEM_EXPECT_KEYS = EXPECT_KEYS - {"outcome", "items", "items_count", "reply_has", "reply_lacks"}
 
@@ -181,6 +181,8 @@ def proposal_problems(exp, full):
         ("text_contains", lambda v: _lower(v) in _lower(edit.get("text")), lambda: edit.get("text")),
         ("text_style", lambda v: edit.get("style") == v, lambda: edit.get("style")),
         ("text_position", lambda v: edit.get("position") == v, lambda: edit.get("position")),
+        # next steps Gemini gave with the change (same call): at least this many, none repeating an existing chart
+        ("next_steps_min", lambda v: len(full.get("next_steps") or []) >= v, lambda: full.get("next_steps")),
         # renames of tabs / filters: {"Tab 1": "First Tab"} = old name -> new name, and nothing else renamed
         (
             "renames",

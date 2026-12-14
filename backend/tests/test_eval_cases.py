@@ -17,7 +17,7 @@ import pytest
 from app import changes
 from app.ai import agent as agent_module
 from app.ai import contexts, tools
-from app.ai.agent import Turn
+from app.ai.agent import NEXT_TOOL, Turn
 from app.changes.dashboard import EDIT_TYPES
 from app.integrations import metabase as m
 from tests.helpers import FakeModel
@@ -61,7 +61,7 @@ def test_cases_are_well_formed():
             for q in [x.get("query", {}) for x in parts] + [d for x in parts for d in x.get("dash_charts", [])]:
                 assert set(q) <= QUERY_KEYS, (c["id"], set(q) - QUERY_KEYS)
         for call in ideal_calls(c["ideal"]):
-            assert call["tool"] in tools.TOOLS, (c["id"], call["tool"])
+            assert call["tool"] in tools.TOOLS or call["tool"] == NEXT_TOOL, (c["id"], call["tool"])
         assert ideal_calls(c["ideal"]) or c["ideal"].get("reply"), c["id"]
         assert not ("tool" in c["ideal"] and "calls" in c["ideal"]), c["id"]
 

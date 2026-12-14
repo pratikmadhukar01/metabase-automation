@@ -177,3 +177,12 @@ question.
 A user asked to rename tabs; with no tool for it Gemini renamed a chart instead. Now `propose_rename` renames tabs
 and filters (several at once; a tab may be named by position), previewed and undone like other dashboard edits. In
 code, a chart title change is sent back to Gemini when the user is talking about tabs or filters and names no chart.
+
+### 26. Next steps come with each change, in the same Gemini call
+Ideas made once when a dashboard opens go stale while the analyst keeps changing it, and a first build (for example
+two new tabs) is exactly when suggestions help most. Common practice (follow-up suggestions under each answer) is to
+make them with the answer. So in v3 Gemini calls `suggest_next` next to its propose tools: 2-3 steps for the
+dashboard as it will be. No extra call (about 50-100 more output tokens). They are cleaned in code (shape, length,
+no repeat of an existing chart), kept on the proposal, and become the dashboard's ideas only when it is approved (a
+rejected change brings none). Saved that way they count as fresh, so opening the dashboard asks Gemini for nothing
+more. The open-dashboard ideas call stays for dashboards opened without a chat.

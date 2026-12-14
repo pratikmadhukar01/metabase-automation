@@ -31,6 +31,7 @@ from app.db.tables import (
 )
 
 PROPOSAL_FIELDS = (
+    "next_steps",  # suggestions Gemini gave with this change; shown once it is approved
     "old",
     "new",
     "chart_name",

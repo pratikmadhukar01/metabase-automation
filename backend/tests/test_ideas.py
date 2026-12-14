@@ -186,3 +186,72 @@ def test_only_your_own_dashboards(svc, store, mb, alice):
         with pytest.raises(ServiceError) as e:
             fn()
         assert e.value.status == 403
+
+
+# ---------------------------------------------------------------- next steps that come with a change (same Gemini call)
+from tests.helpers import run_agent  # noqa: E402
+from tests.test_build import CHARTS  # noqa: E402
+
+NEXT = [
+    {"title": "Revenue by city", "why": "Shows where sales come from.", "prompt": "Add a bar chart of revenue by city"},
+    {"title": "Payment share", "prompt": "Show payment modes as a pie chart"},
+    {"title": "Revenue", "prompt": "Add Revenue"},  # an existing chart: dropped
+    {"title": "", "prompt": "no title"},  # junk: dropped
+    "not an object",  # junk: dropped
+]
+RENAME_AND_NEXT = Turn(
+    calls=[
+        {"name": "propose_change", "args": {"chart_id": 41, "field": "display", "new_value": "line"}},
+        {"name": "suggest_next", "args": {"steps": NEXT}},
+    ]
+)
+
+
+def test_next_steps_come_in_the_same_call_and_show_after_approve_with_no_extra_call(svc, store, mb, alice):
+    out, model = run_agent(svc, store, alice, 4, [RENAME_AND_NEXT], "make Revenue a line chart", "v3")
+    assert len(model.results) == 0  # one Gemini call: the change and its next steps together
+    assert "suggest_next" in [d["name"] for d in model.declarations]
+    p = out["proposal"]
+    assert [s["title"] for s in p["next_steps"]] == ["Revenue by city", "Payment share"]
+    assert svc.suggestions(alice, 4)["ideas"] == []  # not before the change is approved
+    svc.approve(alice, p["id"])
+    s = svc.suggestions(alice, 4)
+    assert [(i["title"], i["source"]) for i in s["ideas"]] == [("Revenue by city", "next"), ("Payment share", "next")]
+    assert s["ideas_fresh"] is True  # so opening the dashboard asks Gemini for nothing more
+    assert svc.make_ideas(alice, 4, FakeModel([]))["ideas"] == s["ideas"]
+
+
+def test_rejected_changes_bring_no_next_steps(svc, store, mb, alice):
+    p = run_agent(svc, store, alice, 4, [RENAME_AND_NEXT], "make Revenue a line chart", "v3")[0]["proposal"]
+    svc.reject(alice, p["id"])
+    assert svc.suggestions(alice, 4)["ideas"] == []
+
+
+def test_a_new_dashboard_gets_its_next_steps(svc, store, mb, alice):
+    build_and_next = Turn(
+        calls=[
+            {"name": "propose_new_dashboard", "args": {"name": "Payments", "charts": CHARTS[:1]}},
+            {"name": "suggest_next", "args": {"steps": NEXT[:2]}},
+        ]
+    )
+    p = run_agent(svc, store, alice, 4, [build_and_next], "build a Payments dashboard with orders by mode", "v3")[0][
+        "proposal"
+    ]
+    svc.approve(alice, p["id"])
+    did = p["new_dashboard_id"]
+    assert [i["title"] for i in svc.suggestions(alice, did)["ideas"]] == ["Revenue by city", "Payment share"]
+    assert svc.suggestions(alice, 4)["ideas"] == []  # not on the dashboard the chat started from
+
+
+def test_next_steps_alone_end_the_turn_without_another_call(svc, store, mb, alice):
+    alone = Turn(text="Revenue shows the monthly total.", calls=[{"name": "suggest_next", "args": {"steps": NEXT}}])
+    out, model = run_agent(svc, store, alice, 4, [alone], "what does Revenue show?", "v3")
+    assert out["proposal"] is None and out["reply"] == "Revenue shows the monthly total." and not model.results
+
+
+def test_a_change_without_next_steps_keeps_working(svc, store, mb, alice):
+    only = Turn(calls=[{"name": "propose_change", "args": {"chart_id": 41, "field": "display", "new_value": "line"}}])
+    p = run_agent(svc, store, alice, 4, [only], "make Revenue a line chart", "v3")[0]["proposal"]
+    assert not p.get("next_steps")
+    svc.approve(alice, p["id"])
+    assert svc.suggestions(alice, 4)["ideas"] == []

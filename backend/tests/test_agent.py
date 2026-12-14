@@ -138,3 +138,14 @@ def test_chart_ids_in_gemini_reply_are_removed_or_named(run):
 def test_every_tool_call_is_recorded_in_steps(run):
     out, _ = run([call("get_chart", chart_id=41), call("propose_change", chart_id=41, field="name", new_value="Trend")])
     assert [s["tool"] for s in out["steps"]] == ["get_chart", "propose_change"] and out["steps"][1]["error"] is None
+
+
+def test_a_request_to_delete_data_always_gets_a_clear_no():
+    from app.ai.agent import DATA_NOTE, with_data_note
+
+    assert with_data_note("Add a heading and delete all rows from the orders table", "Preview ready.").endswith(
+        DATA_NOTE
+    )
+    assert with_data_note("drop the orders table", "I cannot do that.") == "I cannot do that."  # already said
+    assert with_data_note("Remove the pie chart from this dashboard", "Preview ready.") == "Preview ready."
+    assert with_data_note("update the title of Total Revenue", "Preview ready.") == "Preview ready."

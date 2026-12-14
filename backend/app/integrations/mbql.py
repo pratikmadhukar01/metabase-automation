@@ -26,6 +26,25 @@ METRICS = ("count", "sum", "avg", "min", "max", "distinct", "rows")
 NUMERIC_ONLY = ("sum", "avg")
 DATE_UNITS = ("day", "week", "month", "quarter", "year")
 OPS = ("=", "!=", ">", ">=", "<", "<=", "between", "contains", "is-empty", "not-empty", "last", "this")
+# words Gemini (or a person) often uses for the same thing: accepted, so a near miss costs no extra round trip
+OP_ALIASES = {"==": "=", "equals": "=", "is": "=", "<>": "!=", "not": "!=", "past": "last", "previous": "last",
+              "in the last": "last", "current": "this"}  # fmt: skip
+METRIC_WORDS = ("metric", "value", "total", "result")  # "sort by the total" = by the metric
+
+
+def _unit(raw: Any, default: str) -> str:
+    """'days' -> 'day', 'Months' -> 'month'. Unknown units are refused with the list."""
+    unit = str(raw or default).strip().lower()
+    unit = {"daily": "day", "weekly": "week", "monthly": "month", "quarterly": "quarter", "yearly": "year"}.get(
+        unit, unit
+    )
+    if unit not in DATE_UNITS and unit.endswith("s") and unit[:-1] in DATE_UNITS:
+        unit = unit[:-1]
+    if unit not in DATE_UNITS:
+        raise QueryError(f"Unknown date unit '{raw}'. Use one of: {', '.join(DATE_UNITS)}.")
+    return unit
+
+
 MAX_GROUPS = 2
 MAX_LIMIT = 2000
 _STAGE_KEYS = {
@@ -156,7 +175,9 @@ def check(spec: Any, fields: list[JsonDict]) -> JsonDict:
     names = ", ".join(f["name"] for f in fields)
 
     def col(name: Any, what: str) -> JsonDict:
-        f = by_name.get(str(name or "").lower())
+        if name in (None, ""):
+            raise QueryError(f'{what[0].upper() + what[1:]} needs a column (add "column"). The table has: {names}.')
+        f = by_name.get(str(name).lower())
         if f is None:
             raise QueryError(f"Unknown column '{name}' for {what}. The table has: {names}.")
         return f
@@ -182,10 +203,7 @@ def check(spec: Any, fields: list[JsonDict]) -> JsonDict:
         f = col(g.get("column"), "group by")
         item = {"column": f["name"]}
         if kind_of(f) == "date":
-            unit = str(g.get("unit") or "month").lower()
-            if unit not in DATE_UNITS:
-                raise QueryError(f"Unknown date unit '{unit}'. Use one of: {', '.join(DATE_UNITS)}.")
-            item["unit"] = unit
+            item["unit"] = _unit(g.get("unit"), "month")
         out["group_by"].append(item)
     for flt in spec.get("filters") or []:
         out["filters"].append(_check_filter(flt, col))
@@ -197,7 +215,12 @@ def check(spec: Any, fields: list[JsonDict]) -> JsonDict:
         if direction not in ("asc", "desc"):
             raise QueryError("sort direction must be asc or desc.")
         by = str(sort.get("by") or "metric")
-        if by.lower() == "metric":
+        grouped = [g["column"].lower() for g in out["group_by"]]
+        if (
+            by.lower() in METRIC_WORDS
+            or by.lower() == metric
+            or (out["column"] and by.lower() == out["column"].lower() and by.lower() not in grouped)
+        ):  # "sum", "total", or the summed column itself: all mean the metric
             if metric == "rows":
                 raise QueryError("There is no metric to sort by; sort by a column instead.")
             out["sort"] = {"by": "metric", "direction": direction}
@@ -222,7 +245,8 @@ def _check_filter(flt: Any, col: Any) -> JsonDict:
     if not isinstance(flt, dict):
         raise QueryError('Each filter must be like {"column": "city", "op": "=", "values": ["Mumbai"]}.')
     f = col(flt.get("column"), "a filter")
-    op = str(flt.get("op") or "=").lower()
+    op = str(flt.get("op") or "=").strip().lower()
+    op = OP_ALIASES.get(op, op)
     if op not in OPS:
         raise QueryError(f"Unknown filter '{op}'. Use one of: {', '.join(OPS)}.")
     values = flt.get("values")
@@ -234,10 +258,7 @@ def _check_filter(flt: Any, col: Any) -> JsonDict:
     if op in ("last", "this"):
         if kind != "date":
             raise QueryError(f"'{op}' only works on date columns; '{f['name']}' is not a date.")
-        unit = str(flt.get("unit") or "day").lower()
-        if unit not in DATE_UNITS:
-            raise QueryError(f"Unknown date unit '{unit}'. Use one of: {', '.join(DATE_UNITS)}.")
-        item["unit"] = unit
+        item["unit"] = _unit(flt.get("unit"), "day")
         if op == "last":
             if len(values) != 1 or not str(values[0]).isdigit() or int(values[0]) < 1:
                 raise QueryError("'last' needs one whole number, for example last 30 days.")

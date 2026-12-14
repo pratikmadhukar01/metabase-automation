@@ -206,6 +206,22 @@ def scrub_reply(text: str | None, charts: list[JsonDict]) -> str:
     return _ID_REF.sub(lambda mt: f'"{names[int(mt.group(1))]}"' if int(mt.group(1)) in names else "that chart", text)
 
 
+# asks to delete or change the stored data itself: never possible here (the database login is read-only)
+_DATA_CHANGE = re.compile(
+    r"\b(delete|drop|truncate|wipe|erase|insert|update)\b[^.?!]{0,40}\b(rows?|records?|tables?|data|database|entries)\b",
+    re.I,
+)
+_SAYS_NO = re.compile(r"(can't|cannot|can not|not able|not possible|only change)", re.I)
+DATA_NOTE = "I can't delete or change the data itself: I can only change dashboards and what their charts show."
+
+
+def with_data_note(message: str, reply: str) -> str:
+    """The reply always says so when part of the request was to change the data (Gemini sometimes skips it)."""
+    if _DATA_CHANGE.search(message) and not _SAYS_NO.search(reply):
+        return f"{reply} {DATA_NOTE}".strip()
+    return reply
+
+
 # every tool that creates a proposal. The agent collects all of them from one reply of Gemini, so one message can ask
 # for several changes; the service previews one change on its own and several as one bundle.
 PROPOSERS = tuple(name for name in tools.TOOLS if name.startswith("propose_"))
@@ -266,6 +282,7 @@ class Agent:
             return turn
 
         def done(**out: Any) -> JsonDict:
+            out["reply"] = with_data_note(message, out.get("reply") or "")
             return dict(out, steps=steps, usage=usage)
 
         session = self.model.start(built.system, built.history, built.declarations)
@@ -280,6 +297,7 @@ class Agent:
             except ConfirmFirst as e:  # a big removal: ask the user first (no extra Gemini call)
                 steps.append({"tool": "confirm", "args": {}, "error": None})
                 return done(reply=str(e), proposal=None)
+            left_out = p.pop("left_out", None)
             n = len(p.get("items") or []) or 1
             head = (
                 f"I've prepared a preview of {n} changes. Compare Before and After, then Approve or Reject them together."
@@ -288,6 +306,11 @@ class Agent:
                 "Compare Before and After, then Approve or Reject."
             )
             extra = scrub_reply(text, charts) if text else ""
+            if left_out:
+                extra = (
+                    f"{extra} A copied or new dashboard is made on its own, so I left out: {'; '.join(left_out)}. "
+                    "Ask for it again after you approve this one."
+                ).strip()
             return done(reply=f"{head} {extra}".strip(), proposal=p)
 
         for _ in range(MAX_STEPS):
@@ -302,12 +325,14 @@ class Agent:
                     or "Sorry, I did not catch that. Could you say it another way?",
                     proposal=None,
                 )
-            results, failed = [], False
+            results, failed, read_ids = [], False, set()
             for call in turn.calls:
                 args = _clean_args(call["args"])
                 if call["name"] in DASHBOARD_TOOLS:
                     args["dashboard_id"] = dashboard_id
                 response = tools.run_tool(ctx, call["name"], args)
+                if call["name"] not in PROPOSERS:
+                    read_ids.add(args.get("chart_id") or call["name"])  # what Gemini asked to look at
                 if call["name"] in PROPOSERS and "error" not in response:
                     item = ctx.proposals[response["proposal_id"]]
                     item.update(tool=call["name"], args=args)
@@ -321,7 +346,14 @@ class Agent:
                     failed = True  # tell Gemini why, so it can fix it or ask the user
                 steps.append({"tool": call["name"], "args": args, "error": response.get("error")})
                 results.append({"name": call["name"], "response": response})
-            if prepared and not failed:  # everything asked for in this reply is prepared: no extra round needed
+            # Gemini looked something up in this reply but proposed nothing for it yet: it has not seen the answer,
+            # so send it back instead of previewing half of the request ("top 5 there, and a bar chart here")
+            unread = (
+                read_ids
+                - {p.get("chart_id") for p in prepared}
+                - {"get_tables" if any(p.get("kind") in ("new_chart", "new_dashboard") for p in prepared) else None}
+            )
+            if prepared and not failed and not unread:  # everything asked for is prepared: no extra round needed
                 try:
                     return preview(turn.text)  # Gemini may also have asked about a part it could not do
                 except ServiceError as e:  # e.g. the combination does not work: let Gemini fix it or explain

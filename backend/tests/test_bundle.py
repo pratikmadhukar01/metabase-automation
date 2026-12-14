@@ -148,20 +148,49 @@ def test_a_failing_part_goes_back_to_gemini_and_the_rest_is_previewed(svc, store
     assert "Which chart" in out["reply"] and "error" in model.results[0][1]["response"]
 
 
-def test_a_new_dashboard_cannot_be_mixed_with_other_changes(svc, store, mb, alice):
+def test_a_new_dashboard_is_previewed_on_its_own_and_the_rest_is_named(svc, store, mb, alice):
     turn = calls(
         ("propose_change", {"chart_id": 41, "field": "name", "new_value": "Total revenue"}),
         (
             "propose_new_dashboard",
             {
                 "name": "Marketing",
-                "charts": [{"title": "x", "display": "bar", "table": "orders", "query": {"metric": "count"}}],
+                "charts": [
+                    {
+                        "title": "x",
+                        "display": "bar",
+                        "table": "orders",
+                        "query": {"metric": "count", "group_by": ["city"]},
+                    }
+                ],
             },
         ),
     )
-    out, model = run_agent(svc, store, alice, 4, [turn, Turn(text="Shall I do the new dashboard first?")])
-    assert out["proposal"] is None and set(mb.dashboards) == {4, 6}
-    assert "on its own" in model.results[0][0]["response"]["error"]
+    out, _ = run_agent(svc, store, alice, 4, [turn])
+    assert out["proposal"]["kind"] == "new_dashboard"
+    assert "left out" in out["reply"] and "Total revenue" in out["reply"] and "after you approve" in out["reply"]
+    assert mb.cards[41]["name"] == "Revenue"  # the rename was not done
+
+
+def test_a_chart_type_that_splits_needs_something_to_split_by(svc, store, mb, alice):
+    no_split = calls(
+        ("propose_new_chart", {"title": "Orders", "display": "pie", "table": "orders", "query": {"metric": "count"}})
+    )
+    out, model = run_agent(svc, store, alice, 4, [no_split, Turn(text="Split by what?")])
+    assert out["proposal"] is None and "needs something to split by" in model.results[0][0]["response"]["error"]
+
+
+def test_a_looked_up_chart_is_not_previewed_before_gemini_has_read_it(svc, store, mb, alice):
+    first = calls(
+        ("get_query", {"chart_id": 50}), ("propose_change", {"chart_id": 41, "field": "display", "new_value": "bar"})
+    )
+    second = calls(
+        ("propose_change", {"chart_id": 41, "field": "display", "new_value": "bar"}),
+        ("propose_change", {"chart_id": 50, "field": "name", "new_value": "Top cities"}),
+    )
+    out, model = run_agent(svc, store, alice, 4, [first, second])
+    assert len(model.results) == 1  # the query was sent back to Gemini first
+    assert out["proposal"]["kind"] == "bundle" and len(out["proposal"]["items"]) == 2
 
 
 @pytest.mark.parametrize("n", [13])

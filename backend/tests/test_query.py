@@ -227,3 +227,45 @@ def test_v2_prompt_offers_the_tools(svc, store, mb, alice):
 def test_tool_refuses_charts_of_other_dashboards(svc, mb, alice):
     ctx = svc.context(alice, [4])
     assert "not on one of the user's dashboards" in tools.run_tool(ctx, "get_query", {"chart_id": 999})["error"]
+
+
+# ---------------------------------------------------------------- common wording is accepted (no extra Gemini round)
+@pytest.mark.parametrize("by", ["metric", "sum", "total", "value", "amount", "SUM"])
+def test_sort_by_the_metric_in_any_usual_words(by):
+    spec = mbql.check(
+        {"metric": "sum", "column": "amount", "group_by": ["city"], "sort": {"by": by}, "limit": 5}, FIELDS
+    )
+    assert spec["sort"] == {"by": "metric", "direction": "desc"}
+
+
+def test_sorting_by_a_group_by_column_still_works_and_others_are_refused():
+    q = {"metric": "sum", "column": "amount", "group_by": ["city"]}
+    assert mbql.check(dict(q, sort={"by": "city", "direction": "asc"}), FIELDS)["sort"]["by"] == "city"
+    with pytest.raises(mbql.QueryError, match="group-by"):
+        mbql.check(dict(q, sort={"by": "payment_mode"}), FIELDS)
+
+
+@pytest.mark.parametrize(
+    "flt",
+    [
+        {"column": "created_at", "op": "past", "values": ["90"], "unit": "days"},
+        {"column": "created_at", "op": "previous", "values": [90], "unit": "Day"},
+        {"column": "created_at", "op": "last", "value": 90, "unit": "daily"},
+    ],
+)
+def test_last_90_days_in_any_usual_words(flt):
+    spec = mbql.check({"metric": "count", "filters": [flt]}, FIELDS)
+    assert spec["filters"] == [{"column": "created_at", "op": "last", "values": [90], "unit": "day"}]
+
+
+def test_plural_group_units_and_clear_messages():
+    assert (
+        mbql.check({"metric": "count", "group_by": [{"column": "created_at", "unit": "weeks"}]}, FIELDS)["group_by"][0][
+            "unit"
+        ]
+        == "week"
+    )
+    with pytest.raises(mbql.QueryError, match="fortnight"):
+        mbql.check({"metric": "count", "group_by": [{"column": "created_at", "unit": "fortnight"}]}, FIELDS)
+    with pytest.raises(mbql.QueryError, match=r"The sum needs a column \(add \"column\"\)"):
+        mbql.check({"metric": "sum", "group_by": ["city"]}, FIELDS)

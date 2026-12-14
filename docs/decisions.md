@@ -157,3 +157,14 @@ first is busy or out of quota; implicit prompt caching (fixed rules first, same 
 Explicit caching was left out: at about 3,500 fixed tokens per request it would save little and adds storage cost.
 **Baseline (2026-12-14):** 101 chats in the last 30 days, $0.20, about $0.0026 per chat, 8,261 tokens per chat,
 cache hit 19%, 11.6 s average. Eval v3: 82/98, $0.16 for the whole set.
+
+### 24. Fixing eval failures: code first, prompt second
+The v3 run (82/98) failed for three kinds of reasons. **Our code** (fixed in code): sorting "by sum / total /
+amount", "last 90 days", "past" and plural units were refused, costing extra rounds and wrong answers (they are now
+accepted); a pie or bar chart without a split was allowed (now refused with what to add); the preview was built
+before Gemini had read a chart it had just looked up (now it gets the answer first); a copied dashboard plus another
+change failed as a whole (the copy is now previewed on its own and the reply names what was left out); a request to
+delete data could get no "I can't" (the reply now always says it). **The eval** (fixed in the eval): a data change
+plus a fitting new title for the same chart is accepted, since the old title would be wrong. **Judgement** (v3
+rules): act at once when the dashboard is fully described, ask when "it", "add a filter" or "performance" leave a
+gap, add new charts in the same reply as their new tab, and say which part was not done.

@@ -443,10 +443,12 @@ class Service:
             return self._start_preview(user_id, dashboard_id, items[0], request_text)
         if len(items) > bundles.MAX_ITEMS:
             raise ServiceError(400, f"At most {bundles.MAX_ITEMS} changes at once. Ask for the rest afterwards.")
-        if any(i.get("kind") in bundles.NOT_IN_BUNDLE for i in items):
-            raise ServiceError(
-                400, "A new or copied dashboard has to be made on its own. Ask for the other changes after."
-            )
+        alone = next((i for i in items if i.get("kind") in bundles.NOT_IN_BUNDLE), None)
+        if alone is not None:  # a new or copied dashboard goes on its own: preview it, say what was left out
+            rest = [_public_one(dict(i, id="", status="pending"))["summary"] for i in items if i is not alone]
+            p = self._start_preview(user_id, dashboard_id, alone, request_text)
+            p["left_out"] = rest
+            return p
         if any("tool" not in i for i in items):
             raise ServiceError(400, "These changes cannot be combined.")
         p = {

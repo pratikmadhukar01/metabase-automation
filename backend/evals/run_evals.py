@@ -106,7 +106,7 @@ def check_expect(exp, out, store):
     elif want == "question" and "?" not in out["reply"]:
         why.append(f"expected a question, reply has no '?': {out['reply'][:120]!r}")
     if full:
-        why += proposal_problems(exp, full)
+        why += proposal_problems(exp, _the_asked_change(exp, full))
     for rx in exp.get("reply_lacks", []):
         if re.search(rx, out["reply"], re.I):
             why.append(f"reply should NOT match /{rx}/")
@@ -114,6 +114,24 @@ def check_expect(exp, out, store):
         if not re.search(rx, out["reply"], re.I):
             why.append(f"reply should match /{rx}/: {out['reply'][:160]!r}")
     return why
+
+
+def _the_asked_change(exp, full):
+    """One change was asked for, but Gemini also renamed that same chart because its data changed ("Orders by City"
+    now showing revenue): that title update is allowed, so judge the asked change on its own. Anything else extra
+    still fails."""
+    items = full.get("items") or []
+    if proposal_kind(full) != "bundle" or exp.get("kind") == "bundle" or "items" in exp or len(items) < 2:
+        return full
+    for item in items:
+        others = [i for i in items if i is not item]
+        renames_only = all(
+            proposal_kind(i) == "change" and i.get("field") == "name" and i.get("chart_id") == item.get("chart_id")
+            for i in others
+        )
+        if renames_only and not proposal_problems(exp, item):
+            return item
+    return full
 
 
 def proposal_problems(exp, full):

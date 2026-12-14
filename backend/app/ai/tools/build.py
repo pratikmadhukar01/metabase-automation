@@ -240,6 +240,9 @@ def propose_add_text(
 
 
 # ---------------------------------------------------------------- new charts and dashboards
+SPLIT_DISPLAYS = ("pie", "bar", "row", "line", "area", "combo", "funnel", "waterfall")
+
+
 def _chart_spec(ctx: Context, dashboard_id: int, item: Any) -> JsonDict | str:
     """A checked {title, display, database_id, table_id, query} or an error text."""
     if not isinstance(item, dict):
@@ -257,6 +260,11 @@ def _chart_spec(ctx: Context, dashboard_id: int, item: Any) -> JsonDict | str:
         spec = mbql.check(item.get("query"), t["fields"])
     except mbql.QueryError as e:
         return f'"{title}": {e}'
+    if display in SPLIT_DISPLAYS and not spec["group_by"]:  # a pie of one number shows nothing useful
+        return (
+            f'"{title}": a {display} chart needs something to split by or plot over. Add group_by (for example '
+            '[{"column": "status"}]), or use display "scalar" for a single number.'
+        )
     return {"title": title, "display": display, "database_id": t["database_id"], "table_id": t["table_id"],
             "query": spec, "words": mbql.describe(spec)}  # fmt: skip
 

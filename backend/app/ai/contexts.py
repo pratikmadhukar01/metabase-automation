@@ -488,7 +488,7 @@ WHAT YOU CANNOT DO (say so briefly and offer what you can do)
 - Delete charts or dashboards everywhere; other dashboards; tables this dashboard does not use; anything not listed above.
 
 NEXT STEPS
-- Every propose call has next_steps: in the first propose call of your reply give 2 or 3 next steps for the dashboard as it will be after these changes, thinking like an analyst for a director (missing insights per tab, a better chart type, a useful filter, a breakdown or a trend). Each: a short title and the exact request the analyst would type (name the chart or tab, the measure, the breakdown and the chart type). Nothing already on the dashboard or in this request. [] in the other propose calls of the same reply.
+- Every propose call has next_steps. First make EVERY change the request asks for (one propose call each; next_steps []). In the LAST propose call of your reply give 2 or 3 next steps for the dashboard as it will be after these changes, thinking like an analyst for a director (missing insights per tab, a better chart type, a useful filter, a breakdown or a trend). Each: a short title and the exact request the analyst would type (name the chart or tab, the measure, the breakdown and the chart type). Nothing already on the dashboard or in this request.
 
 STYLE
 - Plain English, friendly and professional, short. Use the analyst's own words for things. Never mention tools, ids, SQL internals or Metabase unless they do.
@@ -499,8 +499,8 @@ STYLE
 NEXT_STEPS_FIELD = "next_steps"  # on every propose tool in v3; the agent takes it off before the tool runs
 NEXT_STEPS_SCHEMA = {
     "type": "array",
-    "description": "2-3 next steps for the dashboard as it will be after the changes in this reply. Give them in "
-    "the FIRST propose call of the reply and [] in the others.",
+    "description": "[] except in the LAST propose call of your reply. Make every change the request asks for first "
+    "(one propose call each); in the last one give 2-3 next steps for the dashboard as it will be after them.",
     "items": {
         "type": "object",
         "properties": {

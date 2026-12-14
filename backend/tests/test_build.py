@@ -364,3 +364,11 @@ def test_a_new_filter_is_shown_in_the_embedded_dashboard(svc, mb, alice):
     mb.embedding_calls.clear()
     svc.embed_token(alice, "dashboard", 4)  # nothing changed since: not published again
     assert not mb.embedding_calls
+
+
+def test_a_date_filter_named_unlike_its_column_connects_to_the_only_date_column(svc, mb, alice):
+    mb.dashboards[4]["parameters"].append(
+        {"id": "pdate", "name": "Order Date", "slug": "order_date", "type": "date/all-options"}
+    )
+    p = build(svc, alice, "propose_connect_filter", filter_name="Order Date")
+    assert p["edit"]["column"]["name"] == "created_at"

@@ -73,6 +73,22 @@ def _find_column(ctx: Context, dashboard_id: int, column: str | None, table: str
     return f"Unknown column '{column}'. Columns: {', '.join(names)}."
 
 
+def _filter_column(ctx: Context, dashboard_id: int, prm: JsonDict, column: str | None) -> JsonDict | str:
+    """The column a filter means: the one named, else its own slug or name ("city"), else for a date filter
+    ("Order Date") the dashboard's only date column. Anything less clear is left to the user."""
+    for guess in (column, prm.get("slug"), prm.get("name")):
+        if guess:
+            col = _find_column(ctx, dashboard_id, guess, None)
+            if not isinstance(col, str):
+                return col
+    if str(prm.get("type") or "").startswith("date") and not column:
+        dates = [column_info(f, t["table_id"]) for t in dashboard_table_list(ctx, dashboard_id) for f in t["fields"]]
+        dates = [c for c in dates if c["kind"] == "date"]
+        if len({c["name"] for c in dates}) == 1:
+            return dates[0]
+    return _find_column(ctx, dashboard_id, column or prm.get("slug") or prm.get("name"), None)
+
+
 def get_tables(ctx: Context, dashboard_id: int) -> ToolResult:
     if dashboard_id not in ctx.dashboard_ids:
         return {"error": "The user does not have access to that dashboard."}
@@ -175,7 +191,7 @@ def propose_connect_filter(
     if prm is None:
         names = [p.get("name") for p in dash.get("parameters") or []]
         return {"error": f"No filter called '{filter_name}'. Filters: {', '.join(map(str, names)) or 'none'}."}
-    col = _find_column(ctx, dashboard_id, column or prm.get("slug") or prm.get("name"), None)
+    col = _filter_column(ctx, dashboard_id, prm, column)
     if isinstance(col, str):
         return {"error": col + " Say which column this filter should use."}
     linked = {

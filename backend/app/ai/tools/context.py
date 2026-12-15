@@ -19,7 +19,7 @@ class Context:
         self._dash: dict[int, JsonDict] = {}
         self.said = ""  # the user's message now ("" outside a chat: no guess checks then)
         self.earlier = ""  # the chat before it and recent changes: what "it" can point to
-        self.last_turn = ""  # just the previous question and answer ("rename the tabs?" -> "which ones?")
+        self.last_ask = ""  # the user's previous message ("rename the tabs" -> "the first two")
 
     def dashboard(self, dashboard_id: int) -> JsonDict:
         if dashboard_id not in self._dash:
@@ -90,7 +90,7 @@ def wrong_kind(ctx: "Context", dashboard_id: int, args: JsonDict) -> str | None:
     removing = args.get("action") == "remove"
     if not ctx.said or not (args.get("field") == "name" or removing):
         return None
-    about = _TAB_OR_FILTER.search(ctx.said) or _TAB_OR_FILTER.search(ctx.last_turn)
+    about = _TAB_OR_FILTER.search(ctx.said) or _TAB_OR_FILTER.search(ctx.last_ask)
     chart = ctx.charts_on(dashboard_id).get(int(args["chart_id"])) if str(args.get("chart_id")).isdigit() else None
     if not about or _ABOUT_CHARTS.search(ctx.said) or (chart and mentioned(chart["name"], ctx.said)):
         return None
@@ -116,10 +116,12 @@ _WHOLE_LAYOUT = re.compile(
 _LAYOUT_FOLLOW_UP = re.compile(rf"\b{_LAYOUT_WORD}\b", re.I)
 
 
-_SIZE_ASKED = re.compile(
-    r"\b([1-4]|two|three|four)\b|\b(half|full|wide|wider|widen|width|narrow\w*|tall\w*|height|short\w*|bigger|smaller|"
-    r"maxim\w*|minim\w*|columns?|stack\w*)\b|\bper\s+row\b|\b(in|on)\s+(one|a|single)(\s+single)?\s+row\b"
-    r"|\bside\s+by\s+side\b",
+_COUNT = r"([1-4]|one|two|three|four)"
+_SIZE_ASKED = re.compile(  # a count only counts next to "per row", "in a row", "across", "columns" ("Tab 2" is no size)
+    rf"\b{_COUNT}\s+((charts?|graphs?)\s+)?(per|in\s+(a|one|each)|on\s+(a|one|each))\s+(single\s+)?row\b"
+    rf"|\b{_COUNT}\s+(across|columns?|wide)\b"
+    r"|\b(half|full|wide|wider|widen|width|narrow\w*|tall\w*|height|short\w*|bigger|smaller|maxim\w*|minim\w*|"
+    r"stack\w*)\b|\bper\s+row\b|\b(in|on)\s+(one|a|single)(\s+single)?\s+row\b|\bside\s+by\s+side\b",
     re.I,
 )
 
@@ -135,7 +137,7 @@ def whole_layout(ctx: "Context", dashboard_id: int, args: JsonDict) -> str | Non
     if not ctx.said or args.get("action") == "remove":
         return None
     asked = _WHOLE_LAYOUT.search(ctx.said) or (
-        _LAYOUT_FOLLOW_UP.search(ctx.said) and _WHOLE_LAYOUT.search(ctx.last_turn)
+        _LAYOUT_FOLLOW_UP.search(ctx.said) and _WHOLE_LAYOUT.search(ctx.last_ask)
     )  # "still not on one row" after "two charts in one row"
     chart = ctx.charts_on(dashboard_id).get(int(args["chart_id"])) if str(args.get("chart_id")).isdigit() else None
     if not asked or (chart and mentioned(chart["name"], ctx.said)):
@@ -146,7 +148,11 @@ def whole_layout(ctx: "Context", dashboard_id: int, args: JsonDict) -> str | Non
     )
 
 
-_TAB_MOVE = re.compile(r"\b(move|moving|put|shift|transfer|merge|combine|delete|remove|drop|empty)\b.*\btabs?\b", re.I)
+_TAB_MOVE = re.compile(  # charts to or from a tab ("move it to the top of the tab" is a layout, not a tab change)
+    r"\b(move|moving|put|shift|transfer|merge|combine)\b.*\b(to|onto|into|on|from)\s+(the\s+)?(\w+\s+)?tabs?\b"
+    r"|\b(delete|remove|drop|empty)\b.*\btabs?\b",
+    re.I,
+)
 _TITLE_WORDS = re.compile(r"\b(title|titles|rename|renaming|call(ed)?|name it|name them)\b", re.I)
 
 

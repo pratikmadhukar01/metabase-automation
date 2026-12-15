@@ -16,7 +16,8 @@ MAX_LEN = 5000
 MAX_LIMIT = 10000
 TAG_RE = re.compile(r"\{\{\s*([A-Za-z0-9_]+)\s*\}\}")
 BAD_FUNCS = re.compile(
-    r"^(pg_|lo_|dblink|set_config|current_setting|query_to_xml|xpath|copy|load_file|sleep|benchmark)", re.I
+    r"^(pg_|lo_|dblink|set_config|current_setting|query_to_xml|xpath|copy|load_file|sleep|benchmark|nextval|setval)",
+    re.I,
 )
 DIALECTS = {
     "postgres": "postgres",
@@ -69,13 +70,30 @@ def tables_in(sql: str, engine: str = "postgres") -> set[str]:
     if err or not trees:
         return set()
     _, exp = _sqlglot()
-    found = set()
-    for tree in trees:
-        ctes = {c.alias.lower() for c in tree.find_all(exp.CTE) if c.alias}
-        for t in tree.find_all(exp.Table):
-            if t.name and t.name.lower() not in ctes:
-                found.add(t.name.lower())
-    return found
+    return {t.name.lower() for tree in trees for t in _real_tables(tree, exp)}
+
+
+def _real_tables(tree: Any, exp: Any) -> list[Any]:
+    """The table references that are real tables. A name is a CTE only when it is not schema-qualified and is not
+    used inside that same CTE's own body ("WITH payroll AS (SELECT * FROM payroll)" reads the real payroll)."""
+    ctes = {c.alias.lower() for c in tree.find_all(exp.CTE) if c.alias}
+    real = []
+    for t in tree.find_all(exp.Table):
+        name = (t.name or "").lower()
+        if not name:
+            continue
+        inside, node = set(), t.parent
+        while node is not None:  # the CTEs this reference sits in
+            if isinstance(node, exp.CTE):
+                inside.add((node.alias or "").lower())
+            node = node.parent
+        if t.db or t.catalog or name not in ctes or name in inside:
+            real.append(t)
+    return real
+
+
+def _schemas(tree: Any, exp: Any) -> set[str]:
+    return {f"{t.catalog}.{t.db}".lower().strip(".") for t in tree.find_all(exp.Table) if t.db or t.catalog}
 
 
 FORBIDDEN = (
@@ -106,6 +124,8 @@ def check(new_sql: str, old_sql: str, allowed_tables: set[str], engine: str = "p
     new_sql = (new_sql or "").strip()
     if not new_sql:
         return "The new SQL is empty."
+    if "/*!" in new_sql or "/*+" in new_sql:  # MySQL runs what is inside these "comments"; hints change execution
+        return "Special /*! */ or /*+ */ comments are not allowed."
     if len(new_sql) > MAX_LEN:
         return f"The new SQL is too long (more than {MAX_LEN} characters)."
     trees, err = _parse(new_sql, engine)
@@ -130,13 +150,17 @@ def check(new_sql: str, old_sql: str, allowed_tables: set[str], engine: str = "p
     for a in tree.find_all(exp.Anonymous):
         if BAD_FUNCS.match(str(a.name or "")):
             return f"The database function {a.name} is not allowed."
-    ctes = {c.alias.lower() for c in tree.find_all(exp.CTE) if c.alias}
     allowed = {t.lower() for t in allowed_tables}
-    for t in tree.find_all(exp.Table):
-        name = (t.name or "").lower()
-        if name and name not in ctes and name not in allowed:
+    old_trees, _ = _parse(old_sql or "", engine)
+    old_schemas = set().union(*(_schemas(t, exp) for t in old_trees or [] if t is not None))
+    for t in _real_tables(tree, exp):
+        name = t.name.lower()
+        schema = f"{t.catalog}.{t.db}".lower().strip(".")
+        if name not in allowed:
             shown = ", ".join(sorted(allowed)) or "none"
             return f"The table '{t.name}' is not used on this dashboard, so it cannot be used here. Allowed tables: {shown}."
+        if schema and schema not in old_schemas:
+            return f"The schema '{schema}' is not used by this chart, so it cannot be used here."
     for lim in tree.find_all(exp.Limit):
         try:
             if int(lim.expression.name) > MAX_LIMIT:

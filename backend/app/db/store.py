@@ -13,6 +13,7 @@ from typing import Any
 
 from sqlalchemy import Select, and_, create_engine, delete, event, func, insert, inspect, select, update
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.sql import Executable
 
 from app.core import pricing
@@ -48,6 +49,7 @@ PROPOSAL_FIELDS = (
     "explain",
     "new_sql",
     "draft_deep",
+    "draft_cards",
     "old_query",
     "new_query",
     "edit",
@@ -219,6 +221,35 @@ class Store:
             )
         )
 
+    def claim(self, proposal_id: str, from_status: str, to_status: str) -> bool:
+        """Move a proposal from one status to another only if it is still in the first one: True if this caller won.
+        Approve, Undo, Reject and the cleanup claim a proposal first, so two of them never act on it at once."""
+        res = self._write(
+            update(change_proposals)
+            .where(change_proposals.c.id == proposal_id, change_proposals.c.status == from_status)
+            .values(status=to_status, decided_at=_dt())
+        )
+        return bool(res.rowcount == 1)
+
+    def release_stuck(self, cutoff: float, back: dict[str, str]) -> int:
+        """Claims older than cutoff (the request died half-way) go back to where they came from."""
+        n = 0
+        for working, before in back.items():
+            n += self._write(
+                update(change_proposals)
+                .where(change_proposals.c.status == working, change_proposals.c.decided_at < _dt(cutoff))
+                .values(status=before)
+            ).rowcount
+        return n
+
+    def move_trace(self, old_proposal_id: str, new_proposal_id: str) -> None:
+        """A narrowed-down bundle replaces its proposal: the chat that asked for it now points at the new one."""
+        self._write(
+            update(agent_traces)
+            .where(agent_traces.c.proposal_id == old_proposal_id)
+            .values(proposal_id=new_proposal_id)
+        )
+
     def get_proposal(self, proposal_id: str) -> Proposal | None:
         row = self._one(select(change_proposals).where(change_proposals.c.id == proposal_id))
         return _to_proposal(row) if row is not None else None
@@ -326,7 +357,9 @@ class Store:
         trace_ref: str | None = None,
     ) -> int:
         u = usage or {}
-        cost = pricing.cost_usd(model, u.get("input_tokens"), u.get("output_tokens"), u.get("cached_tokens"))
+        cost = u.get("cost_usd")  # added up per call by the agent (right when a fallback model answered)
+        if cost is None:
+            cost = pricing.cost_usd(model, u.get("input_tokens"), u.get("output_tokens"), u.get("cached_tokens"))
         return self._write(
             insert(agent_traces).values(
                 user_id=user_id,
@@ -384,9 +417,9 @@ class Store:
         """Every trace in the window, for the usage metrics: the texts shortened, and with its proposal's kind and
         status (approved, undone...) and whether its owner approved it in the audit log."""
         cols = [c for c in agent_traces.c if c.name not in ("message", "reply")]
-        approved = (
+        approved = (  # an approval comes after its chat, so only the window's approvals are needed
             select(audit_events.c.proposal_id, audit_events.c.user_id)
-            .where(audit_events.c.action == "approved")
+            .where(audit_events.c.action == "approved", audit_events.c.created_at >= _dt(time.time() - seconds))
             .distinct()
             .subquery()
         )
@@ -434,13 +467,13 @@ class Store:
 
     def save_ideas(self, dashboard_id: int, fingerprint: str, ideas: list[JsonDict]) -> None:
         key = dashboard_ideas.c.metabase_dashboard_id == dashboard_id
-        with self.engine.begin() as c:
-            c.execute(delete(dashboard_ideas).where(key))
-            c.execute(
-                insert(dashboard_ideas).values(
-                    metabase_dashboard_id=dashboard_id, fingerprint=fingerprint, ideas=ideas, created_at=_dt()
-                )
-            )
+        values = {"fingerprint": fingerprint, "ideas": ideas, "created_at": _dt()}
+        try:
+            with self.engine.begin() as c:
+                if not c.execute(update(dashboard_ideas).where(key).values(**values)).rowcount:
+                    c.execute(insert(dashboard_ideas).values(metabase_dashboard_id=dashboard_id, **values))
+        except IntegrityError:  # two requests made ideas for the same dashboard at once: the other one saved them
+            pass
 
     def dismissed_ideas(self, user_id: int, dashboard_id: int, within_seconds: float) -> set[str]:
         rows = self._all(

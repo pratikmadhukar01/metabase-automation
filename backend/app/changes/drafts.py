@@ -1,11 +1,14 @@
 """Preview copies (drafts): which proposals preview on a copied dashboard, and deleting copies again."""
 
+import logging
 from collections.abc import Iterable
 from typing import Any
 
 from app.core.types import JsonDict, Proposal
 from app.integrations import metabase as m
 from app.integrations.shapes import dashcard_for_chart
+
+log = logging.getLogger(__name__)
 
 
 def no_backup(name: str, state: JsonDict) -> int:
@@ -54,14 +57,19 @@ def _drop_draft_dashboard(p: Proposal, keep: Iterable[int | None] = ()) -> None:
     """Delete the draft dashboard. A deep-copy draft also owns chart copies, which go with it."""
     if not p.get("draft_id"):  # a change applied as part of a bundle has no draft of its own
         return
-    if p.get("draft_deep"):
-        m.delete_dashboard_with_cards(p["draft_id"], keep=set(keep))
-    else:
-        m.delete_dashboard(p["draft_id"])
+    try:
+        if p.get("draft_deep"):
+            m.delete_dashboard_with_cards(p["draft_id"], keep=set(keep), copied=p.get("draft_cards") or [])
+        else:
+            m.delete_dashboard(p["draft_id"])
+    except m.MetabaseError as e:  # a leftover draft is untidy, never a reason to fail: the change itself is done
+        log.warning("could not delete preview draft %s: %s", p["draft_id"], e)
 
 
 def discard_draft(p: Proposal) -> None:
-    """Delete whatever preview copies this proposal made (draft dashboard, copied chart, copied dashboard)."""
+    """Delete whatever preview copies this proposal made (draft dashboard, copied chart, copied dashboard).
+    Never raises: it often runs right after a live change was applied, and that change must still be saved (with
+    its Undo). A copy that cannot be deleted is logged."""
     kind, errors = p.get("kind"), []
     if p.get("draft_id"):
         try:
@@ -80,5 +88,5 @@ def discard_draft(p: Proposal) -> None:
         except m.MetabaseError as e:
             errors.append(e)
         p["new_card_id"] = None
-    if errors:
-        raise errors[0]
+    for err in errors:
+        log.warning("could not delete preview copies of proposal %s: %s", p.get("id"), err)

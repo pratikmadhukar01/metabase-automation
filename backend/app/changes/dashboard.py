@@ -6,6 +6,7 @@ Every change is a small description in p["edit"]; apply_edit() turns it into the
 same function runs on the draft copy (preview) and on the live dashboard (approve), so both always match.
 """
 
+import json
 import uuid
 from collections.abc import Callable
 from typing import Any
@@ -279,17 +280,25 @@ def _check_grid(dashcards: list[JsonDict]) -> None:
 
 # ---------------------------------------------------------------- noticing other people's edits
 def structure(dash: JsonDict) -> JsonDict:
-    """Filters, tabs, filter links and card places: if any of these changed, a proposal is stale."""
+    """Filters (all their settings), tabs, filter links, card places and tabs, and text boxes: if any of these
+    changed, a proposal is stale, and Undo would overwrite someone's newer edit."""
     links = sorted(
         [dc.get("id"), pm.get("parameter_id")]
         for dc in dash.get("dashcards", [])
         for pm in dc.get("parameter_mappings") or []
     )
     return {
-        "params": sorted(str(p.get("id")) for p in dash.get("parameters") or []),
+        "params": sorted(json.dumps(p, sort_keys=True, default=str) for p in dash.get("parameters") or []),
         "tabs": sorted(str(t.get("name")) for t in dash.get("tabs") or []),
         "links": links,
         "cards": signature(dash.get("dashcards", [])),
+        # which tab each card is on, and what a heading or text box says: Undo puts these back too
+        "card_tabs": sorted([dc.get("id"), str(dc.get("dashboard_tab_id"))] for dc in dash.get("dashcards", [])),
+        "texts": sorted(
+            [dc.get("id"), json.dumps(dc.get("visualization_settings") or {}, sort_keys=True, default=str)]
+            for dc in dash.get("dashcards", [])
+            if not dc.get("card_id")
+        ),
     }
 
 
@@ -307,6 +316,7 @@ def preview_edit(p: Proposal) -> JsonDict:
     draft = m.copy_dashboard(p["dashboard_id"], f"[Draft] {live.get('name', 'Dashboard')}")
     p["draft_id"] = draft["id"]
     p["draft_deep"] = bool(draft.get("deep_copy"))
+    p["draft_cards"] = draft.get("card_ids") or []  # a deep copy's chart copies, deleted with it
     try:
         copy = m.get_dashboard(draft["id"])
         m.update_dashboard(draft["id"], apply_edit(copy, p["edit"], lambda cid: _in_copy(live, copy, cid)))

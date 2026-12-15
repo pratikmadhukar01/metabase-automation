@@ -16,7 +16,7 @@ from typing import Any, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.middleware.sessions import SessionMiddleware
 
 from app.ai import agent
@@ -100,17 +100,17 @@ async def on_metabase_error(request: Request, exc: m.MetabaseError) -> JSONRespo
 
 
 def current_user(request: Request) -> JsonDict:
-    uid = request.session.get("uid")
-    user = store.get_user(uid) if uid else None
+    user = service.session_user(request.session)
     if not user:
+        request.session.clear()  # logged out, disabled, password reset, or an old session: log in again
         raise HTTPException(401, "Please log in.")
     return user
 
 
 # ---------------- request bodies ----------------
 class LoginBody(BaseModel):
-    username: str
-    password: str
+    username: str = Field(max_length=100)  # the users.username column size
+    password: str = Field(max_length=1000)
 
 
 class TokenBody(BaseModel):
@@ -154,7 +154,7 @@ def get_config() -> JsonDict:
 def login(body: LoginBody, request: Request) -> JsonDict:
     user = service.login(body.username.strip(), body.password)
     request.session.clear()
-    request.session["uid"] = user["id"]
+    request.session.update(service.session_for(user))
     return {"username": user["username"]}
 
 

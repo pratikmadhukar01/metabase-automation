@@ -136,7 +136,7 @@ def size_not_asked(
 ) -> str | None:
     """A size the user did not ask for ("why is the last chart not like the others"): the odd charts must join the
     size most charts have, not the other way round. Outside a chat (approve) there is nothing to check."""
-    if not ctx.said or size_asked(ctx.said) or size_asked(ctx.last_turn):
+    if not ctx.said or size_asked(ctx.said) or size_asked(ctx.last_ask):
         return None
     usual = {usual_size(dash["dashcards"], [t]) for t in tabs}
     if (per_row is None or {u[0] for u in usual} == {per_row}) and (

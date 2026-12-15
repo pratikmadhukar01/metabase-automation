@@ -11,7 +11,6 @@ import requests
 from dotenv import load_dotenv
 
 from app.core.types import JsonDict
-from app.integrations import shapes
 
 log = logging.getLogger(__name__)
 
@@ -107,35 +106,21 @@ def update_dashboard(dashboard_id: int, fields: JsonDict) -> Any:
     return mb("PUT", f"/api/dashboard/{dashboard_id}", json=fields)
 
 
-def create_dashboard_tab(dashboard_id: int, name: str, position: int | None = None) -> JsonDict:
-    """Create a new tab on a Metabase dashboard first and return the created tab with its real ID."""
-    dash = get_dashboard(dashboard_id)
-    existing_tabs = shapes.clean_tabs(dash.get("tabs") or [])
-    new_pos = len(existing_tabs) if position is None else position
-    new_tab = {"id": -1, "name": name, "position": new_pos}
-    payload = {
-        "dashcards": shapes.clean_dashcards(dash.get("dashcards", [])),
-        "tabs": existing_tabs + [new_tab],
-    }
-    update_dashboard(dashboard_id, payload)
-    updated = get_dashboard(dashboard_id)
-    existing_ids = {t["id"] for t in existing_tabs if t.get("id") is not None}
-    for tab in updated.get("tabs") or []:
-        if tab.get("id") not in existing_ids and tab.get("name") == name:
-            return tab
-    raise MetabaseError(f"Tab '{name}' was not returned by Metabase after creation on dashboard {dashboard_id}.")
-
-
 def copy_dashboard(dashboard_id: int, name: str, deep: bool = False, collection_id: int | None = None) -> JsonDict:
     """Shallow copy (default): the draft shows the SAME charts. deep=True also copies every chart.
     Metabase refuses a shallow copy of a dashboard that has 'Dashboard Questions' (charts that live inside it), so
-    then we make a deep copy instead. The result says deep_copy=True so the draft can be cleaned up properly."""
+    then we make a deep copy instead. The result says deep_copy=True so the draft can be cleaned up properly, and a
+    deep copy lists the chart copies it made (card_ids): they are deleted with it, even if a change took one off."""
     try:
-        return dict(_copy_dashboard(dashboard_id, name, deep, collection_id), deep_copy=deep)
+        made = dict(_copy_dashboard(dashboard_id, name, deep, collection_id), deep_copy=deep)
     except MetabaseError as e:
         if deep or "dashboard questions" not in str(e).lower():
             raise
-        return dict(_copy_dashboard(dashboard_id, name, True, collection_id), deep_copy=True)
+        made = dict(_copy_dashboard(dashboard_id, name, True, collection_id), deep_copy=True)
+    if made["deep_copy"]:
+        cards = get_dashboard(made["id"]).get("dashcards", [])
+        made["card_ids"] = sorted({(dc.get("card") or {}).get("id") for dc in cards} - {None})
+    return made
 
 
 def _copy_dashboard(dashboard_id: int, name: str, deep: bool = False, collection_id: int | None = None) -> JsonDict:
@@ -155,9 +140,12 @@ def delete_dashboard(dashboard_id: int) -> Any:
     return mb("DELETE", f"/api/dashboard/{dashboard_id}")
 
 
-def delete_dashboard_with_cards(dashboard_id: int, keep: Collection[int | None] = ()) -> None:
-    """Delete a dashboard made by a DEEP copy, and the chart copies that were made with it (except the ids in keep)."""
-    ids = {(dc.get("card") or {}).get("id") for dc in get_dashboard(dashboard_id).get("dashcards", [])}
+def delete_dashboard_with_cards(
+    dashboard_id: int, keep: Collection[int | None] = (), copied: Iterable[int] = ()
+) -> None:
+    """Delete a dashboard made by a DEEP copy, and the chart copies that were made with it (except the ids in keep):
+    the ones on it now, and `copied` (the ones it was made with, in case a change took some off)."""
+    ids = {(dc.get("card") or {}).get("id") for dc in get_dashboard(dashboard_id).get("dashcards", [])} | set(copied)
     delete_dashboard(dashboard_id)
     for cid in sorted(i for i in ids if i and i not in keep):
         try:

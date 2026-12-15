@@ -85,7 +85,10 @@ def approve_chart(p: Proposal, backup: BackupFn = no_backup) -> JsonDict:
 
 
 def undo_chart(p: Proposal) -> JsonDict:
-    """Put the saved fields back. Also used for SQL changes: their saved state is the old query."""
-    m.update_card(p["chart_id"], p["before_state"])
+    """Put the saved fields back. Also used for SQL and query changes: their saved state is the old query.
+    A title, type or description change puts back only that field, so a later edit of another field is kept."""
+    saved = p["before_state"]
+    only = (p.get("kind") or "chart") == "chart" and p.get("field") in saved
+    m.update_card(p["chart_id"], {p["field"]: saved[p["field"]]} if only else saved)
     p["status"] = "undone"
     return {"status": "undone"}

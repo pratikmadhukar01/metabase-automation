@@ -55,7 +55,14 @@ def make_card(spec_item: JsonDict, collection_id: int | None) -> tuple[JsonDict,
     }
     card = m.mb("POST", "/api/card", json=body)
     warnings = []
-    ran = m.run_card(card["id"])
+    try:
+        ran = m.run_card(card["id"])
+    except Exception:  # the caller never got the card: delete it here, or it stays behind in the collection
+        try:
+            m.delete_card(card["id"])
+        except m.MetabaseError:
+            pass
+        raise
     if ran["rows"] == 0:
         warnings.append(f'"{spec_item["title"]}" shows no data (its query returns no rows).')
     return card, warnings
@@ -112,6 +119,7 @@ def preview_new_chart(p: Proposal) -> JsonDict:
         draft = m.copy_dashboard(p["dashboard_id"], f"[Draft] {live.get('name', 'Dashboard')}")
         p["draft_id"] = draft["id"]
         p["draft_deep"] = bool(draft.get("deep_copy"))
+        p["draft_cards"] = draft.get("card_ids") or []  # a deep copy's chart copies, deleted with it
         copy = m.get_dashboard(draft["id"])
         added = add_dashcard(copy["dashcards"], card["id"], like=_like(copy, card, p))
         m.update_dashboard(draft["id"], build_dashboard_layout_payload(copy, added))

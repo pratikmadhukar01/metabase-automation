@@ -61,7 +61,7 @@ def failure_type(run: dict[str, Any]) -> str | None:
         return "error"
     if "expected question, but got" in text:
         return "guessed (should ask)"
-    if "expected answer, but got" in text:
+    if "expected answer, but got" in text or "expected no_change, but got" in text:
         return "unasked change"
     if "expected a question" in text:
         return "did not ask"

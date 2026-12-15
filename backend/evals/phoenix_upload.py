@@ -80,6 +80,8 @@ def upload(data: dict[str, Any], cases: list[dict[str, Any]], url: str | None = 
     url = (url or os.environ.get("PHOENIX_URL") or "").rstrip("/")
     if not url:
         raise SystemExit("PHOENIX_URL is not set in .env")
+    if not data.get("results"):
+        raise SystemExit("This eval run has no results to upload.")
     client = Client(base_url=url)
     ds, examples = sync_dataset(client, cases)
     model, context = data.get("model"), data.get("context")

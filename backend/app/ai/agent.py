@@ -218,9 +218,17 @@ _SAYS_NO = re.compile(r"(can't|cannot|can not|not able|not possible|only change)
 DATA_NOTE = "I can't delete or change the data itself: I can only change dashboards and what their charts show."
 
 
+_DASHBOARD_THING = re.compile(r"\b(charts?|graphs?|filters?|tabs?|dashboards?|titles?|headings?)\b", re.I)
+
+
+def asks_data_change(message: str) -> bool:
+    """Deleting or changing stored rows; not "update this chart's data" or "drop the filter on the sales table"."""
+    return any(not _DASHBOARD_THING.search(mt.group(0)) for mt in _DATA_CHANGE.finditer(message))
+
+
 def with_data_note(message: str, reply: str) -> str:
     """The reply always says so when part of the request was to change the data (Gemini sometimes skips it)."""
-    if _DATA_CHANGE.search(message) and not _SAYS_NO.search(reply):
+    if asks_data_change(message) and not _SAYS_NO.search(reply):
         return f"{reply} {DATA_NOTE}".strip()
     return reply
 
@@ -264,13 +272,19 @@ class Agent:
         self.model = model
         self.context_version = context_version  # None: CONTEXT_VERSION from .env
 
-    def handle(self, service: Service, user_id: int, dashboard_id: int, message: str) -> JsonDict:
+    def handle(
+        self, service: Service, user_id: int, dashboard_id: int, message: str, spent: JsonDict | None = None
+    ) -> JsonDict:
+        """One chat turn. `spent` (optional) gets this turn's usage as it grows, so the tokens of a turn that fails
+        half-way are still counted."""
         ctx = service.context(user_id, [dashboard_id])  # Gemini can only see this one dashboard
         version = self.context_version or contexts.current()
         built = contexts.build(version, service, user_id, dashboard_id, ctx)
         charts = built.charts
         ctx.said = message
-        ctx.last_turn = " ".join(text for _, text in built.history[-3:-1])
+        # the user's previous message only: the assistant's own replies ("12 of 24 columns wide", "the City filter")
+        # must not switch the guards on or off
+        ctx.last_ask = next((text for role, text in reversed(built.history[:-1]) if role == "user"), "")
         ctx.earlier = " ".join(text for _, text in built.history[:-1]) + " " + contexts.recent_block(built.system)
         usage: dict[str, Any] = {
             "context_version": version,
@@ -280,6 +294,8 @@ class Agent:
             "output_tokens": 0,
             "cached_tokens": 0,
         }
+        if spent is not None:
+            spent["usage"] = usage
 
         def counted(turn: Turn) -> Turn:
             usage["model_calls"] += 1
@@ -299,6 +315,8 @@ class Agent:
                 turn = call()
                 u = turn.usage or {}
                 cost = pricing.cost_usd(model_name, u.get("input"), u.get("output"), u.get("cached"))
+                if cost is not None:  # added up per call, at the price of the model that made it
+                    usage["cost_usd"] = usage.get("cost_usd", 0.0) + cost
                 tracing.attrs(s, tracing.llm_values(model_name, u, cost))
                 tracing.attrs(
                     s,
@@ -339,7 +357,7 @@ class Agent:
                 ).strip()
             return done(reply=f"{head} {extra}".strip(), proposal=p)
 
-        for _ in range(MAX_STEPS):
+        for step in range(MAX_STEPS):
             if not turn.calls:
                 if prepared:  # Gemini finished (perhaps asking about one part): preview what it did prepare
                     try:
@@ -402,7 +420,14 @@ class Agent:
                         {"name": r["name"], "response": {"error": e.message}} if r["name"] in PROPOSERS else r
                         for r in results
                     ]
+            if step == MAX_STEPS - 1:  # no round left: never pay for an answer nobody would read
+                break
             turn = ask(partial(session.send_results, results), results if traced else None)
+        if prepared:  # out of rounds, but some changes are ready: show those
+            try:
+                return preview(None)
+            except ServiceError:
+                pass
         return done(reply="Sorry, I could not work that out. Please try asking in a simpler way.", proposal=None)
 
 
@@ -458,6 +483,23 @@ def shared_model() -> Model | None:
     return _agent_for(model or "", key or "").model
 
 
+def _add_usage(into: JsonDict, more: JsonDict | None) -> JsonDict:
+    """Tokens, calls and cost of two runs (the first model's, then the fallback's) as one."""
+    for k, v in (more or {}).items():
+        if k in ("model_calls", "input_tokens", "output_tokens", "cached_tokens", "cost_usd") and v is not None:
+            into[k] = (into.get(k) or 0) + v
+        else:
+            into.setdefault(k, v)
+    return into
+
+
+def _spent(runs: list[JsonDict]) -> JsonDict:
+    total: JsonDict = {}
+    for run in runs:
+        _add_usage(total, run.get("usage"))
+    return total
+
+
 def handle(service: Service, user_id: int, dashboard_id: int, message: str) -> JsonDict:
     """Never raises: failures become a friendly reply, with the real error kept for the trace."""
     key, model = os.environ.get("GEMINI_API_KEY"), os.environ.get("GEMINI_MODEL")
@@ -470,17 +512,21 @@ def handle(service: Service, user_id: int, dashboard_id: int, message: str) -> J
         }
     replies = [x["content"] for x in service.store.messages(user_id, dashboard_id, 4) if x["role"] == "assistant"]
     name, route = pick_model(message, replies[-1] if replies else None)
+    runs: list[JsonDict] = [{}]  # each model's usage as it grows: a run that fails half-way was still billed
     try:
         try:
-            out = _agent_for(name, key).handle(service, user_id, dashboard_id, message)
+            out = _agent_for(name, key).handle(service, user_id, dashboard_id, message, runs[-1])
         except ModelUnavailable as e:
             fallback = os.environ.get("GEMINI_FALLBACK_MODEL")
             if not fallback or fallback == name or e.kind not in ("busy", "quota"):
                 raise
             log.warning("Gemini %s %s: trying the fallback model %s", name, e.kind, fallback)
             name, route = fallback, "fallback"
-            out = _agent_for(name, key).handle(service, user_id, dashboard_id, message)
-        out.setdefault("usage", {})["route"] = route
+            runs.append({})
+            out = _agent_for(name, key).handle(service, user_id, dashboard_id, message, runs[-1])
+        for run in runs[:-1]:  # the first model's calls before it failed
+            out["usage"] = _add_usage(out.get("usage") or {}, run.get("usage"))
+        out["usage"]["route"] = route
         return dict(out, model=getattr(_agent_for(name, key).model, "model", None) or name)
     except m.MetabaseError as e:
         log.warning("chat turn failed: Metabase error: %s", e)
@@ -489,6 +535,7 @@ def handle(service: Service, user_id: int, dashboard_id: int, message: str) -> J
             "proposal": None,
             "error": f"Metabase: {str(e)[:500]}",
             "model": model,
+            "usage": _spent(runs),
         }
     except ModelUnavailable as e:  # busy, out of quota, too slow: expected now and then, no traceback needed
         log.warning("chat turn failed: Gemini %s: %s", e.kind, e)
@@ -497,6 +544,7 @@ def handle(service: Service, user_id: int, dashboard_id: int, message: str) -> J
             "proposal": None,
             "error": f"{e.kind}: {str(e)[:500]}",
             "model": model,
+            "usage": _spent(runs),
         }
     except Exception as e:  # a bad key, a bad reply, a bug...
         err = classify(e)
@@ -507,6 +555,7 @@ def handle(service: Service, user_id: int, dashboard_id: int, message: str) -> J
                 "proposal": None,
                 "error": f"{err.kind}: {str(err)[:500]}",
                 "model": model,
+                "usage": _spent(runs),
             }
         log.exception("chat turn failed: %s", type(e).__name__)
         return {
@@ -514,4 +563,5 @@ def handle(service: Service, user_id: int, dashboard_id: int, message: str) -> J
             "proposal": None,
             "error": f"{type(e).__name__}: {str(e)[:500]}",
             "model": model,
+            "usage": _spent(runs),
         }

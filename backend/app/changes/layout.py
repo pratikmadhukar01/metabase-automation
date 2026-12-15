@@ -209,6 +209,8 @@ def tab_ids(tabs: list[JsonDict], names: list[str] | None) -> list[Any]:
     """The ids of the named tabs (all tabs when no names; [None] for a dashboard without tabs).
     Raises ValueError naming a tab that does not exist."""
     if not tabs:
+        if names:
+            raise ValueError("This dashboard has no tabs: leave tabs out to arrange every chart.")
         return [None]
     if not names:
         return [t["id"] for t in tabs]
@@ -313,6 +315,7 @@ def preview_layout(p: Proposal) -> JsonDict:
     draft = m.copy_dashboard(p["dashboard_id"], f"[Draft] {live.get('name', 'Dashboard')}")
     p["draft_id"] = draft["id"]
     p["draft_deep"] = bool(draft.get("deep_copy"))
+    p["draft_cards"] = draft.get("card_ids") or []  # a deep copy's chart copies, deleted with it
     try:
         copy = m.get_dashboard(draft["id"])
         target = None if whole else _in_copy(live, copy, p["chart_id"])

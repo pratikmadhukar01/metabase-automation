@@ -36,7 +36,12 @@ def prices() -> dict[str, tuple[float, float, float]]:
     extra = os.environ.get("MODEL_PRICES")
     if extra:
         try:
-            out.update({k: tuple(map(float, v)) for k, v in json.loads(extra).items()})
+            for k, v in json.loads(extra).items():
+                price = tuple(map(float, v))
+                if len(price) == 3:
+                    out[k] = price
+                else:
+                    log.warning("MODEL_PRICES: %s needs 3 prices [input, output, cached]; ignored", k)
         except (ValueError, TypeError, AttributeError):
             log.warning('MODEL_PRICES in .env is not valid JSON like {"model": [input, output, cached]}')
     return out

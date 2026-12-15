@@ -256,3 +256,34 @@ so the odd ones join the others (and each tab keeps its own look). A per_row or 
 number, width, height, full, half, per row, stack ... in the message or the turn before) is refused, telling Gemini to
 leave them out. Eval cases `layout-odd-one-joins-others` (the reported chat) and `layout-odd-one-joins-others-arrange`.
 Checked on a copy of dashboard 136 set up as it was: the last chart became full width, the other tab was unchanged.
+
+### 33. Codebase audit (December 2026): what was fixed
+- **Two clicks at once:** Approve, Reject, Undo and the cleanup first *claim* a proposal (one UPDATE that only works
+  if the status is still what it was). The second click gets "already approving/applied". A failed Approve or Undo
+  puts the status back. A claim left behind by a crash is released by the cleanup after 10 minutes.
+- **A newer proposal replaces the older one only once its preview worked.** Before, a failed preview lost both.
+- **Deleting preview copies never fails a change.** It runs after the live write, so an error there used to hide
+  the Undo of a change that was really made. Now it is logged. Deep-copy drafts remember the chart copies they made,
+  and those are deleted even if a change took one off the draft. A new chart whose test run fails is deleted.
+- **Undo puts back only what the change touched:** a chart field change restores that field, and a filter change
+  restores that filter's default. Edits made in Metabase since then to other fields or filters are kept. The
+  "changed since?" check for dashboard edits now also covers filter settings, which tab each card is on, and
+  text boxes.
+- **SQL checker:** refuses a CTE named like an allowed table that reads another table, an allowed table name in a
+  schema the old SQL did not use, `/*! */` and `/*+ */` comments, and `nextval`/`setval`.
+- **Sessions** end when the user is disabled or their password changes, because the cookie holds a fingerprint of
+  the password hash. Login fields have length limits.
+- **Gemini tools:** a wrong argument type goes back to Gemini as an error instead of failing the turn. Chart ids
+  given twice count once. Tab names on a dashboard without tabs are an error. A text box's tab is checked and shown.
+  The guards read the user's previous message only, not the assistant's reply. "Tab 2" is not a size, and "move it
+  to the top of the tab" is not a tab move.
+- **Agent:** no Gemini call is made after the last round. Changes already prepared are shown. Tokens and cost of a
+  model that failed half-way (and of the first model before a fallback) are counted. The "I can't change the data"
+  note is not added to "update this chart's data".
+- **Metrics:** task success = kept / answered (approved, rejected, or out of date). Replaced and expired proposals
+  are not counted.
+- **Page:** answers for a dashboard you already left are not shown on the new one. A second Undo click does
+  nothing. A signed-out page goes back to sign-in. Only the newest Usage period is shown.
+- **Evals:** retries on the agent's own busy/timeout errors, the report labels "expected no_change", the leak check
+  also covers replies with a proposal, and an empty run is not uploaded.
+- Removed the unused `metabase.create_dashboard_tab`.

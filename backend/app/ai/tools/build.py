@@ -219,7 +219,7 @@ def propose_add_tab(
     dash = _owned(ctx, dashboard_id)
     if dash is None or dashboard_id is None:
         return {"error": "The user does not have access to that dashboard."}
-    name = (name or "").strip()[:40]
+    name = str(name or "").strip()[:40]
     if not name:
         return {"error": "The new tab needs a name."}
     tabs = [t.get("name") for t in dash.get("tabs") or []]
@@ -228,7 +228,10 @@ def propose_add_tab(
             "error": f"There is already a tab called {name}. To put charts on it use propose_move_to_tab "
             f"(new charts: propose_new_chart with tab {name}); for a new tab pick another name."
         }
-    ids = [int(c) for c in chart_ids or []]
+    try:
+        ids = list(dict.fromkeys(int(c) for c in chart_ids or []))  # a chart given twice moves once
+    except (TypeError, ValueError):
+        return {"error": "chart_ids must be chart ids (numbers)."}
     moved = []
     for cid in ids:
         dc = dashcard_for_chart(dash, cid)
@@ -287,7 +290,7 @@ def propose_move_to_tab(
         return {"error": target + " For a new tab use propose_add_tab."}
     moved, counts = [], {t["id"]: len(_on_tab(dash, t["id"])) for t in dash.get("tabs") or []}
     try:
-        ids = [int(c) for c in chart_ids or []]
+        ids = list(dict.fromkeys(int(c) for c in chart_ids or []))  # a chart given twice moves (and counts) once
     except (TypeError, ValueError):
         return {"error": "chart_ids must be chart ids (numbers)."}
     for cid in ids:
@@ -439,9 +442,9 @@ def propose_add_text(
     dash = _owned(ctx, dashboard_id)
     if dash is None or dashboard_id is None:
         return {"error": "The user does not have access to that dashboard."}
-    text = (text or "").strip()
-    style = (style or "heading").lower()
-    position = (position or "top").lower()
+    text = str(text or "").strip()
+    style = str(style or "heading").lower()
+    position = str(position or "top").lower()
     if not text:
         return {"error": "What should the text say?"}
     if len(text) > MAX_TEXT:
@@ -449,8 +452,18 @@ def propose_add_text(
     if style not in TEXT_STYLES or position not in ("top", "bottom"):
         return {"error": "style must be heading or text; position must be top or bottom."}
     word = "Heading" if style == "heading" else "Text box"
+    where = ""
+    if dash.get("tabs"):  # the preview says which tab; an unknown tab is an error, never silently the first one
+        found = _tab_named(dash, tab) if tab else (dash.get("tabs") or [])[0]
+        if isinstance(found, str):
+            return {"error": found}
+        tab, where = str(found.get("name")), f' on the "{found.get("name")}" tab'
+    else:
+        tab = None
     edit = {"type": "add_text", "text": text, "style": style, "position": position, "tab": tab}
-    return _edit(ctx, dashboard_id, dash, edit, word, "Not there yet", f'{word} "{text[:120]}" at the {position}')
+    return _edit(
+        ctx, dashboard_id, dash, edit, word, "Not there yet", f'{word} "{text[:120]}" at the {position}{where}'
+    )
 
 
 # ---------------------------------------------------------------- new charts and dashboards

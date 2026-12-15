@@ -23,3 +23,8 @@ def verify_password(password: str, stored: str) -> bool:
 
 
 DUMMY_HASH = hash_password("not-a-real-password")  # used so unknown users take the same time to check
+
+
+def login_mark(password_hash: str) -> str:
+    """A short fingerprint of the password hash, kept in the session: a new password ends the old sessions."""
+    return hashlib.sha256(f"session:{password_hash}".encode()).hexdigest()[:16]

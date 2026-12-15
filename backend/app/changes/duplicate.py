@@ -53,6 +53,7 @@ def preview_duplicate_chart(p: Proposal) -> JsonDict:
         draft = m.copy_dashboard(p["dashboard_id"], f"[Draft] {live.get('name', 'Dashboard')}")
         p["draft_id"] = draft["id"]
         p["draft_deep"] = bool(draft.get("deep_copy"))
+        p["draft_cards"] = draft.get("card_ids") or []  # a deep copy's chart copies, deleted with it
         copy = m.get_dashboard(draft["id"])
         copy_src = _in_copy(live, copy, p["chart_id"])
         payload = build_dashboard_layout_payload(copy, add_dashcard(copy["dashcards"], card["id"], like=copy_src))

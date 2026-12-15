@@ -383,13 +383,15 @@
 <script>
 const $ = id => document.getElementById(id);
 const state = { dashboards: [], current: null, pending: null, charts: [], filters: [], embedReady: false, busy: false, panel: false,
-                sugg: null, ideasAsked: {}, ideasLoading: false, ideasNote: '', ideasClosed: localStorage.getItem('ideasClosed') === '1' };
+                sugg: null, ideasAsked: {}, ideasLoading: null, ideasNote: '', ideasClosed: localStorage.getItem('ideasClosed') === '1' };
 
 /* ---------------------------------------------------------------- helpers */
 async function api(method, path, body) {
   const r = await fetch(path, { method, credentials: 'same-origin',
     headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
   const data = await r.json().catch(() => ({}));
+  // signed out meanwhile (session expired, password changed): back to the sign-in page instead of errors everywhere
+  if (r.status === 401 && path !== '/api/me' && !path.startsWith('/api/auth/')) { location.reload(); }
   if (!r.ok) { const e = new Error(data.detail || 'Something went wrong.'); e.status = r.status; throw e; }
   return data;
 }
@@ -570,10 +572,11 @@ async function loadSuggestions(afterApprove) {
     if (afterApprove && s.ideas.some(i => i.source === 'next' && !seen.has(i.key))) state.ideasClosed = false;
     state.sugg = s; renderSuggestions();
     if (!s.ideas_fresh && !state.ideasAsked[id]) {   // new business ideas at most once per dashboard per page load
-      state.ideasAsked[id] = true; state.ideasLoading = true; state.ideasNote = ''; renderSuggestions();
+      state.ideasAsked[id] = true; state.ideasLoading = id; state.ideasNote = ''; renderSuggestions();
       try { const s2 = await api('POST', `/api/dashboards/${id}/suggestions/ideas`); if (id === state.current) state.sugg = s2; }
       catch (e) { if (id === state.current) state.ideasNote = e.message; }
-      state.ideasLoading = false; if (id === state.current) renderSuggestions();
+      if (state.ideasLoading === id) state.ideasLoading = null;
+      if (id === state.current) renderSuggestions();
     }
   } catch (e) { state.sugg = null; renderSuggestions(); }
 }
@@ -583,7 +586,8 @@ function renderSuggestions() {
   const badge = $('askBtn').querySelector('.count'); if (badge) badge.remove();
   if (items.length) $('askBtn').appendChild(el('span', 'count', String(items.length)));
   box.innerHTML = '';
-  if (!items.length && !state.ideasLoading && !state.ideasNote) { box.hidden = true; return; }
+  const loading = state.ideasLoading !== null && state.ideasLoading === state.current;   // ideas being made for THIS dashboard
+  if (!items.length && !loading && !state.ideasNote) { box.hidden = true; return; }
   box.hidden = false;
   const head = el('button', 'ideas-head'); head.type = 'button'; head.setAttribute('aria-expanded', String(!state.ideasClosed));
   head.append(document.createTextNode(`Ideas for this dashboard (${items.length})`), el('span', 'chev', state.ideasClosed ? '+' : '\u2212'));
@@ -598,7 +602,7 @@ function renderSuggestions() {
                 btn('small', 'Try it', () => tryIdea(i)), x);
     box.appendChild(card);
   });
-  if (state.ideasLoading) box.appendChild(el('div', 'idea loading', 'Thinking of business ideas for this data...'));
+  if (loading) box.appendChild(el('div', 'idea loading', 'Thinking of business ideas for this data...'));
   if (state.ideasNote) box.appendChild(el('div', 'ideas-note', state.ideasNote));
 }
 function ideaFeedback(i, action) {
@@ -659,9 +663,12 @@ function chatList(m, rows) {
   });
   return list;
 }
+let usageAsk = 0;   // only the newest period's answer is shown (an older, slower one is dropped)
 async function openUsage() {
   $('usagePane').hidden = false; const body = $('usageBody'); body.replaceChildren(el('div', 'empty', 'Loading...'));
-  let m; try { m = await api('GET', '/api/admin/metrics?days=' + $('usageDays').value); } catch (e) { body.replaceChildren(el('div', 'empty', e.message)); return; }
+  const ask = ++usageAsk;
+  let m; try { m = await api('GET', '/api/admin/metrics?days=' + $('usageDays').value); } catch (e) { if (ask === usageAsk) body.replaceChildren(el('div', 'empty', e.message)); return; }
+  if (ask !== usageAsk) return;
   const T = m.total, kpis = el('div', 'kpis');
   const head = text => kpis.appendChild(el('div', 'kpi-head', text));
   const kpi = (label, value, o = {}) => {
@@ -669,7 +676,7 @@ async function openUsage() {
     k.append(el('span', '', label), el('b', '', value)); if (o.sub) k.appendChild(el('small', '', o.sub)); kpis.appendChild(k);
   };
   head('Quality, from real use');
-  kpi('Task success', pct(T.success_pct), { sub: `${num(T.kept)} kept of ${num(T.proposals - T.pending)} answered`, warn: T.success_pct != null && T.success_pct < 70, tip: 'Changes approved and kept (not undone), of the proposals that got an answer' });
+  kpi('Task success', pct(T.success_pct), { sub: `${num(T.kept)} kept of ${num(T.answered)} answered`, warn: T.success_pct != null && T.success_pct < 70, tip: 'Changes approved and kept (not undone), of the proposals that got an answer' });
   kpi('Undo rate', pct(T.undo_pct), { sub: `${num(T.undone)} of ${num(T.approved)} approved`, warn: T.undo_pct > 10 });
   kpi('Reject rate', pct(T.reject_pct), { sub: `${num(T.rejected)} rejected`, warn: T.reject_pct > 25 });
   kpi('Ask accuracy', pct(T.ask_accuracy_pct), { sub: `${num(T.asked_too_much)} asked too much, ${num(T.acted_too_soon)} acted too soon`, warn: T.ask_accuracy_pct != null && T.ask_accuracy_pct < 80, tip: 'Asked when it had to, acted when it could. Plans and removal checks ask on purpose and are not counted.' });
@@ -721,10 +728,15 @@ $('chatForm').onsubmit = async ev => {
   const text = $('msg').value.trim(); if (!text || state.busy) return;
   if ($('chatLog').querySelector('.start')) $('chatLog').innerHTML = '';
   $('msg').value = ''; autosize(); bubble('user', text); setBusy(true);
-  const t = typing();
+  const t = typing(), id = state.current;
   try {
-    const out = await api('POST', `/api/dashboards/${state.current}/chat`, { message: text });
-    t.remove(); const b = bubble('assistant', out.reply); if (out.trace_id) thumbs(b, out.trace_id);
+    const out = await api('POST', `/api/dashboards/${id}/chat`, { message: text });
+    t.remove();
+    if (id !== state.current) {   // the user opened another dashboard meanwhile: the reply is saved in that one's chat
+      toast('The assistant answered on your other dashboard. Open it to see the reply.');
+      setBusy(false); return;
+    }
+    const b = bubble('assistant', out.reply); if (out.trace_id) thumbs(b, out.trace_id);
     if (out.proposal) { proposalLine(out.proposal); openReview(out.proposal); loadHistory(); }
   } catch (e) { t.remove(); bubble('error', e.message); }
   setBusy(false); $('msg').focus();
@@ -866,11 +878,15 @@ async function decide(action) {
   }
   loadHistory(); if (action === 'approve') loadSuggestions(true);
 }
+const undoing = new Set();   // a second click while one Undo runs does nothing
 async function undo(id) {
+  if (undoing.has(id)) return;
+  undoing.add(id);
   try {
     await api('POST', `/api/proposals/${id}/undo`);
     hideBanner(); showDashboard(); toast('Change undone. It is back to how it was.'); bubble('note', 'Change undone.');
   } catch (e) { toast(e.message, true); }
+  undoing.delete(id);
   loadHistory(); loadSuggestions();
 }
 $('approveBtn').onclick = () => decide('approve');
@@ -879,9 +895,10 @@ $('laterBtn').onclick = closeReview;
 
 /* ---------------------------------------------------------------- history */
 async function loadHistory() {
-  if (!state.current) return;
+  const id = state.current; if (!id) return;
   let rows = [];
-  try { rows = await api('GET', `/api/dashboards/${state.current}/history`); } catch (e) { return; }
+  try { rows = await api('GET', `/api/dashboards/${id}/history`); } catch (e) { return; }
+  if (id !== state.current) return;   // another dashboard was opened meanwhile
   const box = $('history'); box.innerHTML = '';
   if (!rows.length) box.appendChild(el('div', 'empty', 'No changes on this dashboard yet.'));
   rows.forEach(r => {
@@ -943,10 +960,12 @@ async function selectDashboard(id) {
   state.current = id; state.pending = null; closeReview(); hideBanner(); renderTabs();
   $('chatLog').innerHTML = ''; state.sugg = null; state.ideasNote = ''; renderSuggestions();
   $('dashHolder').replaceChildren(el('div', 'empty', 'Loading dashboard...'));
-  try { await loadEmbed(); showDashboard(); } catch (e) { $('dashHolder').replaceChildren(el('div', 'empty', e.message)); toast(e.message, true); }
+  try { await loadEmbed(); if (id === state.current) showDashboard(); } catch (e) { if (id === state.current) { $('dashHolder').replaceChildren(el('div', 'empty', e.message)); toast(e.message, true); } }
+  if (id !== state.current) return;   // another dashboard was opened meanwhile: it loads its own
   try {
     const [msgs, charts, filters] = await Promise.all([api('GET', `/api/dashboards/${id}/messages`), api('GET', `/api/dashboards/${id}/charts`),
                                                        api('GET', `/api/dashboards/${id}/filters`).catch(() => [])]);
+    if (id !== state.current) return;
     state.charts = charts; state.filters = filters; renderGuide();
     if (msgs.length) msgs.forEach(m => bubble(m.role === 'user' ? 'user' : 'assistant', m.content)); else startScreen();
   } catch (e) { bubble('error', e.message); }

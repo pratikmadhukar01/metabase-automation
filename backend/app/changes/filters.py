@@ -111,6 +111,7 @@ def preview_filter(p: Proposal) -> JsonDict:
     draft = m.copy_dashboard(p["dashboard_id"], f"[Draft] {dash.get('name', 'Dashboard')}")
     p["draft_id"] = draft["id"]
     p["draft_deep"] = bool(draft.get("deep_copy"))
+    p["draft_cards"] = draft.get("card_ids") or []  # a deep copy's chart copies, deleted with it
     try:
         m.update_dashboard(
             draft["id"], {"parameters": _with_default(dash["parameters"], p["param_id"], p["new_default"])}
@@ -142,6 +143,15 @@ def approve_filter(p: Proposal, backup: BackupFn = no_backup) -> JsonDict:
 
 
 def undo_filter(p: Proposal) -> JsonDict:
-    m.update_dashboard(p["dashboard_id"], p["before_state"])
+    """Put back this filter's old default. Filters added or changed by someone else since are kept."""
+    old = _param({"parameters": p["before_state"]["parameters"]}, p["param_id"]) or {}
+    fresh = m.get_dashboard(p["dashboard_id"])
+    params = [dict(x) for x in fresh.get("parameters") or []]
+    for x in params:
+        if x.get("id") == p["param_id"]:
+            x.pop("default", None)
+            if "default" in old:
+                x["default"] = old["default"]
+    m.update_dashboard(p["dashboard_id"], {"parameters": params})
     p["status"] = "undone"
     return {"status": "undone"}

@@ -155,7 +155,9 @@ def group(items: list[JsonDict]) -> JsonDict:
     down = sum(r["feedback"] == -1 for r in items)
     status = [r.get("change_status") for r in chats if r.get("proposal_id")]
     applied, undone, rejected = status.count("applied"), status.count("undone"), status.count("rejected")
-    finished = sum(s not in (None, "pending") for s in status)
+    # answered by the user: approved (kept or undone later), rejected, or Approve found it out of date. Proposals
+    # replaced by a newer one or left to expire got no answer and do not count either way
+    finished = applied + undone + rejected + status.count("stale")
     errors = [r for r in items if r["outcome"] == "error"]
     by_type: dict[str, int] = {}
     for r in errors:
@@ -196,6 +198,7 @@ def group(items: list[JsonDict]) -> JsonDict:
         "undone": undone,
         "rejected": rejected,
         "pending": status.count("pending"),
+        "answered": finished,
         "success_pct": _pct(applied, finished),
         "undo_pct": _pct(undone, applied + undone),
         "reject_pct": _pct(rejected, applied + undone + rejected),

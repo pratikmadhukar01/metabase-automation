@@ -29,6 +29,9 @@ log = logging.getLogger(__name__)
 
 NEW_DASHBOARD_KINDS = ("duplicate_dashboard", "new_dashboard")  # on Approve these become the user's dashboards
 CHAT_LIMIT = 30  # chat messages per user per 10 minutes
+# while a request works on a proposal it holds one of these statuses, so no other request can act on it at once
+APPROVING, UNDOING, CLOSING = "approving", "undoing", "closing"
+STUCK_SECONDS = 600  # a claim older than this belongs to a request that died: the cleanup puts it back
 DAY = 86400
 
 
@@ -165,6 +168,19 @@ class Service:
         self.store.rate_clear("login_fail", username)
         self.store.audit("login_ok", user_id=user["id"])
         log.info("login ok user=%s", user["id"])
+        return user
+
+    @staticmethod
+    def session_for(user: JsonDict) -> JsonDict:
+        """What the login cookie holds: the user id, and a mark that changes when the password changes."""
+        return {"uid": user["id"], "mark": security.login_mark(user["password_hash"])}
+
+    def session_user(self, session: JsonDict) -> JsonDict | None:
+        """The logged-in user, or None: no session, user gone or disabled, or the password was changed since."""
+        uid = session.get("uid")
+        user = self.store.get_user(uid) if isinstance(uid, int) else None
+        if not user or user.get("disabled") or session.get("mark") != security.login_mark(user["password_hash"]):
+            return None
         return user
 
     # ---------- ownership ----------
@@ -543,7 +559,9 @@ class Service:
             fresh = [refresh(items[i], p["dashboard_id"], {}) for i in chosen]
         except m.MetabaseError as e:
             raise ServiceError(400, str(e))
-        return self.start_changes(user_id, p["dashboard_id"], fresh, p.get("request_text") or "")
+        new = self.start_changes(user_id, p["dashboard_id"], fresh, p.get("request_text") or "")
+        self.store.move_trace(p["id"], new["id"])  # the chat's outcome is the narrowed-down proposal's
+        return new
 
     def _refresh(self, user_id: int) -> bundles.Refresh:
         """Work one bundle change out again on a dashboard (the preview copy, or live after the earlier changes)."""
@@ -569,8 +587,6 @@ class Service:
     def _start_preview(self, user_id: int, dashboard_id: int, p: Proposal, request_text: str) -> Proposal:
         p["request_text"] = request_text
         p["created_at"] = time.time()
-        for older in self.store.pending_for(user_id, dashboard_id):
-            self._close(older, "superseded")
         try:
             if p.get("kind") == "bundle":
                 bundles.preview_bundle(p, self._refresh(user_id))
@@ -585,6 +601,8 @@ class Service:
         except m.MetabaseError as e:
             log.error("preview failed (%s proposal): %s", p.get("kind") or "chart", e)  # full error, for the developer
             raise ServiceError(502, f"Could not build the preview: {e}")
+        for older in self.store.pending_for(user_id, dashboard_id):  # only once the new preview worked
+            self._close(older, "superseded")
         removed = removals.removed_charts(p.get("items") or [p])
         if removed:  # shown at the top of the preview, whatever the size
             p["warnings"] = [removals.warning(removed)] + list(p.get("warnings") or [])
@@ -606,38 +624,51 @@ class Service:
         )
         return p
 
-    def _close(self, p: Proposal, status: str) -> None:
-        try:
-            changes.discard_draft(p)
-        except m.MetabaseError:
-            pass  # draft already gone; still close the proposal
+    def _close(self, p: Proposal, status: str, claimed: bool = False) -> bool:
+        """End a pending proposal (rejected, superseded, expired, stale) and delete its preview copies.
+        False when someone else got to it first (an Approve, another close)."""
+        if not claimed and not self.store.claim(p["id"], "pending", CLOSING):
+            return False
+        changes.discard_draft(p)  # never raises: a copy it cannot delete is logged
         p["status"] = status
         p["decided_at"] = time.time()
         self.store.update_proposal(p)
         self.store.audit(status, p["user_id"], p["dashboard_id"], p["id"])
         self._score_outcome(p, status)
         log.info("%s proposal=%s user=%s dashboard=%s", status, p["id"], p["user_id"], p["dashboard_id"])
+        return True
+
+    def _claim(self, p: Proposal, from_status: str, to_status: str) -> None:
+        if not self.store.claim(p["id"], from_status, to_status):
+            now = self.store.get_proposal(p["id"])
+            raise ServiceError(409, f"This proposal is already {(now or {}).get('status') or 'gone'}.")
 
     def reject(self, user_id: int, proposal_id: str) -> Proposal:
         p = self._mine(user_id, proposal_id, {"pending"})
-        self._close(p, "rejected")
+        self._claim(p, "pending", CLOSING)
+        self._close(p, "rejected", claimed=True)
         return p
 
     def approve(self, user_id: int, proposal_id: str) -> Proposal:
         p = self._mine(user_id, proposal_id, {"pending"})
+        self._claim(p, "pending", APPROVING)  # a second click, another tab or the cleanup now gets a 409
         backup = lambda name, state: self.store.save_backup(p["id"], name, state)  # noqa: E731
         try:
-            if p.get("kind") == "bundle":
-                out = bundles.approve_bundle(p, self._refresh(user_id), backup)
-            else:
-                out = changes.approve(p, backup=backup)
-        except (changes.LayoutValidationError, mbql.QueryError) as e:
-            raise ServiceError(400, str(e))
-        except m.MetabaseError as e:
-            log.error("approve failed proposal=%s: %s", p["id"], e)
-            raise ServiceError(502, f"Could not apply the change: {e}")
+            try:
+                if p.get("kind") == "bundle":
+                    out = bundles.approve_bundle(p, self._refresh(user_id), backup)
+                else:
+                    out = changes.approve(p, backup=backup)
+            except (changes.LayoutValidationError, mbql.QueryError) as e:
+                raise ServiceError(400, str(e))
+            except m.MetabaseError as e:
+                log.error("approve failed proposal=%s: %s", p["id"], e)
+                raise ServiceError(502, f"Could not apply the change: {e}")
+        except Exception:
+            self.store.claim(p["id"], APPROVING, "pending")  # nothing was applied: it can be approved again
+            raise
         if out["status"] == "stale":
-            self._close(p, "stale")
+            self._close(p, "stale", claimed=True)
             raise ServiceError(409, out["message"])
         if p.get("kind") in NEW_DASHBOARD_KINDS:  # the new dashboard now belongs to this user
             self.store.add_dashboard(user_id, p["new_dashboard_id"], p["new_title"])
@@ -663,6 +694,15 @@ class Service:
 
     def undo(self, user_id: int, proposal_id: str) -> Proposal:
         p = self._mine(user_id, proposal_id, {"applied"})
+        self._claim(p, "applied", UNDOING)
+        try:
+            self._undo(user_id, p)
+        except Exception:
+            self.store.claim(p["id"], UNDOING, "applied")  # not undone: Undo stays possible
+            raise
+        return p
+
+    def _undo(self, user_id: int, p: Proposal) -> None:
         try:
             if p.get("kind") in NEW_DASHBOARD_KINDS:
                 current = p["new"]
@@ -720,7 +760,6 @@ class Service:
         self.store.audit("undone", user_id, p["dashboard_id"], p["id"])
         self._score_outcome(p, "undone")
         log.info("undone proposal=%s user=%s dashboard=%s", p["id"], user_id, p["dashboard_id"])
-        return p
 
     def _score_outcome(self, p: Proposal, status: str) -> None:
         """What happened to the change, on its chat's trace in Phoenix: 1 = approved and kept, 0 = anything else.
@@ -752,8 +791,12 @@ class Service:
         """Delete preview drafts nobody decided on."""
         n = 0
         for p in self.store.pending_older_than(time.time() - ttl_minutes * 60):
-            self._close(p, "expired")
-            n += 1
+            n += self._close(p, "expired")
+        stuck = self.store.release_stuck(
+            time.time() - STUCK_SECONDS, {APPROVING: "pending", UNDOING: "applied", CLOSING: "pending"}
+        )
+        if stuck:
+            log.warning("%s proposals were left half-way by a failed request; put back to be decided again", stuck)
         self.store.rate_prune()
         return n
 
@@ -815,7 +858,9 @@ class Service:
         """The chat's summary on its trace: who, which dashboard, what came of it, tokens and cost."""
         u, p = result.get("usage") or {}, result.get("proposal") or {}
         tokens = {"input": u.get("input_tokens"), "output": u.get("output_tokens"), "cached": u.get("cached_tokens")}
-        cost = pricing.cost_usd(result.get("model"), tokens["input"], tokens["output"], tokens["cached"])
+        cost = u.get("cost_usd")
+        if cost is None:
+            cost = pricing.cost_usd(result.get("model"), tokens["input"], tokens["output"], tokens["cached"])
         user = self.store.get_user(user_id) or {}
         tracing.attrs(root, dict(tracing.llm_values(result.get("model"), tokens, cost), **{
             "output.value": result["reply"],

@@ -176,3 +176,14 @@ def test_gemini_cannot_aim_at_another_dashboard(svc, store, mb, alice, bob):
     assert out["proposal"] is None
     assert model.results[0][0]["response"]["dashboard_id"] == 4  # guessed id replaced by the open one
     assert "error" in model.results[1][0]["response"]  # dashboard 6's filter is not here
+
+
+def test_undo_puts_back_only_this_filter(svc, mb, alice):
+    p = svc.propose_filter(alice, 4, "City", "Mumbai")
+    svc.approve(alice, p["id"])
+    assert mb.default_of(4, "p-city") == ["Mumbai"]
+    # someone sets another filter in Metabase afterwards: Undo must keep it
+    next(x for x in mb.dashboards[4]["parameters"] if x["id"] == "p-qty")["default"] = [5]
+    svc.undo(alice, p["id"])
+    assert mb.default_of(4, "p-city") is None
+    assert mb.default_of(4, "p-qty") == [5]

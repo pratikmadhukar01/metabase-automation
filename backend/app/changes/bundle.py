@@ -108,6 +108,7 @@ def preview_bundle(p: Proposal, refresh: Refresh) -> JsonDict:
         collection_id=live.get("collection_id"),
     )
     p["draft_id"], p["draft_deep"] = draft["id"], True
+    p["draft_cards"] = draft.get("card_ids") or []  # its chart copies, deleted with it (also ones taken off it)
     try:
         copy = m.get_dashboard(draft["id"])
         chart_map: dict[int, int] = {}

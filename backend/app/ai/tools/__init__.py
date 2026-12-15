@@ -5,12 +5,15 @@ Ownership is enforced in every tool: a user can only reach charts on dashboards 
 One file per feature: charts, filters, layout, duplicate, sql, query, build.
 """
 
+import logging
 from collections.abc import Callable
 
 from app.ai.tools import build, charts, duplicate, filters, layout, query, sql
 from app.ai.tools.context import Context, unclear_chart, wrong_kind
 from app.core.types import JsonDict, ToolResult
 from app.integrations import metabase as m
+
+log = logging.getLogger(__name__)
 
 __all__ = ["Context", "unclear_chart", "wrong_kind", "TOOLS", "TOOL_DECLARATIONS", "run_tool"]
 
@@ -83,7 +86,8 @@ def run_tool(ctx: Context, name: str, args: JsonDict | None) -> ToolResult:
         return {"error": f"Unknown tool '{name}'."}
     try:
         return fn(ctx, **(args or {}))
-    except TypeError as e:
-        return {"error": f"Bad arguments: {e}"}
+    except (TypeError, ValueError, AttributeError) as e:  # the model sent a wrong type (a name for an id, 5 for a text)
+        log.warning("tool %s got bad arguments %s: %r", name, list((args or {}).keys()), e)
+        return {"error": f"Bad arguments for {name}: {e}. Check each argument's type and try again."}
     except m.MetabaseError as e:
         return {"error": f"Metabase error: {e}"}

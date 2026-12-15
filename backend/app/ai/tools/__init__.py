@@ -41,6 +41,9 @@ TOOLS: dict[str, Callable[..., ToolResult]] = {
     "propose_arrange": layout.propose_arrange,
     "propose_move_to_tab": build.propose_move_to_tab,
     "propose_remove_tab": build.propose_remove_tab,
+    "propose_edit_text": build.propose_edit_text,
+    "propose_remove_text": build.propose_remove_text,
+    "propose_filter_settings": build.propose_filter_settings,
     "propose_duplicate_chart": duplicate.propose_duplicate_chart,
     "propose_duplicate_dashboard": duplicate.propose_duplicate_dashboard,
 }
@@ -75,6 +78,9 @@ TOOL_DECLARATIONS = [
         "propose_arrange",
         "propose_move_to_tab",
         "propose_remove_tab",
+        "propose_edit_text",
+        "propose_remove_text",
+        "propose_filter_settings",
     )
 ]
 

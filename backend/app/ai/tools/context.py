@@ -85,14 +85,25 @@ _TAB_OR_FILTER = re.compile(r"\b(tabs?|filters?)\b", re.I)
 _ABOUT_CHARTS = re.compile(r"\b(charts?|graphs?|titles?|visuals?)\b", re.I)
 
 
+_TEXT_BOX = re.compile(r"\b(headings?|headers?|text\s*box(es)?|notes?|banners?|subtitles?)\b", re.I)
+
+
 def wrong_kind(ctx: "Context", dashboard_id: int, args: JsonDict) -> str | None:
-    """Renaming or removing a chart while the user talks about tabs or filters (and names no chart): the wrong thing."""
+    """Renaming or removing a chart while the user talks about tabs, filters, headings or text boxes (and names no
+    chart): the wrong thing."""
     removing = args.get("action") == "remove"
     if not ctx.said or not (args.get("field") == "name" or removing):
         return None
-    about = _TAB_OR_FILTER.search(ctx.said) or _TAB_OR_FILTER.search(ctx.last_ask)
     chart = ctx.charts_on(dashboard_id).get(int(args["chart_id"])) if str(args.get("chart_id")).isdigit() else None
-    if not about or _ABOUT_CHARTS.search(ctx.said) or (chart and mentioned(chart["name"], ctx.said)):
+    if _ABOUT_CHARTS.search(ctx.said) or (chart and mentioned(chart["name"], ctx.said)):
+        return None
+    if _TEXT_BOX.search(ctx.said):
+        return (
+            "The user is talking about a heading or text box, not a chart. Use propose_edit_text (new words) or "
+            "propose_remove_text (take it off), with its id from TEXT BOXES."
+        )
+    about = _TAB_OR_FILTER.search(ctx.said) or _TAB_OR_FILTER.search(ctx.last_ask)
+    if not about:
         return None
     if removing:
         return (

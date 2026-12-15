@@ -24,6 +24,7 @@ from app.ai.tools.charts import list_charts
 from app.ai.tools.context import Context
 from app.ai.tools.sql import engine_of
 from app.changes.charts import column_kind
+from app.changes.dashboard import picks_several, text_boxes, type_name
 from app.changes.filters import DATE_VALUES, default_text, is_date, is_number
 from app.core.types import JsonDict
 from app.integrations import metabase as m
@@ -82,13 +83,22 @@ def tab_text(dash: JsonDict) -> str:
     return "\n".join(f'- "{clean(t.get("name"), 40)}": {", ".join(on[t["id"]]) or "empty"}' for t in tabs)
 
 
-def v1_system_prompt(dashboard_name: str | None, charts: list[JsonDict], tabs: str = "") -> str:
+def texts_text(dash: JsonDict) -> str:
+    """The dashboard's headings and text boxes for Gemini: id | heading or text | tab | what it says."""
+    return "\n".join(
+        f'{b["id"]} | {b["style"]} | ' + (f'tab "{clean(b["tab"], 40)}" | ' if b["tab"] else "") + clean(b["text"], 160)
+        for b in text_boxes(dash)
+    )
+
+
+def v1_system_prompt(dashboard_name: str | None, charts: list[JsonDict], tabs: str = "", texts: str = "") -> str:
     lines = [
         f'- id {c["id"]}: "{clean(c["name"])}" ({clean(c["display"], 20)}), '
         f'description: {clean(c["description"], 120) or "none"}'
         for c in charts
     ]
-    return f"""You are the dashboard assistant for the dashboard "{clean(dashboard_name)}". You help a business user change charts on this dashboard.
+    return (
+        f"""You are the dashboard assistant for the dashboard "{clean(dashboard_name)}". You help a business user change charts on this dashboard.
 
 What you can do:
 - Change a chart's type (bar, line, area, row, pie, scatter, combo, table, scalar, funnel, waterfall), its title, or its description.
@@ -105,7 +115,8 @@ What you can do:
   - rename tabs or filters: propose_rename (several in one call; "name" may be the position, 1 = first). A chart's title is propose_change; never rename a chart when the user asked about a tab or filter.
   - a new tab, optionally moving charts onto it: propose_add_tab. To put NEW charts on a tab you add in the same reply, give each propose_new_chart that tab's name in "tab". If the user says "a new tab" and a tab is already called "New Tab", ask whether they mean that tab or a new one.
   - Charts onto a tab that ALREADY exists: propose_move_to_tab (chart_ids, or from_tab for everything on a tab). Remove a tab: propose_remove_tab (its charts move to move_to, never deleted); "move everything from tab 2 to tab 1 and delete tab 2" is ONE propose_remove_tab. Never rename charts to do a tab change.
-  - a heading or a text note: propose_add_text.
+  - a heading or a text note: propose_add_text. Change the words of a heading or text box already there (or make it a heading / text box): propose_edit_text with its id from "Headings and text boxes" below; take some off: propose_remove_text. Never add a new one or rename a chart to change an existing one.
+  - a filter's settings: let people pick several values or only one (multi_select), or how it matches (filter_type: "is", "contains", "between", "single date" ...): propose_filter_settings. Its default value is propose_filter; its name is propose_rename. A filter that feeds a SQL variable keeps its settings: the SQL decides; say so.
   - a NEW chart from a table (no SQL needed): propose_new_chart with a title, a type and a query (metric, group_by, filters, sort, limit). Prefer this for new charts.
   - a brand NEW dashboard with its own charts (and optional filters and heading): propose_new_dashboard. Only filters the user asked for or that were in the plan they approved. If the user has not said what it should show, ask ONE short question with 2 or 3 concrete options from the columns first.
 - If the user asks for several changes in one message, call every propose tool they need in the SAME reply (at most 12). They are previewed and approved together. "All charts" means every chart on every tab. If one part is unclear or not possible, or it needs more than 12 changes, propose what you can and say plainly in your reply what you left out. A new or copied dashboard must be proposed on its own.
@@ -122,8 +133,9 @@ How to work:
 - Keep replies short and in plain language, in the user's language. Never mention tools, APIs, ids or Metabase internals.
 
 Charts on this dashboard:
-{chr(10).join(lines) if lines else "(none)"}""" + (
-        f"\n\nTabs on this dashboard (tab name: what is on it):\n{tabs}" if tabs else ""
+{chr(10).join(lines) if lines else "(none)"}"""
+        + (f"\n\nTabs on this dashboard (tab name: what is on it):\n{tabs}" if tabs else "")
+        + (f"\n\nHeadings and text boxes (id | style | tab | text):\n{texts}" if texts else "")
     )
 
 
@@ -132,7 +144,7 @@ def build_v1(service: Service, user_id: int, dashboard_id: int, ctx: Context) ->
     charts = list_charts(ctx, dashboard_id)["charts"]
     return Built(
         "v1",
-        v1_system_prompt(name, charts, tab_text(ctx.dashboard(dashboard_id))),
+        v1_system_prompt(name, charts, tab_text(ctx.dashboard(dashboard_id)), texts_text(ctx.dashboard(dashboard_id))),
         chat_history(service, user_id, dashboard_id, V1_HISTORY),
         tools.TOOL_DECLARATIONS,
         charts,
@@ -177,6 +189,8 @@ WHAT YOU CAN PROPOSE
 - A NEW filter on a column (list of values or a date range): propose_add_filter. Connect an existing filter to more charts: propose_connect_filter.
 - Remove filters: propose_remove_filter (never remove charts for that). Rename tabs or filters: propose_rename (never a chart's title for that). A new tab (optionally moving charts there): propose_add_tab. New charts for that tab: give propose_new_chart its name in "tab". Charts onto a tab that ALREADY exists: propose_move_to_tab (chart_ids, or from_tab for everything on a tab). Remove a tab: propose_remove_tab (its charts move to move_to, never deleted); "move everything from tab 2 to tab 1 and delete tab 2" is ONE propose_remove_tab. Never rename charts to do a tab change.
   "A new tab" when a tab is already called "New Tab": ask which one they mean. A heading or text note: propose_add_text.
+- A heading or text box ALREADY there (TEXT BOXES): new words or heading <-> text box: propose_edit_text; take off: propose_remove_text. Never add a new one or change a chart title for that.
+- A filter's settings: several values or one (multi_select), how it matches (filter_type: is, contains, between, single date ...): propose_filter_settings. Default value: propose_filter; name: propose_rename.
 - A brand NEW dashboard with new charts, filters and a heading: propose_new_dashboard. Only the filters the analyst asked for or that were in the plan they approved.
 - Tables and columns for new filters, charts and dashboards: get_tables (only tables this dashboard already uses).
 
@@ -220,6 +234,9 @@ V2_TOOL_NAMES = (
     "propose_arrange",
     "propose_move_to_tab",
     "propose_remove_tab",
+    "propose_edit_text",
+    "propose_remove_text",
+    "propose_filter_settings",
 )
 V2_DESCRIPTIONS = {
     "propose_change": "Propose a new chart type (display), title (name) or description for one chart.",
@@ -241,7 +258,10 @@ V2_DESCRIPTIONS = {
     "propose_add_tab": "Propose a new tab, optionally moving charts onto it.",
     "propose_rename": "Propose new names for tabs and/or filters (several at once). Not for chart titles.",
     "propose_remove_filter": "Propose taking filters off the dashboard (charts stay). Never remove charts for this.",
-    "propose_add_text": "Propose a heading or text note on the dashboard.",
+    "propose_add_text": "Propose a NEW heading or text note on the dashboard.",
+    "propose_edit_text": "Propose new words (or heading <-> text) for a heading or text box already there (TEXT BOXES id).",
+    "propose_remove_text": "Propose taking headings or text boxes (TEXT BOXES ids) off the dashboard.",
+    "propose_filter_settings": "Propose a filter's settings: several values or one (multi_select), filter_type.",
     "propose_new_chart": "Propose a NEW chart from a table: title, type, table and query (get_query shape).",
     "propose_new_dashboard": "Propose a NEW dashboard with up to 6 new charts, optional filters and heading.",
     "propose_query": "Propose the complete new query (same shape as get_query) for one query-builder chart.",
@@ -358,7 +378,12 @@ def _snapshot(dash: JsonDict, dashboard_id: int) -> tuple[str, list[JsonDict]]:
 
     filter_lines = []
     for p in dash.get("parameters", []):
-        line = f"{clean(p.get('name'), 40)} | {p.get('type')} | default: {default_text(p) or 'all values'}"
+        multi = picks_several(dash, p)
+        picks = "" if multi is None else (" | several values" if multi else " | one value")
+        line = (
+            f"{clean(p.get('name'), 40)} | {p.get('type')} ({type_name(p.get('type'))}){picks} | "
+            f"default: {default_text(p) or 'all values'}"
+        )
         if not is_date(p) and not is_number(p):
             vals: list[str] | None = _cached(
                 ("values", dashboard_id, p.get("id")),
@@ -384,10 +409,12 @@ def _snapshot(dash: JsonDict, dashboard_id: int) -> tuple[str, list[JsonDict]]:
             f'DASHBOARD: "{clean(dash.get("name"))}"',
             "CHARTS (id | title | type | kind | columns | linked filters | position on a 24-column grid)",
             *(chart_lines or ["(none)"]),
-            "FILTERS (name | type | default | values)",
+            "FILTERS (name | type | one or several values | default | values)",
             *(filter_lines or ["(none)"]),
             "TABS (name: what is on it)",
             tab_text(dash) or "(no tabs: everything is on one page)",
+            "TEXT BOXES (id | heading or text | tab | what it says)",
+            texts_text(dash) or "(none)",
             "TABLES (the only tables SQL may use)",
             *(table_lines or ["(none)"]),
             "SQL",
@@ -483,6 +510,8 @@ WHAT YOU CAN PROPOSE
 - Remove filters: propose_remove_filter (the charts stay); never remove or change charts when the user asked about filters or tabs.
 - Rename tabs or filters: propose_rename, several in one call ("name" may be the position: 1 = first tab). Never change a chart's title when the user asked about a tab or filter.
 - A new tab (optionally moving charts there): propose_add_tab. New charts for it: one propose_new_chart per chart with "tab" set to the tab's name, in the SAME reply as propose_add_tab. A heading or text note: propose_add_text. "A new tab" when a tab is already called "New Tab": ask which they mean. Charts onto a tab that ALREADY exists: propose_move_to_tab (chart_ids, or from_tab for everything on a tab). Remove a tab: propose_remove_tab (its charts move to move_to, never deleted); "move everything from tab 2 to tab 1 and delete tab 2" is ONE propose_remove_tab. Never rename charts to do a tab change.
+- A heading or text box ALREADY there (TEXT BOXES): new words or heading <-> text box: propose_edit_text; take off: propose_remove_text. Never add a new one or change a chart title for that.
+- A filter's settings: several values or one (multi_select), how it matches (filter_type: is, contains, between, single date ...): propose_filter_settings. Default value: propose_filter; name: propose_rename.
 - Top N (top 5, the 10 best ...): sort {"by": "metric", "direction": "desc"} and limit N.
 - A brand NEW dashboard with new charts, filters and a heading: propose_new_dashboard. Only the filters the analyst asked for or that were in the plan they approved.
 - Tables and columns for new filters, charts and dashboards: get_tables (only tables this dashboard already uses).

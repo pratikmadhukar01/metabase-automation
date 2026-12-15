@@ -11,8 +11,22 @@ from typing import Any
 from app.ai.tools.context import Context, mentioned
 from app.ai.tools.sql import dashboard_tables
 from app.changes.charts import ALLOWED_DISPLAY
-from app.changes.dashboard import column_info, first_tab_name, linkable, new_param, structure
-from app.changes.filters import DATE_VALUES, find_param
+from app.changes.dashboard import (
+    FILTER_TYPES,
+    column_info,
+    filter_kind,
+    filter_links,
+    filter_with,
+    first_tab_name,
+    linkable,
+    new_param,
+    picks_several,
+    several_values,
+    structure,
+    text_boxes,
+    type_name,
+)
+from app.changes.filters import DATE_VALUES, default_text, find_param
 from app.changes.layout import signature
 from app.core.types import JsonDict, ToolResult
 from app.integrations import mbql
@@ -22,6 +36,13 @@ from app.integrations.shapes import dashcard_for_chart, database_of
 MAX_NEW_CHARTS = 6
 MAX_TEXT = 500
 TEXT_STYLES = ("heading", "text")
+# "change the heading", "remove the note at the top": an existing heading or text box, not a new one
+_CHANGE_TEXT = re.compile(
+    r"\b(change|edit|update|rename|fix|replace|reword|rewrite|correct|remove|delete|drop|get rid of)\b"
+    r".*\b(heading|header|text\s*box|note|banner|subtitle)s?\b",
+    re.I,
+)
+_ADD_WORDS = re.compile(r"\b(add|new|another|insert|create|put)\b", re.I)
 
 
 # ---------------------------------------------------------------- tables the dashboard uses
@@ -451,6 +472,11 @@ def propose_add_text(
         return {"error": f"Keep the text under {MAX_TEXT} characters."}
     if style not in TEXT_STYLES or position not in ("top", "bottom"):
         return {"error": "style must be heading or text; position must be top or bottom."}
+    if ctx.said and _CHANGE_TEXT.search(ctx.said) and not _ADD_WORDS.search(ctx.said) and text_boxes(dash):
+        return {
+            "error": "The user wants to change or remove a heading or text box that is already there, not add one: "
+            "use propose_edit_text or propose_remove_text with its id from TEXT BOXES."
+        }
     word = "Heading" if style == "heading" else "Text box"
     where = ""
     if dash.get("tabs"):  # the preview says which tab; an unknown tab is an error, never silently the first one
@@ -464,6 +490,188 @@ def propose_add_text(
     return _edit(
         ctx, dashboard_id, dash, edit, word, "Not there yet", f'{word} "{text[:120]}" at the {position}{where}'
     )
+
+
+def _boxes_line(boxes: list[JsonDict]) -> str:
+    return "; ".join(
+        f'{b["id"]}: {b["style"]} "{b["text"][:60]}"' + (f' (tab "{b["tab"]}")' if b["tab"] else "") for b in boxes
+    )
+
+
+def _box(dash: JsonDict, which: Any) -> JsonDict | str:
+    """A heading or text box by its id, or by its text (all of it, or a part only one of them has)."""
+    boxes = text_boxes(dash)
+    if not boxes:
+        return "This dashboard has no headings or text boxes."
+    key = str(which if which is not None else "").strip()
+    if key.isdigit():
+        found = next((b for b in boxes if b["id"] == int(key)), None)
+    else:
+        exact = [b for b in boxes if b["text"].strip().lower() == key.lower()]
+        part = [b for b in boxes if key and key.lower() in b["text"].lower()]
+        found = exact[0] if len(exact) == 1 else part[0] if len(part) == 1 else None
+    if found is None:
+        return f"Which one? Use the id. The headings and text boxes are: {_boxes_line(boxes)}."
+    return found
+
+
+_WHICH_BOX = re.compile(r"\b(first|top|second|third|last|bottom|upper|lower|all|every|both|each)\b", re.I)
+
+
+def _names_box(box: JsonDict, boxes: list[JsonDict], text: str) -> bool:
+    """The text names this heading or text box: its words, or a word no other one has ("lakhs", "Q3")."""
+    if mentioned(box["text"], text):
+        return True
+
+    def distinct(t: str) -> set[str]:  # words of 4+ letters, and anything with a digit (Q3, 2024)
+        return {w for w in re.findall(r"[a-z0-9]+", t.lower()) if len(w) >= 4 or re.search(r"\d", w)}
+
+    said = distinct(text)
+    others = {w for b in boxes if b is not box for w in distinct(b["text"])}
+    own = distinct(box["text"]) - others - {"heading", "text", "note"}
+    return bool(own & said)
+
+
+def _unclear_box(ctx: Context, dash: JsonDict, box: JsonDict) -> str | None:
+    """'change the heading' with several headings and none named now or before: ask, never pick one."""
+    boxes = text_boxes(dash)
+    same_kind = [b for b in boxes if b["style"] == box["style"]] if "heading" in ctx.said.lower() else boxes
+    if not ctx.said or len(same_kind) < 2 or _WHICH_BOX.search(ctx.said):
+        return None
+    if any(_names_box(b, boxes, ctx.said) for b in boxes) or _names_box(box, boxes, ctx.earlier):
+        return None
+    return f"The user did not say which one they mean. Do not guess: ask them ({_boxes_line(same_kind)})."
+
+
+def _box_ref(b: JsonDict) -> JsonDict:
+    """How a change finds its heading or text box again (on the live dashboard and on the preview copy)."""
+    return {"dashcard_id": b["id"], "old_text": b["text"], "tab": b["tab"], "row": b["row"], "col": b["col"]}
+
+
+def _box_words(b: JsonDict) -> str:
+    return (
+        ("Heading" if b["style"] == "heading" else "Text box")
+        + f' "{b["text"][:120]}"'
+        + (f' on the "{b["tab"]}" tab' if b["tab"] else "")
+    )
+
+
+def propose_edit_text(
+    ctx: Context, dashboard_id: int | None = None, text_id: Any = None, new_text: str | None = None,
+    style: str | None = None,
+) -> ToolResult:  # fmt: skip
+    """New words for a heading or text box that is already on the dashboard (and/or heading <-> text box)."""
+    dash = _owned(ctx, dashboard_id)
+    if dash is None or dashboard_id is None:
+        return {"error": "The user does not have access to that dashboard."}
+    box = _box(dash, text_id)
+    if isinstance(box, str):
+        return {"error": box}
+    unclear = _unclear_box(ctx, dash, box)
+    if unclear:
+        return {"error": unclear}
+    text = str(new_text).strip() if new_text is not None else box["text"]
+    style = str(style).lower() if style else None
+    if not text:
+        return {"error": "The new text is empty. To take it off the dashboard use propose_remove_text."}
+    if len(text) > MAX_TEXT:
+        return {"error": f"Keep the text under {MAX_TEXT} characters."}
+    if style is not None and style not in TEXT_STYLES:
+        return {"error": "style must be heading or text."}
+    if text == box["text"] and style in (None, box["style"]):
+        return {"error": "That is what it already says. What should it say instead?"}
+    edit = {"type": "edit_text", **_box_ref(box), "text": text, "style": style if style != box["style"] else None}
+    after = dict(box, text=text, style=style or box["style"])
+    word = "Heading" if box["style"] == "heading" else "Text box"
+    return _edit(ctx, dashboard_id, dash, edit, f"Change {word.lower()}", _box_words(box), _box_words(after))
+
+
+def propose_remove_text(ctx: Context, dashboard_id: int | None = None, text_ids: list[Any] | None = None) -> ToolResult:
+    """Take headings or text boxes off the dashboard (charts are never touched)."""
+    dash = _owned(ctx, dashboard_id)
+    if dash is None or dashboard_id is None:
+        return {"error": "The user does not have access to that dashboard."}
+    if not isinstance(text_ids, list) or not text_ids:
+        return {"error": "text_ids must list the ids of the headings or text boxes to remove."}
+    boxes: list[JsonDict] = []
+    for which in text_ids:
+        box = _box(dash, which)
+        if isinstance(box, str):
+            return {"error": box}
+        unclear = _unclear_box(ctx, dash, box)
+        if unclear:
+            return {"error": unclear}
+        if box["id"] not in [b["id"] for b in boxes]:
+            boxes.append(box)
+    edit = {"type": "remove_text", "boxes": [_box_ref(b) for b in boxes]}
+    title = "Remove " + ("text" if len(boxes) == 1 else f"{len(boxes)} headings and text boxes")
+    return _edit(ctx, dashboard_id, dash, edit, title, "; ".join(_box_words(b) for b in boxes), "Removed")
+
+
+def _settings_words(dash: JsonDict, prm: JsonDict) -> str:
+    multi = picks_several(dash, prm)
+    picks = "" if multi is None else (" | several values" if multi else " | one value")
+    return f'{prm.get("name")}: {type_name(prm.get("type"))}{picks} | default: {default_text(prm) or "all values"}'
+
+
+def propose_filter_settings(
+    ctx: Context, dashboard_id: int | None = None, filter_name: str | None = None, multi_select: Any = None,
+    filter_type: str | None = None,
+) -> ToolResult:  # fmt: skip
+    """Let people pick several values (or one) in a filter, and/or change how it matches ("contains", "between")."""
+    dash = _owned(ctx, dashboard_id)
+    if dash is None or dashboard_id is None:
+        return {"error": "The user does not have access to that dashboard."}
+    prm = find_param(dash, filter_name)
+    if prm is None:
+        names = ", ".join(str(x.get("name")) for x in dash.get("parameters") or []) or "none"
+        return {"error": f"This dashboard has no filter called '{filter_name}'. Its filters: {names}."}
+    kind = filter_kind(prm)
+    if kind is None:
+        return {"error": f"The {prm.get('name')} filter's settings cannot be changed here."}
+    if isinstance(multi_select, str):
+        multi_select = {"true": True, "yes": True, "false": False, "no": False}.get(multi_select.strip().lower())
+    multi = None if multi_select is None else bool(multi_select)
+    new_type = None
+    if filter_type:
+        key = str(filter_type).strip().lower()
+        types = FILTER_TYPES[kind]
+        new_type = types.get(key) or next((t for t in types.values() if t == key), None)
+        if new_type is None:
+            other = next((k for k, ts in FILTER_TYPES.items() if key in ts or key in ts.values()), None)
+            if other and other != kind:
+                return {
+                    "error": f"The {prm.get('name')} filter is a {kind} filter (its column holds {kind}s); it cannot "
+                    f"become a {other} filter. A filter on another column is a new filter (propose_add_filter)."
+                }
+            return {"error": f"For a {kind} filter use one of: {', '.join(types)}."}
+    after = filter_with(prm, new_type, multi)
+    if multi and several_values(after) is None:
+        return {
+            "error": f'A "{type_name(after.get("type"))}" filter takes one value. Only "is", "is not", "equal to" and '
+            '"not equal to" filters can take several values.'
+        }
+    on_sql, on_variable = filter_links(dash, prm)
+    if new_type and new_type != prm.get("type") and on_sql:
+        problem, charts = f'match by "{type_name(new_type)}"', on_sql
+    elif multi and on_variable:
+        problem, charts = "take several values", on_variable
+    else:
+        problem, charts = "", []
+    if problem:
+        return {
+            "error": f"The {prm.get('name')} filter feeds a value into the SQL of {_names(charts)}: the SQL decides how "
+            f"it matches and takes one value, so the filter cannot {problem}. Say so to the user; the chart's SQL "
+            "can be changed instead (propose_sql)."
+        }
+    old, new = _settings_words(dash, prm), _settings_words(dash, after)
+    if old == new:
+        return {"error": f"Nothing to change: {old}. Say what should be different."}
+    edit = {"type": "filter_settings", "param_id": prm["id"], "name": prm.get("name"), "filter_type": new_type,
+            "multi": multi}  # fmt: skip
+    if default_text(prm) and default_text(after) != default_text(prm):
+        new += " (the old default does not fit the new setting)"
+    return _edit(ctx, dashboard_id, dash, edit, f"Filter settings: {prm.get('name')}", old, new)
 
 
 # ---------------------------------------------------------------- new charts and dashboards
@@ -723,6 +931,49 @@ DECLARATIONS = [
                 "tab": {"type": "string", "description": "Tab name, if the dashboard has tabs."},
             },
             "required": ["dashboard_id", "text"],
+        },
+    },
+    {
+        "name": "propose_edit_text",
+        "description": "Propose new words for a heading or text box ALREADY on the dashboard (id from TEXT BOXES), "
+        "and/or turn a heading into a text box or back. Not for chart titles.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "dashboard_id": _DASH,
+                "text_id": {"type": "integer", "description": "The heading's or text box's id."},
+                "new_text": {"type": "string", "description": "The complete new text."},
+                "style": {"type": "string", "enum": list(TEXT_STYLES)},
+            },
+            "required": ["dashboard_id", "text_id"],
+        },
+    },
+    {
+        "name": "propose_remove_text",
+        "description": "Propose taking headings or text boxes off the dashboard. Charts are never removed by this.",
+        "parameters": {
+            "type": "object",
+            "properties": {"dashboard_id": _DASH, "text_ids": {"type": "array", "items": {"type": "integer"}}},
+            "required": ["dashboard_id", "text_ids"],
+        },
+    },
+    {
+        "name": "propose_filter_settings",
+        "description": "Propose a filter's settings: let people pick several values or only one (multi_select), "
+        "and/or how it matches (filter_type). Not for its default value (propose_filter) or name (propose_rename).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "dashboard_id": _DASH,
+                "filter_name": {"type": "string"},
+                "multi_select": {"type": "boolean", "description": "true: several values; false: one value."},
+                "filter_type": {
+                    "type": "string",
+                    "description": "Text filters: " + ", ".join(FILTER_TYPES["text"]) + ". Number filters: "
+                    + ", ".join(FILTER_TYPES["number"]) + ". Date filters: " + ", ".join(FILTER_TYPES["date"]) + ".",
+                },
+            },
+            "required": ["dashboard_id", "filter_name"],
         },
     },
     {

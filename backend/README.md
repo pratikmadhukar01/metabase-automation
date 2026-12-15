@@ -30,6 +30,8 @@ and only after **Approve** is it applied. A backup is saved first and **Undo** r
 - **Remove filters**, several at once; the charts stay. Example: "Remove the City and Payment Mode filters".
 - **Rename tabs or filters**, several at once; tabs can be named by position. Example: "Rename the first tab to Summary and the City filter to Town".
 - **Add a heading or a note**. Example: "Add a heading at the top: Sales at a glance".
+- **Change or remove a heading or note that is already there** (new words, or heading <-> plain text). Example: "Change the heading to Q4 Sales Review", "Remove the note about lakhs".
+- **Change a filter's settings**: several values or only one, and how it matches ("contains", "between", "single date" ...). Example: "Let people pick more than one city". Not for a filter that feeds a SQL `{{variable}}`: the SQL decides there (Metabase refuses several values for it).
 
 **New charts and dashboards**
 - **Copy a chart**, with a new title or chart type.
@@ -122,7 +124,8 @@ SELECT created_at, outcome, latency_ms, message, error FROM agent_traces ORDER B
 | Copy a dashboard | Full copy as a new dashboard | "Make a copy of this dashboard" | test_duplicate |
 | Chart data (SQL charts) | Top N, grouping, extra columns, what is counted | "Show only the top 5 payment modes" | test_sql |
 | New filter / connect filter | List of values (text, number) or date range on a column; linked to query-builder charts on that table and SQL charts with a matching {{variable}} | "Add a filter for payment mode" | test_build |
-| Tabs, headings, notes | New tab (charts can be moved onto it), heading or text box at the top or bottom | "Add a tab called Trends" | test_build |
+| Tabs, headings, notes | New tab (charts can be moved onto it), heading or text box at the top or bottom; change or remove one already there (the rows it leaves free close up) | "Add a tab called Trends", "Change the heading to Q4" | test_build, test_text_and_filter_settings |
+| Filter settings | Several values or one; how it matches (text: is, contains, starts with ...; number: equal to, between, at least ...; date: single date, range, relative ...). The default is kept when it fits, cut to one value, or cleared. Refused for filters on SQL variables | "Let people pick several cities" | test_text_and_filter_settings |
 | New chart / new dashboard | Built from a table with metric, group by, filters, sort, top N; a new dashboard gets up to 6 charts, filters and a heading | "Build me a dashboard for payments" | test_build |
 | Chart data (query-builder charts) | Metric (count, sum, average, min, max, distinct), group by (dates by day to year), filters, sort, top N | "Show total amount per city, top 2 only" | test_query |
 | New chart | Copy of a SQL chart with new SQL and title; wired to the same filters | "Add a chart with count of payment modes" | test_sql |
@@ -156,7 +159,8 @@ Every change goes through: **preview (draft copy) -> approve or reject -> backup
 | Rotate secrets that were pasted in chat (embedding secret, API key); reset alice and bob passwords | Not done | |
 | Edit the data of query-builder charts (group by, filter, metric) | Done (2026-12-11) | Tested on the real chart "new query builder title". Not for charts with joins, custom columns or several steps |
 | Add a brand new filter, tab, heading or note | Done (2026-12-11) | Tested on a copy of dashboard 4: preview, approve and exact undo |
-| Multi-value filters (City = Mumbai and Pune) | Not built | |
+| Multi-value filters (City = Mumbai and Pune) | Partly (2026-12-15) | A filter can now allow several values (filter settings). Setting a default of several values in one message is not built yet |
+| Change or remove headings and notes; filter settings | Done (2026-12-15) | Tested on copies of dashboards 136 and 185: preview, approve, exact undo; "contains" filtered as expected |
 | Several changes in one message | Done (2026-12-11) | Up to 6, one preview, all or nothing, untick to drop some. Tested on a copy of dashboard 4 (6 changes: preview, approve, exact undo). Real Gemini not tried yet (quota) |
 | New chart or dashboard from scratch | Done (2026-12-11) | Query-builder charts on tables the dashboard already uses; up to 6 charts per new dashboard |
 | New charts or dashboards on tables the dashboard does not use | Not built | Needs a rule for which tables each user may see |

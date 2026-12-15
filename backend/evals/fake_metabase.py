@@ -211,7 +211,9 @@ def reset(patch=None):
     """Fresh copy of the fixture. patch (case-specific tweaks):
     {"cards": {id: {field: value}}, "drop_filters": ["p-date"], "tabs": ["Tab 1", "New Tab"]}
     (drop_filters removes filters from dashboard 4; tabs gives it these tabs, every chart on the first unless
-    "tab_charts": {"41": "Tab 2"} puts it elsewhere)"""
+    "tab_charts": {"41": "Tab 2"} puts it elsewhere; "texts": [["Q3 Review", "heading"], ...] puts headings and text
+    boxes at the top (ids 101, 102 ...), the charts below; "column_filters": ["p-city"] links those filters to the
+    city column instead of the SQL {{city}} variable)"""
     cards.clear()
     cards.update(copy.deepcopy(CARDS))
     dashboards.clear()
@@ -228,6 +230,35 @@ def reset(patch=None):
     for cid, place in ((patch or {}).get("places") or {}).items():  # {chart id: [row, col, width, height]}
         dc = next(x for x in dashboards[4]["dc"] if x["card_id"] == int(cid))
         dc["row"], dc["col"], dc["size_x"], dc["size_y"] = place
+    texts = (patch or {}).get("texts") or []
+    if texts:
+        d, row = dashboards[4], 0
+        boxes = []
+        for i, (text, style) in enumerate(texts):
+            height = 1 if style == "heading" else 2
+            boxes.append(
+                {
+                    "id": 101 + i, "card_id": None, "row": row, "col": 0, "size_x": 24, "size_y": height,
+                    "parameter_mappings": [], "series": [], "dashboard_tab_id": d["dc"][0]["dashboard_tab_id"],
+                    "visualization_settings": {
+                        "virtual_card": {"name": None, "display": style, "visualization_settings": {},
+                                         "dataset_query": {}, "archived": False},
+                        "text": text,
+                    },
+                }
+            )  # fmt: skip
+            row += height
+        for dc in d["dc"]:
+            dc["row"] += row
+        d["dc"] = boxes + d["dc"]
+    for pid, fields in ((patch or {}).get("filters") or {}).items():  # {"p-city": {"isMultiSelect": false}}
+        next(x for x in dashboards[4]["parameters"] if x["id"] == pid).update(fields)
+    for pid in (patch or {}).get("column_filters") or []:
+        column = {"p-city": 72, "p-date": 76}[pid]
+        for dc in dashboards[4]["dc"]:
+            for pm in dc["parameter_mappings"]:
+                if pm["parameter_id"] == pid:
+                    pm["target"] = ["dimension", ["field", column, None]]
     drop = set((patch or {}).get("drop_filters") or [])
     if drop:
         d = dashboards[4]

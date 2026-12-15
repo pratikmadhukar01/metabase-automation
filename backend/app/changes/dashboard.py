@@ -1,5 +1,6 @@
 """Changes to the dashboard itself (kind "dashboard_edit"): add a filter, connect a filter to charts, add a tab,
-move charts to another tab, remove a tab (its charts move first), add a heading or text box.
+move charts to another tab, remove a tab (its charts move first), add, change or remove a heading or text box,
+change a filter's settings (several values or one, and its type: "is", "contains", "between" ...).
 Preview on a draft copy -> approve (backup first) -> undo.
 
 Every change is a small description in p["edit"]; apply_edit() turns it into the dashboard Metabase should save. The
@@ -7,6 +8,7 @@ same function runs on the draft copy (preview) and on the live dashboard (approv
 """
 
 import json
+import re
 import uuid
 from collections.abc import Callable
 from typing import Any
@@ -27,6 +29,9 @@ EDIT_TYPES = (
     "remove_filter",
     "move_to_tab",
     "remove_tab",
+    "edit_text",
+    "remove_text",
+    "filter_settings",
 )  # every kind of dashboard edit
 FIRST_TAB = "Overview"  # name of the first tab when a dashboard without tabs gets its first extra tab
 OTHER_FIRST_TAB = "Main"  # ... when the new tab itself is called "Overview": two tabs never share a name
@@ -34,6 +39,31 @@ PARAM_TYPES = {"text": ("string/=", "string"), "number": ("number/=", "number"),
 TAG_FITS = {"text": ("text",), "number": ("number",), "date": ("date",)}  # SQL variable types per filter kind
 
 Finder = Callable[[int], JsonDict | None]  # chart id -> its dashcard on the dashboard being changed
+
+TEXT_STYLES = ("heading", "text")  # the kinds of text card the assistant reads and changes (not links or iframes)
+# the types a filter can have, by its kind (the kind comes from its column, so it never changes): name -> Metabase type
+FILTER_TYPES = {
+    "text": {
+        "is": "string/=", "is not": "string/!=", "contains": "string/contains",
+        "does not contain": "string/does-not-contain", "starts with": "string/starts-with", "ends with": "string/ends-with",
+    },
+    "number": {
+        "equal to": "number/=", "not equal to": "number/!=", "between": "number/between",
+        "at least": "number/>=", "at most": "number/<=",
+    },
+    "date": {
+        "all options": "date/all-options", "single date": "date/single", "date range": "date/range",
+        "relative date": "date/relative", "month and year": "date/month-year", "quarter and year": "date/quarter-year",
+    },
+}  # fmt: skip
+MULTI_TYPES = {"string/=", "string/!=", "number/=", "number/!=", "category", "id"}  # can take several values
+_DATE_SHAPES = {  # what a date filter's default looks like for each date type
+    "date/single": r"\d{4}-\d{2}-\d{2}",
+    "date/range": r"\d{4}-\d{2}-\d{2}~\d{4}-\d{2}-\d{2}",
+    "date/month-year": r"\d{4}-\d{2}",
+    "date/quarter-year": r"Q[1-4]-\d{4}",
+    "date/relative": r"(past|next|last|this)\w*",
+}
 
 
 # ---------------------------------------------------------------- filters <-> charts
@@ -147,6 +177,25 @@ def apply_edit(dash: JsonDict, edit: JsonDict, find: Finder) -> JsonDict:
             source = _tab(tabs, edit["from_tab"])["id"]
             move_ids |= {dc["id"] for dc in dashcards if dc.get("dashboard_tab_id") == source}
         _move_cards(dashcards, move_ids, target["id"])
+    elif kind == "edit_text":
+        box = _text_box(tabs, dashcards, edit)
+        settings = json.loads(json.dumps(box.get("visualization_settings") or {}))
+        settings["text"] = edit["text"]
+        if edit.get("style"):
+            settings.setdefault("virtual_card", {})["display"] = edit["style"]
+        box["visualization_settings"] = settings
+    elif kind == "remove_text":
+        for gone in edit["boxes"]:
+            box = _text_box(tabs, dashcards, gone)
+            dashcards = [dc for dc in dashcards if dc is not box]
+            _close_gap(dashcards, box)
+    elif kind == "filter_settings":
+        prm = next((x for x in params if x.get("id") == edit["param_id"]), None) or next(
+            (x for x in params if x.get("name") == edit["name"]), None
+        )
+        if prm is None:
+            raise m.MetabaseError(f'The filter "{edit["name"]}" is no longer on the dashboard.')
+        params[params.index(prm)] = filter_with(prm, edit.get("filter_type"), edit.get("multi"))
     elif kind == "remove_tab":
         gone_tab = _tab(tabs, edit["name"])
         rest = [t for t in tabs if t is not gone_tab]
@@ -270,6 +319,153 @@ def _add_text(tabs: list[JsonDict], dashcards: list[JsonDict], edit: JsonDict) -
     if tab_id is not None:
         box["dashboard_tab_id"] = tab_id
     return dashcards + [box]
+
+
+# ---------------------------------------------------------------- headings and text boxes
+def text_style(dc: JsonDict) -> str | None:
+    """heading or text for a heading or text box; None for charts, links and anything else."""
+    if dc.get("card_id"):
+        return None
+    style = ((dc.get("visualization_settings") or {}).get("virtual_card") or {}).get("display")
+    return style if style in TEXT_STYLES else None
+
+
+def text_boxes(dash: JsonDict) -> list[JsonDict]:
+    """The dashboard's headings and text boxes, top to bottom: {id, style, text, tab, row, col}."""
+    names = {t.get("id"): t.get("name") for t in dash.get("tabs") or []}
+    out = [
+        {
+            "id": dc.get("id"),
+            "style": text_style(dc),
+            "text": str((dc.get("visualization_settings") or {}).get("text") or ""),
+            "tab": names.get(dc.get("dashboard_tab_id")),
+            "row": dc.get("row"),
+            "col": dc.get("col"),
+        }
+        for dc in dash.get("dashcards", [])
+        if text_style(dc)
+    ]
+    tab_order = {t.get("name"): t.get("position") or 0 for t in dash.get("tabs") or []}
+    return sorted(out, key=lambda b: (tab_order.get(b["tab"], 0), b["row"] or 0, b["col"] or 0))
+
+
+def _text_box(tabs: list[JsonDict], dashcards: list[JsonDict], want: JsonDict) -> JsonDict:
+    """The heading or text box a change is about: by id on the live dashboard; on the preview copy (new ids) the one
+    with the same text, place and tab. Fails when it was changed or removed since."""
+    names = {t.get("id"): t.get("name") for t in tabs}
+
+    def same(dc: JsonDict) -> bool:
+        return (
+            bool(text_style(dc)) and str((dc.get("visualization_settings") or {}).get("text") or "") == want["old_text"]
+        )
+
+    found = next((dc for dc in dashcards if dc.get("id") == want["dashcard_id"] and same(dc)), None) or next(
+        (
+            dc
+            for dc in dashcards
+            if same(dc)
+            and (dc.get("row"), dc.get("col")) == (want["row"], want["col"])
+            and names.get(dc.get("dashboard_tab_id")) == want.get("tab")
+        ),
+        None,
+    )
+    if found is None:
+        raise m.MetabaseError("That heading or text box was changed or removed since. Please ask again.")
+    return found
+
+
+def _close_gap(dashcards: list[JsonDict], gone: JsonDict) -> None:
+    """After a heading or text box is removed: when nothing else is on its rows, the cards below move up."""
+    tab, top, height = gone.get("dashboard_tab_id"), gone["row"], gone["size_y"]
+    same_tab = [dc for dc in dashcards if dc.get("dashboard_tab_id") == tab]
+    if any(dc["row"] < top + height and dc["row"] + dc["size_y"] > top for dc in same_tab):
+        return  # something sits beside it: moving the rest up would overlap
+    for dc in same_tab:
+        if dc["row"] >= top + height:
+            dc["row"] -= height
+
+
+# ---------------------------------------------------------------- filter settings
+def filter_kind(prm: JsonDict) -> str | None:
+    """text, number or date: what the filter's column holds (never changes). None for other filters."""
+    t = str(prm.get("type") or "")
+    if t.startswith(("string/", "location/")) or t in ("category", "id"):
+        return "text"
+    if t.startswith("number/"):
+        return "number"
+    if t.startswith("date/"):
+        return "date"
+    return None
+
+
+def type_name(prm_type: str | None) -> str:
+    """A filter type in words ("contains"); the raw type when it is not one we know."""
+    for kinds in FILTER_TYPES.values():
+        for name, t in kinds.items():
+            if t == prm_type:
+                return name
+    return {"category": "is", "id": "is"}.get(str(prm_type), str(prm_type))
+
+
+def several_values(prm: JsonDict) -> bool | None:
+    """True when people can pick several values, False for one; None when the type cannot take several."""
+    if prm.get("type") not in MULTI_TYPES:
+        return None
+    return prm.get("isMultiSelect") is not False  # Metabase's default is several
+
+
+def _fit_default(prm_type: str, multi: bool | None, default: Any) -> Any:
+    """The default value kept after a settings change: cut to one value when only one is allowed, and cleared when
+    its shape does not fit the new type (a 'past 30 days' default on a single-date filter)."""
+    if default in (None, "", []):
+        return None
+    if prm_type.startswith("date/"):
+        shape = _DATE_SHAPES.get(prm_type)
+        if shape is None:  # all options: any date value
+            return default
+        return default if isinstance(default, str) and re.fullmatch(shape, default) else None
+    values = default if isinstance(default, list) else [default]
+    if prm_type == "number/between":
+        return values if len(values) == 2 else None
+    if prm_type not in MULTI_TYPES or multi is False:
+        return values[:1]
+    return values
+
+
+def filter_with(prm: JsonDict, new_type: str | None, multi: bool | None) -> JsonDict:
+    """A filter after a settings change: its type and whether it takes several values; its default fitted."""
+    out = dict(prm)
+    if new_type:
+        out["type"] = new_type
+    if out.get("type") not in MULTI_TYPES:
+        out.pop("isMultiSelect", None)
+    elif multi is not None:
+        out["isMultiSelect"] = bool(multi)
+    fitted = _fit_default(str(out.get("type")), several_values(out), out.get("default"))
+    if fitted is None:
+        out.pop("default", None)
+    else:
+        out["default"] = fitted
+    return out
+
+
+def filter_links(dash: JsonDict, prm: JsonDict) -> tuple[list[str], list[str]]:
+    """(charts whose SQL gets this filter's value, charts where it fills a plain SQL variable like {{city}}).
+    The SQL decides how such a filter matches; a plain variable also takes one value only (Metabase refuses several)."""
+    links = [
+        (str((dc.get("card") or {}).get("name")), pm.get("target") or [None])
+        for dc in dash.get("dashcards", [])
+        for pm in dc.get("parameter_mappings") or []
+        if pm.get("parameter_id") == prm.get("id")
+    ]
+    on_sql = sorted({n for n, t in links if "template-tag" in json.dumps(t)})
+    return on_sql, sorted({n for n, t in links if t[0] == "variable"})
+
+
+def picks_several(dash: JsonDict, prm: JsonDict) -> bool | None:
+    """Whether people can really pick several values: never when the filter fills a plain SQL variable."""
+    multi = several_values(prm)
+    return False if multi and filter_links(dash, prm)[1] else multi
 
 
 def _check_grid(dashcards: list[JsonDict]) -> None:

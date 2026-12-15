@@ -3,6 +3,7 @@
 import uuid
 
 from app.ai.tools.context import Context
+from app.changes.dashboard import picks_several, type_name
 from app.changes.filters import DATE_VALUES, build_default, default_text, find_param, is_date, is_number
 from app.core.types import ToolResult
 from app.integrations import metabase as m
@@ -13,7 +14,11 @@ def list_filters(ctx: Context, dashboard_id: int) -> ToolResult:
         return {"error": "The user does not have access to that dashboard."}
     out = []
     for p in ctx.dashboard(dashboard_id).get("parameters", []):
-        item = {"name": p.get("name"), "type": p.get("type"), "current_default": default_text(p) or "all values"}
+        item = {"name": p.get("name"), "type": p.get("type"), "matches": type_name(p.get("type")),
+                "current_default": default_text(p) or "all values"}  # fmt: skip
+        several = picks_several(ctx.dashboard(dashboard_id), p)
+        if several is not None:
+            item["people_can_pick"] = "several values" if several else "one value"
         if not is_date(p) and not is_number(p):
             vals = m.param_values(dashboard_id, p["id"])
             if vals:

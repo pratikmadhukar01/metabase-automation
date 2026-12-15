@@ -287,3 +287,24 @@ Checked on a copy of dashboard 136 set up as it was: the last chart became full 
 - **Evals:** retries on the agent's own busy/timeout errors, the report labels "expected no_change", the leak check
   also covers replies with a proposal, and an empty run is not uploaded.
 - Removed the unused `metabase.create_dashboard_tab`.
+
+### 34. Headings and notes already on a dashboard; filter settings
+- **Headings and text boxes** are listed to Gemini with their ids (TEXT BOXES in v2/v3, a list in v1).
+  `propose_edit_text` changes the words, or switches heading <-> text. `propose_remove_text` takes boxes off;
+  when nothing else is on the rows a box leaves free, the cards below move up.
+- **Finding the box again:** on the live dashboard by id, and on the preview copy (new ids) by the same text,
+  place and tab. A box changed since makes the proposal stale.
+- **Guards (in code):**
+  - "change the heading" while there are several headings and none is named: ask which.
+  - A new heading is refused when the user asks to change or remove one that is there.
+  - A chart's title is never changed or removed when the user talks about a heading or note.
+- **Filter settings:** `propose_filter_settings` sets several values or one (`isMultiSelect`) and the type within
+  the filter's kind (text, number or date come from its column, so the kind never changes). The default is kept
+  when it fits, cut to one value, or cleared, and the preview says so.
+- **Filters on SQL variables:** checked on Metabase 0.65 with a temporary card.
+  - Several values for a plain `{{variable}}` fail (HTTP 400).
+  - The type does not change what the SQL does ("contains" still ran `city = 'Mum'`).
+  - So both are refused for such filters, and the screen and Gemini show them as "one value".
+- Checked on deep copies of dashboards 136 (heading edit, heading -> text, remove; exact Undo) and 185 (City
+  "contains" filtered like City = Mumbai, one value only, number "between"; exact Undo). Eval cases `text-*` and
+  `filter-*` (10 new).

@@ -505,5 +505,18 @@
   {"id": "access-view-only-ask", "category": "access", "message": "Which payment mode brings the most sales?",
    "patch": {"view_only": true},
    "expect": {"outcome": "no_change"},
-   "ideal": {"reply": "Answers from the Sales by Payment Mode chart, without proposing any change."}}
+   "ideal": {"reply": "Answers from the Sales by Payment Mode chart, without proposing any change."}},
+  {"id": "format-same-colour", "category": "format", "message": "make Orders by City the same colour as Monthly Revenue Trend",
+   "patch": {"cards": {"41": {"visualization_settings": {"graph.dimensions": ["month"], "graph.metrics": ["revenue"], "series_settings": {"revenue": {"color": "#A989C5"}}}}}},
+   "expect": {"kind": "format", "chart_id": 43, "sets": {"color": "#A989C5"}},
+   "ideal": {"tool": "propose_chart_format", "args": {"chart_id": 43, "color": "#A989C5"}}},
+  {"id": "format-yes-offered-colour", "category": "format", "message": "yes add it",
+   "patch": {"cards": {"41": {"visualization_settings": {"graph.dimensions": ["month"], "graph.metrics": ["revenue"], "series_settings": {"revenue": {"color": "#A989C5"}}}}}},
+   "history": [["user", "same colour for Orders by City as the trend chart please"], ["assistant", "Monthly Revenue Trend is purple. Shall I make Orders by City purple too?"]],
+   "expect": {"kind": "format", "chart_id": 43, "sets": {"color": "#A989C5"}},
+   "ideal": {"tool": "propose_chart_format", "args": {"chart_id": 43, "color": "purple"}}},
+  {"id": "plan-item-not-possible", "category": "plan", "message": "yes build it",
+   "history": [["user", "add a couple of charts"], ["assistant", "Here is my plan:\n1. Orders by city: number of orders by city, bar chart\n2. Revenue by customer segment: sum of amount by customer segment, bar chart\nShall I build it? You can also tell me what to change."]],
+   "expect_any": [{"kind": "new_chart", "reply_has": ["segment"]}, {"outcome": "question", "reply_has": ["segment"]}],
+   "ideal": {"reply": "Revenue by customer segment cannot be built: the customers table has no segment. Shall I build Orders by city, with revenue by category in its place?"}}
 ]

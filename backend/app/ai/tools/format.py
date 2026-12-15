@@ -3,10 +3,11 @@ bars, axis titles, goal line; and a table's columns (hide, show, rename, order) 
 Each saves a proposal of kind "format" (app/changes/format.py): a list of exact settings, so Undo puts back only
 those. The key names were taken from a chart formatted in Metabase 0.65's own editor."""
 
+import re
 import uuid
 from typing import Any
 
-from app.ai.tools.context import Context
+from app.ai.tools.context import Context, agrees
 from app.changes.format import FIELD, changes_anything, column_key, get_path, op
 from app.core.types import JsonDict, ToolResult
 from app.integrations import metabase as m
@@ -319,6 +320,7 @@ WATERFALL_PARTS = {  # words people use -> Metabase's setting
     "positive": "waterfall.increase_color", "decrease": "waterfall.decrease_color", "down": "waterfall.decrease_color",
     "fall": "waterfall.decrease_color", "negative": "waterfall.decrease_color", "total": "waterfall.total_color",
 }  # fmt: skip
+WATERFALL_KEYS = ("waterfall.increase_color", "waterfall.decrease_color", "waterfall.total_color")
 _NO_COLOURS = {
     "table": "A table has no chart colours: colour its cells or rows by a rule instead (propose_highlight).",
     "funnel": "Metabase does not let a funnel's colours be chosen.",
@@ -332,21 +334,67 @@ def _color_name(hex_color: Any) -> str:
     return next((n for n, h in COLORS.items() if h.lower() == hex_color.lower()), hex_color)
 
 
-def _said_colours(ctx: Context, wanted: list[str]) -> str | None:
-    """Colours come from the user, never from Gemini: each must be in what the user said (now or just before)."""
+# "same colour as the first two", "match the pie": the colour is copied from a chart already on the dashboard
+_SAME = re.compile(r"\b(same|match|matching|like the|like that|similar|copy)\b", re.I)
+
+
+def chart_colours(card: JsonDict) -> list[tuple[str, str]]:
+    """[(what, colour)] set on a chart, every kind: series, pie slices, waterfall parts, progress bar, colour ranges
+    of a number tile or gauge, and table colour rules."""
+    vs: JsonDict = card.get(FIELD) or {}
+    out = [(str(n), str(x["color"])) for n, x in (vs.get("series_settings") or {}).items()
+           if isinstance(x, dict) and x.get("color")]  # fmt: skip
+    out += [(f"{k} slice", str(v)) for k, v in (vs.get("pie.colors") or {}).items() if v]
+    out += [(f"{r.get('key')} slice", str(r["color"])) for r in vs.get("pie.rows") or []
+            if isinstance(r, dict) and r.get("color") and r.get("defaultColor") is False]  # fmt: skip
+    out += [(k.split(".")[1].replace("_color", ""), str(vs[k])) for k in WATERFALL_KEYS if vs.get(k)]
+    if vs.get("progress.color"):
+        out.append(("bar", str(vs["progress.color"])))
+    for key in ("scalar.segments", "gauge.segments", "table.column_formatting"):
+        out += [("range" if "segments" in key else "rule", str(x["color"])) for x in vs.get(key) or []
+                if isinstance(x, dict) and x.get("color")]  # fmt: skip
+    return out
+
+
+def _colour_word(hexcode: str) -> str:
+    return next((n for n, h in COLORS.items() if h.upper() == hexcode.upper()), hexcode)
+
+
+def _said_colours(ctx: Context, wanted: list[str], dashboard_id: int | None = None) -> str | None:
+    """Colours come from the user, never from Gemini. Each must be one the user said (now or just before), one the
+    assistant offered that the user just agreed to ("Shall I make them red?" - "yes"), or, when the user asks for
+    the same colour as another chart, a colour already on a chart of this dashboard."""
     if not ctx.said:
         return None  # outside a chat (approve, dev tools)
     heard = f"{ctx.said} {ctx.last_ask}".lower()
-    missing = [
-        w for w in wanted
-        if str(w).strip().lower() not in heard and _color_name(_color(w, COLORS)).lower() not in heard
-    ]  # fmt: skip
-    if missing:
+    if agrees(ctx.said):
+        heard += " " + ctx.last_reply.lower()
+    on_dashboard: dict[str, str] = {}  # colour -> "chart name (what)"
+    if dashboard_id is not None and (_SAME.search(ctx.said) or _SAME.search(ctx.last_ask)):
+        for dc in ctx.dashboard(dashboard_id).get("dashcards", []):
+            card = dc.get("card") or {}
+            for what, colour in chart_colours(card):
+                on_dashboard.setdefault(colour.upper(), f'"{card.get("name")}" ({what})')
+
+    def ok(w: str) -> bool:
+        hexcode = _color(w, COLORS)
         return (
-            "The user has not said which colour (or which charts). Do not choose for them: ask which charts and "
-            "which colours, then propose."
+            str(w).strip().lower() in heard
+            or (hexcode is not None and _color_name(hexcode).lower() in heard)
+            or (hexcode is not None and hexcode.upper() in on_dashboard)
         )
-    return None
+
+    if all(ok(w) for w in wanted):
+        return None
+    if _SAME.search(ctx.said) or _SAME.search(ctx.last_ask):
+        found = "; ".join(f"{where}: {_colour_word(c)}" for c, where in on_dashboard.items())
+        return "The user wants the same colour as another chart. Use that chart's exact colour" + (
+            f" (colours on this dashboard: {found})." if found else ": none of its charts has a colour set, so ask."
+        )
+    return (
+        "The user has not said which colour (or which charts). Do not choose for them: ask which charts and "
+        "which colours, then propose."
+    )
 
 
 def _match(name: Any, keys: list[str]) -> str | None:
@@ -379,7 +427,7 @@ def _color_ops(
             return 'Each colour must be like {"name": "UPI", "color": "blue"}.'
         pairs.append((str(item["name"]), str(item["color"])))
     asked = [c for _, c in pairs] + ([str(color)] if color is not None else [])
-    unheard = _said_colours(ctx, asked)
+    unheard = _said_colours(ctx, asked, ctx.dashboard_of(card["id"]))
     if unheard:
         return unheard
     hexes = {c: _color(c, COLORS) for c in asked}
@@ -585,7 +633,7 @@ def propose_highlight(
     if isinstance(card, str):
         return {"error": card}
     if color is not None:
-        unheard = _said_colours(ctx, [str(color)])
+        unheard = _said_colours(ctx, [str(color)], ctx.dashboard_of(card["id"]))
         if unheard:
             return {"error": unheard}
     if card.get("display") in ("scalar", "smartscalar"):
@@ -685,11 +733,8 @@ def look_words(card: JsonDict) -> str:
         if isinstance(fmt, dict) and number_words(fmt) != "plain number":
             name = key.split('"')[-2] if key.count('"') >= 4 else key
             parts.append(f"{name}: {number_words(fmt)}")
-    for name, series in (vs.get("series_settings") or {}).items():
-        if isinstance(series, dict) and series.get("color"):
-            parts.append(
-                f"{name} colour {next((n for n, h in COLORS.items() if h == series['color']), series['color'])}"
-            )
+    for what, colour in chart_colours(card):
+        parts.append(f"{what} colour {_colour_word(colour)}")
     if vs.get("graph.show_values"):
         parts.append("values shown")
     for axis in ("x", "y"):

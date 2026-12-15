@@ -359,3 +359,15 @@ Checked on a copy of dashboard 136 set up as it was: the last chart became full 
   list, open, refusal (403), change + undo (Metabase history: changed by that user), copy into the personal
   collection, embeds, sign-out. The user, group, collections and dashboards were removed afterwards (Metabase can
   only deactivate a user).
+
+### 37. Replies never claim a preview that does not exist; "yes" builds the plan as agreed
+- Seen in use: the colour check refused all four tries, and Gemini still said "I've prepared a preview". Now the
+  code checks the reply: with no proposal made, a reply saying a preview is ready or a change is done is replaced
+  by an honest one ("I could not prepare that change, so there is nothing to approve yet").
+- **Colours that count as the user's:** named by the user (now or just before); offered by the assistant and
+  agreed to ("Shall I make them red?" - "yes"); or, when the user asks for the same colour as another chart, a
+  colour already on a chart of this dashboard (Gemini is told each chart's exact colours, on every chart kind).
+- **An agreed plan is binding, in code:** after "yes" to a plan, a new chart that is not in the plan is refused
+  (Gemini must say which item cannot be built and why). A plan item missing from the preview is named in the reply.
+  Seen in use: "Revenue by Segment" was planned, "Customers by City" built in its place without a word.
+

@@ -328,3 +328,46 @@ def test_colours_come_from_the_user_never_from_gemini(svc, split, alice):
     ctx.said = "make UPI blue and Card green in the city chart"
     assert "proposal_id" in tools.run_tool(ctx, "propose_chart_format", {
         "chart_id": 44, "colors": [{"name": "UPI", "color": "blue"}, {"name": "Card", "color": "green"}]})  # fmt: skip
+
+
+# ---------------------------------------------------------------- colours the user agreed to or copied
+def test_yes_to_the_colour_the_assistant_offered(svc, split, alice):
+    from app.ai import tools
+
+    ctx = svc.context(alice, [4])
+    ctx.said, ctx.last_ask = "yes add it", "same as first two"
+    ctx.last_reply = 'Shall I set the colour of "Revenue by city and mode" to red as well?'
+    assert "proposal_id" in tools.run_tool(ctx, "propose_chart_format", {"chart_id": 44, "color": "red"})
+    ctx.said = "hmm, not sure"  # no agreement: the offered colour is not the user's
+    assert "error" in tools.run_tool(ctx, "propose_chart_format", {"chart_id": 44, "color": "red"})
+
+
+def test_same_colour_as_another_chart_is_copied_exactly(svc, split, alice):
+    from app.ai import tools
+
+    split.cards[40]["visualization_settings"]["series_settings"] = {"sum": {"color": "#EF8C8C"}}
+    split.cards[42]["visualization_settings"] = {"pie.colors": {"Mumbai": "#7172AD"}}
+    ctx = svc.context(alice, [4])
+    ctx.said = "make the split chart the same colour as Revenue by city"
+    assert "proposal_id" in tools.run_tool(ctx, "propose_chart_format", {"chart_id": 44, "color": "#EF8C8C"})
+    assert "proposal_id" in tools.run_tool(ctx, "propose_chart_format", {"chart_id": 44, "color": "red"})  # same hex
+    out = tools.run_tool(ctx, "propose_chart_format", {"chart_id": 44, "color": "blue"})  # not on any chart
+    assert "same colour as another chart" in out["error"] and "#7172AD" in out["error"] and "red" in out["error"]
+
+
+def test_same_colour_when_no_chart_has_one_asks(svc, split, alice):
+    from app.ai import tools
+
+    ctx = svc.context(alice, [4])
+    ctx.said = "same colour as the pie please"
+    out = tools.run_tool(ctx, "propose_chart_format", {"chart_id": 44, "color": "blue"})
+    assert "none of its charts has a colour set, so ask" in out["error"]
+
+
+def test_every_kind_of_colour_is_shown_to_gemini():
+    from app.ai.tools.format import look_words
+
+    card = {"visualization_settings": {"pie.colors": {"UPI": "#509EE3"}, "waterfall.total_color": "#88BF4D",
+                                       "scalar.segments": [{"min": None, "max": 5, "color": "#EF8C8C"}]}}  # fmt: skip
+    words = look_words(card)
+    assert "UPI slice colour blue" in words and "total colour green" in words and "range colour red" in words

@@ -21,6 +21,7 @@ from functools import partial
 from typing import Any, Protocol
 
 from app.ai import contexts, tools
+from app.ai.tools.context import agrees
 from app.core import pricing, tracing
 from app.core.types import JsonDict
 from app.integrations import metabase as m
@@ -209,6 +210,82 @@ def scrub_reply(text: str | None, charts: list[JsonDict]) -> str:
     return _ID_REF.sub(lambda mt: f'"{names[int(mt.group(1))]}"' if int(mt.group(1)) in names else "that chart", text)
 
 
+# a reply that says a change is ready or done: only true when a proposal was made (our code writes that message)
+_CLAIMS_CHANGE = re.compile(
+    r"(prepared (a |the )?preview|preview (is )?ready|approve or reject|compare before and after|"
+    r"\bI(?:'ve| have) (changed|updated|added|applied|set|made|created|coloured|colored|moved|renamed|removed)\b|"
+    r"\b(has|have) been (changed|updated|added|applied|set|created|coloured|colored|moved|renamed|removed)\b)",
+    re.I,
+)
+
+
+def honest_reply(text: str, steps: list[JsonDict]) -> str:
+    """Output guardrail: nothing was prepared this turn, so a reply saying a preview is ready (or a change is done)
+    is not true. Say so instead, so the user is never left looking for a preview that does not exist."""
+    if not _CLAIMS_CHANGE.search(text or ""):
+        return text
+    tried = any(st.get("tool") in PROPOSERS and st.get("error") for st in steps)
+    return (
+        "Sorry, I could not prepare that change, so there is nothing to approve yet. Could you tell me once more "
+        "what you would like (which charts, and what to change)?"
+        if tried
+        else "Sorry, nothing was prepared yet, so there is nothing to approve. Could you say once more what to change?"
+    )
+
+
+# the plan the user just said yes to: "Here is my plan:\n1. Customers by Segment: bar chart ..."
+_PLAN_ITEM = re.compile(r"^\s*\d+[.)]\s*\**([^:\n*]+?)\**\s*:", re.M)
+_PLAIN = {"count", "total", "number", "sum", "the", "of", "and", "a", "an", "chart", "filter", "tab", "new", "by"}
+
+
+def plan_items(last_reply: str, said: str) -> list[str]:
+    """Titles of the plan the user is agreeing to now ([] when they are not answering a plan with yes)."""
+    if not last_reply.startswith(PLAN_START) or not agrees(said):
+        return []
+    return [t.strip() for t in _PLAN_ITEM.findall(last_reply) if t.strip()]
+
+
+def _words(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9]+", text.lower()) if w not in _PLAIN}
+
+
+def in_plan(title: str, plan: list[str], said: str) -> bool:
+    """Is this the plan's item (same words, give or take "Count of", "Total")? Or did the user name it just now?"""
+    mine = _words(title)
+    if not mine:
+        return True
+    return any(mine <= _words(t) or _words(t) <= mine for t in plan if _words(t)) or mine <= _words(said)
+
+
+def off_plan(call: str, args: JsonDict, plan: list[str], said: str) -> str | None:
+    """A new chart that is not in the plan the user said yes to: refused, so nothing is swapped in silently."""
+    if not plan or call not in ("propose_new_chart", "propose_new_dashboard"):
+        return None
+    titles = [args.get("title")] if call == "propose_new_chart" else [
+        c.get("title") for c in args.get("charts") or [] if isinstance(c, dict)
+    ]  # fmt: skip
+    extra = [str(t) for t in titles if t and not in_plan(str(t), plan, said)]
+    if not extra:
+        return None
+    return (
+        f"The user said yes to the plan ({'; '.join(plan)}). \"{extra[0]}\" is not in it. Build exactly the plan. "
+        "If an item of the plan cannot be built, do not swap in another chart: tell the user which one and why, "
+        "and offer something close."
+    )
+
+
+def missing_from_plan(plan: list[str], prepared: list[JsonDict]) -> list[str]:
+    """Plan items that nothing in the preview matches (said in the reply, never left out silently)."""
+    names = [
+        str(x) for p in prepared for x in (p.get("new_title"), p.get("chart_name"), p.get("name"), p.get("label"),
+                                           *((p.get("args") or {}).get(k) for k in ("title", "name", "label")))
+        if x
+    ]  # fmt: skip
+    names += [str(c.get("title")) for p in prepared for c in (p.get("args") or {}).get("charts") or []
+              if isinstance(c, dict) and c.get("title")]  # fmt: skip
+    return [t for t in plan if not any(in_plan(n, [t], "") for n in names)]
+
+
 # asks to delete or change the stored data itself: never possible here (the database login is read-only)
 _DATA_CHANGE = re.compile(
     r"\b(delete|drop|truncate|wipe|erase|insert|update)\b[^.?!]{0,40}\b(rows?|records?|tables?|data|database|entries)\b",
@@ -285,6 +362,7 @@ class Agent:
         # the user's previous message only: the assistant's own replies ("12 of 24 columns wide", "the City filter")
         # must not switch the guards on or off
         ctx.last_ask = next((text for role, text in reversed(built.history[:-1]) if role == "user"), "")
+        ctx.last_reply = next((text for role, text in reversed(built.history[:-1]) if role == "model"), "")
         ctx.earlier = " ".join(text for _, text in built.history[:-1]) + " " + contexts.recent_block(built.system)
         usage: dict[str, Any] = {
             "context_version": version,
@@ -328,6 +406,7 @@ class Agent:
         traced = tracing.enabled()  # the whole context is only put together for the trace when someone reads it
         turn = ask(session.first, {"system": built.system, "history": built.history} if traced else None)
         steps: list[JsonDict] = []  # every tool call, for evals and traces
+        plan = plan_items(ctx.last_reply, message)  # the plan the user just said yes to (else [])
         prepared: list[JsonDict] = []  # changes Gemini asked for, waiting to be previewed together
         next_steps: list[Any] = []  # next_steps given with the propose calls: what the analyst could do after
 
@@ -350,6 +429,9 @@ class Agent:
                 "Compare Before and After, then Approve or Reject."
             )
             extra = scrub_reply(text, charts) if text else ""
+            missing = missing_from_plan(plan, prepared)
+            if missing:  # never left out silently: say which planned charts are not in this preview
+                extra = f"{extra} Not in this preview from the plan: {'; '.join(missing)}.".strip()
             if left_out:
                 extra = (
                     f"{extra} A copied or new dashboard is made on its own, so I left out: {'; '.join(left_out)}. "
@@ -365,7 +447,7 @@ class Agent:
                     except ServiceError as e:
                         return done(reply=f"Sorry, I could not prepare those changes: {e.message}", proposal=None)
                 return done(
-                    reply=scrub_reply(turn.text, charts)
+                    reply=honest_reply(scrub_reply(turn.text, charts), steps)
                     or "Sorry, I did not catch that. Could you say it another way?",
                     proposal=None,
                 )
@@ -381,6 +463,7 @@ class Agent:
                            or (tools.wrong_kind(ctx, dashboard_id, args)
                                if call["name"] in ("propose_change", "propose_layout") else None)
                            ) if call["name"] in PROPOSERS and "chart_id" in args else None  # fmt: skip
+                unclear = unclear or off_plan(call["name"], args, plan, message)
                 with tracing.span(
                     call["name"], tracing.TOOL, {"tool.name": call["name"], "input.value": args if traced else None}
                 ) as ts:

@@ -20,6 +20,7 @@ class Context:
         self.said = ""  # the user's message now ("" outside a chat: no guess checks then)
         self.earlier = ""  # the chat before it and recent changes: what "it" can point to
         self.last_ask = ""  # the user's previous message ("rename the tabs" -> "the first two")
+        self.last_reply = ""  # the assistant's previous message (what a "yes" agrees to)
 
     def dashboard(self, dashboard_id: int) -> JsonDict:
         if dashboard_id not in self._dash:
@@ -45,6 +46,18 @@ class Context:
 
     def owns_chart(self, chart_id: int) -> bool:
         return self.dashboard_of(chart_id) is not None
+
+
+# a reply that agrees to what the assistant just offered: "yes", "ok add it", "sure, go ahead", "yes build it"
+_AGREES = re.compile(
+    r"^\s*(yes|yeah|yep|yup|ya|ok|okay|sure|go ahead|do it|please do|sounds good|perfect|great|correct|right|"
+    r"add it|apply it|build it|make it so)\b",
+    re.I,
+)
+
+
+def agrees(said: str) -> bool:
+    return bool(_AGREES.search(said or ""))
 
 
 _WORD = re.compile(r"[a-z0-9]+")

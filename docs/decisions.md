@@ -321,8 +321,21 @@ Checked on a copy of dashboard 136 set up as it was: the last chart became full 
   sign instead. The values are read inside the app only; never sent to Gemini.
 - **Goal line:** Metabase draws it in the numbers as shown, so 50 lakh is saved as 50 when the chart shows lakhs,
   and moved to the new unit when the unit changes. A unit that makes every value look like 0 gets a warning.
-- **Not possible (Gemini says so):** the legend, pie slice colours. Sort order is data: propose_sql / propose_query.
+- **Colours on every chart kind** (names read from Metabase 0.65's own code):
+  - bar, line, area, row, combo, scatter: `series_settings[<series>].color`, where a series is a measure or each
+    value of the split column ("UPI"). One colour on a split chart warns that the series look alike.
+  - pie: `pie.colors[<slice>]`, and the slice's entry in a saved `pie.rows` too (its colours win). One colour for a
+    whole pie is refused: ask which slice gets which.
+  - waterfall: increase / decrease / total colours. Progress bar: `progress.color`. Gauge: its ranges' colours.
+  - number tile: `scalar.segments` (one colour, or by value: below / above a number, via propose_highlight).
+  - table: colour rules only. Funnel and map: no colour settings.
+  - Series and slices are read from the chart's result (labels only, like a filter's choices).
+- **Colours come from the user (in code):** each colour must be in the user's message or the one before ("yes all
+  of them" after "make all charts red"). Otherwise the tool refuses and Gemini asks which charts and colours.
+- **Not possible (Gemini says so):** the legend; single bars of a one-series chart. Sort order is data:
+  propose_sql / propose_query.
 - **Guard:** "rename the Sum column" is never a chart rename (checked in code before the chart's name).
 - Checked on a deep copy of dashboard 136, viewed as embeds in Metabase: ₹ in lakhs, green bars with values,
   axis titles, goal line at the right height, table columns renamed and reordered, red rows and green cells; Undo
-  of all 10 changes left every chart exactly as before. Eval cases `format-*` (12 new).
+  of all 10 changes left every chart exactly as before. Colours checked the same way on a copy of 136 (split bars, pie slices, number tile by value, waterfall;
+  exact Undo). Eval cases `format-*` (16).

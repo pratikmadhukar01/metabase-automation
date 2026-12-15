@@ -189,7 +189,7 @@ def propose_chart_format(
     ctx: Context, chart_id: Any = None, column: str | None = None, number_style: str | None = None,
     currency: str | None = None, decimals: Any = None, unit: str | None = None, color: str | None = None,
     show_values: Any = None, x_axis_title: str | None = None, y_axis_title: str | None = None,
-    goal_value: Any = None, goal_label: str | None = None, remove_goal: Any = None,
+    goal_value: Any = None, goal_label: str | None = None, remove_goal: Any = None, colors: list[Any] | None = None,
 ) -> ToolResult:  # fmt: skip
     """Number format, colour, values on the chart, axis titles and goal line of ONE chart."""
     card = _chart(ctx, chart_id)
@@ -246,26 +246,11 @@ def propose_chart_format(
                         f"{want.get('suffix', '')}. A smaller unit or plain numbers may read better."
                     )
 
-    if color is not None:
+    if color is not None or colors:
         asked = True
-        if display == "pie":
-            return {"error": "Slice colours of a pie chart cannot be changed here yet. Say so to the user."}
-        if display not in GRAPHS:
-            return {"error": f"Colours can be set on bar, line, area, row and combo charts, not on a {display}."}
-        hex_color = _color(color, COLORS)
-        if hex_color is None:
-            return {"error": f"Use a colour name ({', '.join(c for c in COLORS if c != 'gray')}) or a #hex code."}
-        which = _which(card, cols, column, measures, "a colour")
-        if isinstance(which, str):
-            return {"error": which}
-        if len(which) > 1:
-            return {"error": f"This chart has several lines or bar series ({', '.join(which)}): which one?"}
-        path = ["series_settings", which[0], "color"]
-        before = get_path(vs, path)
-        ops.append(op(vs, path, hex_color))
-        name = next((n for n, h in COLORS.items() if h == hex_color), hex_color)
-        old_name = next((n for n, h in COLORS.items() if h == before), before if isinstance(before, str) else "default")
-        lines.append(("colour", str(old_name), name))
+        problem = _color_ops(ctx, card, vs, cols, color, colors, ops, lines, warnings)
+        if problem:
+            return {"error": problem}
 
     if show_values is not None:
         asked = True
@@ -326,6 +311,178 @@ def propose_chart_format(
     if not asked:
         return {"error": "Say what to change: number_style, decimals, unit, color, show_values, axis titles or a goal."}
     return _save(ctx, card, ops, lines, warnings)
+
+
+SERIES_CHARTS = ("bar", "line", "area", "combo", "row", "scatter")  # a colour per series (a measure, or a split value)
+WATERFALL_PARTS = {  # words people use -> Metabase's setting
+    "increase": "waterfall.increase_color", "up": "waterfall.increase_color", "rise": "waterfall.increase_color",
+    "positive": "waterfall.increase_color", "decrease": "waterfall.decrease_color", "down": "waterfall.decrease_color",
+    "fall": "waterfall.decrease_color", "negative": "waterfall.decrease_color", "total": "waterfall.total_color",
+}  # fmt: skip
+_NO_COLOURS = {
+    "table": "A table has no chart colours: colour its cells or rows by a rule instead (propose_highlight).",
+    "funnel": "Metabase does not let a funnel's colours be chosen.",
+    "map": "Metabase does not let a map's colours be chosen here.",
+}
+
+
+def _color_name(hex_color: Any) -> str:
+    if not isinstance(hex_color, str):
+        return "default"
+    return next((n for n, h in COLORS.items() if h.lower() == hex_color.lower()), hex_color)
+
+
+def _said_colours(ctx: Context, wanted: list[str]) -> str | None:
+    """Colours come from the user, never from Gemini: each must be in what the user said (now or just before)."""
+    if not ctx.said:
+        return None  # outside a chat (approve, dev tools)
+    heard = f"{ctx.said} {ctx.last_ask}".lower()
+    missing = [
+        w for w in wanted
+        if str(w).strip().lower() not in heard and _color_name(_color(w, COLORS)).lower() not in heard
+    ]  # fmt: skip
+    if missing:
+        return (
+            "The user has not said which colour (or which charts). Do not choose for them: ask which charts and "
+            "which colours, then propose."
+        )
+    return None
+
+
+def _match(name: Any, keys: list[str]) -> str | None:
+    key = str(name or "").strip().lower()
+    return next((k for k in keys if k.lower() == key), None) or next(
+        (k for k in keys if key and key in k.lower()), None
+    )
+
+
+def _split_by(card: JsonDict, cols: list[JsonDict]) -> str | None:
+    """The column a bar/line chart is split by (each of its values is a series), or None."""
+    vs = card.get(FIELD) or {}
+    dims = vs.get("graph.dimensions")
+    if isinstance(dims, list):
+        return dims[1] if len(dims) > 1 else None
+    labels = [c["name"] for c in cols if not c["number"]]
+    return labels[1] if len(labels) > 1 else None
+
+
+def _color_ops(
+    ctx: Context, card: JsonDict, vs: JsonDict, cols: list[JsonDict], color: Any, colors: list[Any] | None,
+    ops: list[JsonDict], lines: list[tuple[str, str, str]], warnings: list[str],
+) -> str | None:  # fmt: skip
+    """Colours for any kind of chart: one colour for the whole chart (color), or one per series, slice or part
+    (colors: [{"name": "UPI", "color": "blue"}]). Adds ops and preview lines; returns an error text instead."""
+    display = str(card.get("display"))
+    pairs: list[tuple[str, str]] = []
+    for item in colors or []:
+        if not isinstance(item, dict) or not item.get("name") or not item.get("color"):
+            return 'Each colour must be like {"name": "UPI", "color": "blue"}.'
+        pairs.append((str(item["name"]), str(item["color"])))
+    asked = [c for _, c in pairs] + ([str(color)] if color is not None else [])
+    unheard = _said_colours(ctx, asked)
+    if unheard:
+        return unheard
+    hexes = {c: _color(c, COLORS) for c in asked}
+    bad = [c for c, h in hexes.items() if h is None]
+    if bad:
+        return f"Unknown colour '{bad[0]}'. Use a name ({', '.join(c for c in COLORS if c != 'gray')}) or a #hex code."
+
+    if display in _NO_COLOURS:
+        return _NO_COLOURS[display]
+
+    def change(path: list[str], new: str, what: str) -> None:
+        before = get_path(vs, path)
+        if before != new:
+            ops.append(op(vs, path, new))
+            lines.append((what, _color_name(before), _color_name(new)))
+
+    if display in SERIES_CHARTS:
+        split = _split_by(card, cols)
+        keys = m.column_values(card["id"], split) if split else _metrics(card, cols)
+        if not keys:
+            return "This chart has no series to colour."
+        targets: dict[str, str] = {}
+        if color is not None:
+            targets = {k: hexes[str(color)] or "" for k in keys}
+            if len(keys) > 1:
+                warnings.append(
+                    f"Every series ({', '.join(keys[:6])}) gets the same colour, so they cannot be told apart. "
+                    "A colour per series may read better."
+                )
+        for name, c in pairs:
+            key = _match(name, keys)
+            if key is None:
+                return f"This chart has no series '{name}'. Its series: {', '.join(keys)}."
+            targets[key] = hexes[c] or ""
+        for key, hex_color in targets.items():
+            change(["series_settings", key, "color"], hex_color, f"{key} colour" if len(keys) > 1 else "colour")
+        return None
+
+    if display == "pie":
+        dim = vs.get("pie.dimension") or next((c["name"] for c in cols if not c["number"]), None)
+        dim = dim[0] if isinstance(dim, list) and dim else dim
+        slices = m.column_values(card["id"], str(dim)) if dim else []
+        if color is not None and not pairs:
+            return (
+                "A pie needs a different colour for each slice. Ask which slice gets which colour. "
+                f"Its slices: {', '.join(slices)}."
+            )
+        rows = [dict(r) for r in vs.get("pie.rows") or [] if isinstance(r, dict)]
+        for name, c in pairs:
+            key = _match(name, slices)
+            if key is None:
+                return f"This pie has no slice '{name}'. Its slices: {', '.join(slices)}."
+            change(["pie.colors", key], hexes[c] or "", f"{key} slice colour")
+            for r in rows:  # colours saved in pie.rows win over pie.colors: keep them in step
+                if str(r.get("key")) == key:
+                    r.update(color=hexes[c], defaultColor=False)
+        if rows and rows != vs.get("pie.rows"):
+            ops.append(op(vs, ["pie.rows"], rows))
+        return None
+
+    if display == "waterfall":
+        if color is not None and not pairs:
+            return "A waterfall has three colours: increase, decrease and total. Ask which one."
+        for name, c in pairs:
+            key = WATERFALL_PARTS.get(name.strip().lower())
+            if key is None:
+                return "A waterfall's colours are increase, decrease and total."
+            change([key], hexes[c] or "", key.split(".")[1].replace("_color", "") + " colour")
+        return None
+
+    if display == "progress":
+        if pairs or color is None:
+            return "A progress bar has one colour."
+        change(["progress.color"], hexes[str(color)] or "", "colour")
+        return None
+
+    if display in ("gauge", "scalar", "smartscalar"):
+        key = "gauge.segments" if display == "gauge" else "scalar.segments"
+        segments = [dict(x) for x in vs.get(key) or [] if isinstance(x, dict)]
+        if display != "gauge" and color is not None and not pairs:  # the number in one colour, whatever its value
+            new = [{"min": None, "max": None, "color": hexes[str(color)], "label": ""}]
+            ops.append(op(vs, [key], new))
+            lines.append(("number colour", "by rule" if segments else "default", _color_name(hexes[str(color)])))
+            return None
+        if not segments:
+            return (
+                "This chart has no colour ranges yet. To colour the number by its value, use propose_highlight "
+                "(e.g. red below 1 lakh)."
+                if display != "gauge"
+                else "This gauge has no ranges to colour."
+            )
+        names = [str(x.get("label") or f"{x.get('min')}-{x.get('max')}") for x in segments]
+        for name, c in pairs:
+            hit = _match(name, names)
+            if hit is None:
+                return f"No range '{name}'. Its ranges: {', '.join(names)}."
+            segments[names.index(hit)]["color"] = hexes[c]
+        if segments != vs.get(key):
+            ops.append(op(vs, [key], segments))
+            lines.append(("range colours", ", ".join(names), "recoloured"))
+        return None
+
+    return f"Colours cannot be set on a {display} chart."
 
 
 def _shown(full: float, scale: float) -> float | int:
@@ -420,14 +577,23 @@ def propose_table_columns(
 
 def propose_highlight(
     ctx: Context, chart_id: Any = None, column: str | None = None, operator: str | None = None, value: Any = None,
-    color: str | None = "red", whole_row: Any = False, remove: Any = False,
+    color: str | None = None, whole_row: Any = False, remove: Any = False,
 ) -> ToolResult:  # fmt: skip
-    """Colour a table's cells (or whole rows) by a rule, e.g. red when below target; or remove a column's rules."""
+    """Colour a table's cells (or whole rows) by a rule, e.g. red when below target; or remove a column's rules.
+    On a number tile: the number's colour by its value."""
     card = _chart(ctx, chart_id)
     if isinstance(card, str):
         return {"error": card}
+    if color is not None:
+        unheard = _said_colours(ctx, [str(color)])
+        if unheard:
+            return {"error": unheard}
+    if card.get("display") in ("scalar", "smartscalar"):
+        return _number_rule(ctx, card, operator, value, color, remove)
     if card.get("display") != "table":
-        return {"error": "Colour rules work on table charts only. Say so; it can be shown as a table first."}
+        return {
+            "error": "Colour rules work on tables and number tiles. Other charts: colour by series (propose_chart_format)."
+        }
     vs: JsonDict = card.get(FIELD) or {}
     cols = _columns(card)
     col = _column(cols, column)
@@ -457,7 +623,9 @@ def propose_highlight(
         rule_value = int(num) if num.is_integer() else num
     elif sign not in ("=", "!="):
         return {"error": f"{col['label']} holds text: use = or != for it."}
-    hex_color = _color(color or "red", RULE_COLORS)
+    if color is None:
+        return {"error": "Which colour? Ask the user."}
+    hex_color = _color(color, RULE_COLORS)
     if hex_color is None:
         return {"error": f"Use one of: {', '.join(RULE_COLORS)} (or a #hex code)."}
     row = str(whole_row).lower() in ("true", "1", "yes")
@@ -473,6 +641,40 @@ def propose_highlight(
     had = f"{len(mine)} rule{'' if len(mine) == 1 else 's'}" if mine else "none"
     return _save(ctx, card, [op(vs, ["table.column_formatting"], rules + [rule])],
                  [(f"{col['label']} colour rules", had, f"+ {what}")])  # fmt: skip
+
+
+def _number_rule(ctx: Context, card: JsonDict, operator: Any, value: Any, color: Any, remove: Any) -> ToolResult:
+    """A number tile's colour by its value: Metabase's colour ranges (scalar.segments), one range per rule."""
+    vs: JsonDict = card.get(FIELD) or {}
+    segments = [dict(x) for x in vs.get("scalar.segments") or [] if isinstance(x, dict)]
+    if str(remove).lower() in ("true", "1", "yes"):
+        if not segments:
+            return {"error": "This number has no colour rules."}
+        return _save(
+            ctx, card, [op(vs, ["scalar.segments"], [])], [("number colour rules", str(len(segments)), "none")]
+        )
+    sign = OPERATORS.get(str(operator or "").strip().lower())
+    if sign not in ("<", "<=", ">", ">="):
+        return {"error": "A number tile's rule is below or above a value (<, <=, >, >=)."}
+    try:
+        num = float(str(value).replace(",", ""))
+    except ValueError:
+        return {"error": "The rule needs a number, e.g. 100000."}
+    if color is None:
+        return {"error": "Which colour? Ask the user."}
+    hex_color = _color(color, RULE_COLORS)
+    if hex_color is None:
+        return {"error": f"Use one of: {', '.join(RULE_COLORS)} (or a #hex code)."}
+    bound: float | int = int(num) if num.is_integer() else num
+    below = sign in ("<", "<=")
+    seg = {"min": None if below else bound, "max": bound if below else None, "color": hex_color,
+           "label": f"{'below' if below else 'above'} {bound:,}"}  # fmt: skip
+    if seg in segments:
+        return {"error": "That colour rule is already there."}
+    name = next((n for n, h in RULE_COLORS.items() if h == hex_color), hex_color)
+    what = f"{name} when {sign} {bound:,}"
+    return _save(ctx, card, [op(vs, ["scalar.segments"], segments + [seg])],
+                 [("number colour rules", f"{len(segments)}" if segments else "none", f"+ {what}")])  # fmt: skip
 
 
 def look_words(card: JsonDict) -> str:
@@ -521,7 +723,24 @@ DECLARATIONS = [
                 "currency": {"type": "string", "description": "3-letter code; INR (₹) if left out."},
                 "decimals": {"type": "integer"},
                 "unit": {"type": "string", "enum": [*UNITS, "none"], "description": "lakhs: 12.5 L; crores: 3.2 Cr."},
-                "color": {"type": "string", "description": "A colour name (blue, green, red ...) or #hex."},
+                "color": {
+                    "type": "string",
+                    "description": "One colour for the whole chart (every series): a name (blue, green, red ...) or "
+                    "#hex. Only a colour the user said.",
+                },
+                "colors": {
+                    "type": "array",
+                    "description": "A colour per series (bar/line split by a column, or each measure), pie slice, "
+                    "waterfall part (increase, decrease, total) or gauge range. Only colours the user said.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string", "description": 'The series or slice, e.g. "UPI".'},
+                            "color": {"type": "string"},
+                        },
+                        "required": ["name", "color"],
+                    },
+                },
                 "show_values": {"type": "boolean", "description": "Print each value on the bars or line."},
                 "x_axis_title": {"type": "string", "description": '"" hides it.'},
                 "y_axis_title": {"type": "string", "description": '"" hides it.'},
@@ -556,8 +775,9 @@ DECLARATIONS = [
     },
     {
         "name": "propose_highlight",
-        "description": "Propose a colour rule on a TABLE chart: colour a column's cells (or whole rows) when its "
-        "value matches, e.g. red when revenue < 50000. remove=true takes the column's rules off.",
+        "description": "Propose a colour rule: on a TABLE, colour a column's cells (or whole rows) when its value "
+        "matches (red when revenue < 50000); on a NUMBER tile, the number's colour below or above a value. Only a "
+        "colour the user said. remove=true takes the rules off.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -569,7 +789,7 @@ DECLARATIONS = [
                 "whole_row": {"type": "boolean"},
                 "remove": {"type": "boolean"},
             },
-            "required": ["chart_id", "column"],
+            "required": ["chart_id"],
         },
     },
 ]

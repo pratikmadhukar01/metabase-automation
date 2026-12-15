@@ -34,6 +34,13 @@ def _ref(field_id, base_type):
     return ["field", {"lib/uuid": f"u-{field_id}", "base-type": base_type, "effective-type": base_type}, field_id]
 
 
+SAMPLES = {  # values of category columns in a chart's result (its series or slices); other columns are 1
+    "payment_mode": ["UPI", "Card", "COD", "UPI"],
+    "city": ["Mumbai", "Delhi", "Pune", "Bengaluru"],
+    "category": ["Electronics", "Fashion", "Grocery", "Home"],
+}
+
+
 def _card(cid, name, display, dq, cols, viz=None, description=None):
     return {
         "id": cid,
@@ -320,7 +327,8 @@ def fake(method, path, **kw):
         if len(p) > 3 and p[3] == "query":
             sql = shapes.native_sql(cards[cid])
             cols = _columns(sql) if sql else [c["name"] for c in cards[cid].get("result_metadata") or []] or ["count"]
-            return {"data": {"cols": [{"name": c} for c in cols], "rows": [[1] * len(cols)] * 4}}
+            rows = [[SAMPLES.get(c, [1] * 4)[i % len(SAMPLES.get(c, [1]))] for c in cols] for i in range(4)]
+            return {"data": {"cols": [{"name": c} for c in cols], "rows": rows}}
         if len(p) > 3 and p[3] == "copy":
             c = copy.deepcopy(cards[cid])
             c["id"] = _new_id("id")

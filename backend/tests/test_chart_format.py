@@ -187,9 +187,12 @@ def test_red_rows_below_target_then_remove_rules(svc, mb, alice):
 
 
 def test_highlight_refusals(svc, mb, alice):
-    assert "table charts" in expect(
-        400, build, svc, alice, "propose_highlight", chart_id=40, column="sum", operator="<", value=5
+    assert "tables and number tiles" in expect(
+        400, build, svc, alice, "propose_highlight", chart_id=40, column="sum", operator="<", value=5, color="red"
     )
+    assert "Which colour" in expect(
+        400, build, svc, alice, "propose_highlight", chart_id=41, column="sum", operator="<", value=5
+    )  # never a colour the user did not give
     assert "Which column" in expect(400, build, svc, alice, "propose_highlight", chart_id=41, operator="<", value=5)
     assert "no colour rules" in expect(400, build, svc, alice, "propose_highlight", chart_id=41, column="sum",
                                        remove=True)  # fmt: skip
@@ -214,3 +217,114 @@ def test_renaming_a_column_never_renames_the_chart(svc, mb, alice):
     assert "propose_table_columns" in tools.wrong_kind(ctx, 4, {"chart_id": 41, "field": "name"})
     ctx.said = "rename the Revenue table chart to Revenue by mode"
     assert tools.wrong_kind(ctx, 4, {"chart_id": 41, "field": "name"}) is None
+
+
+# ---------------------------------------------------------------- colours on every kind of chart
+@pytest.fixture
+def split(mb, monkeypatch):
+    """Chart 44: bars by city, split by payment mode. Chart 42 (pie) slices are payment modes."""
+    mb.cards[44] = fakes.card(44, "Revenue by city and mode", result_metadata=meta(
+        ("city", "City", "type/Text"), ("mode", "Payment Mode", "type/Text"), ("sum", "Sum of Amount", "type/Float")),
+        visualization_settings={"graph.dimensions": ["city", "mode"], "graph.metrics": ["sum"]})  # fmt: skip
+    mb.dashboards[4]["dashcards"].append(fakes.dashcard(9, 44, row=40))
+    monkeypatch.setattr(m, "column_values", lambda card_id, column: ["UPI", "Card", "COD"])
+    return mb
+
+
+def test_a_colour_per_series_of_a_split_chart(svc, split, alice):
+    p = build(svc, alice, "propose_chart_format", chart_id=44,
+              colors=[{"name": "upi", "color": "blue"}, {"name": "Card", "color": "#00AA00"}])  # fmt: skip
+    assert "UPI colour: blue" in p["new"] and "Card colour: #00AA00" in p["new"]
+    svc.approve(alice, p["id"])
+    assert vs(split, 44)["series_settings"] == {"UPI": {"color": "#509EE3"}, "Card": {"color": "#00AA00"}}
+    svc.undo(alice, p["id"])
+    assert "series_settings" not in vs(split, 44)
+
+
+def test_one_colour_for_a_split_chart_warns_the_series_look_alike(svc, split, alice):
+    p = build(svc, alice, "propose_chart_format", chart_id=44, color="red")
+    assert "cannot be told apart" in p["warnings"][0]
+    svc.approve(alice, p["id"])
+    assert {k: v["color"] for k, v in vs(split, 44)["series_settings"].items()} == dict.fromkeys(
+        ["UPI", "Card", "COD"], "#EF8C8C"
+    )
+
+
+def test_pie_slice_colours_also_update_saved_rows(svc, split, alice):
+    vs(split, 42)["pie.rows"] = [{"key": "UPI", "name": "UPI", "color": "#111111", "defaultColor": True},
+                                 {"key": "Card", "name": "Card", "color": "#222222", "defaultColor": True}]  # fmt: skip
+    p = build(svc, alice, "propose_chart_format", chart_id=42, colors=[{"name": "UPI", "color": "purple"}])
+    svc.approve(alice, p["id"])
+    s = vs(split, 42)
+    assert s["pie.colors"] == {"UPI": "#A989C5"}
+    assert s["pie.rows"][0] == {"key": "UPI", "name": "UPI", "color": "#A989C5", "defaultColor": False}
+    assert s["pie.rows"][1]["defaultColor"] is True  # other slices untouched
+    svc.undo(alice, p["id"])
+    assert "pie.colors" not in vs(split, 42) and vs(split, 42)["pie.rows"][0]["color"] == "#111111"
+
+
+def test_colour_refusals_say_what_is_possible(svc, split, alice):
+    assert "each slice" in expect(400, build, svc, alice, "propose_chart_format", chart_id=42, color="red")
+    assert "Its slices: UPI, Card, COD" in expect(
+        400, build, svc, alice, "propose_chart_format", chart_id=42, colors=[{"name": "Cash", "color": "red"}]
+    )
+    assert "Its series: UPI, Card, COD" in expect(
+        400, build, svc, alice, "propose_chart_format", chart_id=44, colors=[{"name": "Cash", "color": "red"}]
+    )
+    assert "propose_highlight" in expect(400, build, svc, alice, "propose_chart_format", chart_id=41, color="red")
+    assert "Unknown colour" in expect(400, build, svc, alice, "propose_chart_format", chart_id=40, color="sky")
+    assert not split.writes
+
+
+def test_waterfall_and_progress_colours(svc, split, alice):
+    split.cards[44]["display"] = "waterfall"
+    assert "increase, decrease and total" in expect(
+        400, build, svc, alice, "propose_chart_format", chart_id=44, color="red"
+    )
+    p = build(svc, alice, "propose_chart_format", chart_id=44,
+              colors=[{"name": "down", "color": "red"}, {"name": "total", "color": "black"}])  # fmt: skip
+    svc.approve(alice, p["id"])
+    assert (
+        vs(split, 44)["waterfall.decrease_color"] == "#EF8C8C" and vs(split, 44)["waterfall.total_color"] == "#4C5773"
+    )
+    split.cards[43]["display"] = "progress"
+    svc.approve(alice, build(svc, alice, "propose_chart_format", chart_id=43, color="green")["id"])
+    assert vs(split, 43)["progress.color"] == "#88BF4D"
+
+
+def test_number_tile_colour_by_value_then_remove(svc, mb, alice):
+    p = build(svc, alice, "propose_highlight", chart_id=43, operator="below", value="1,00,000", color="red")
+    assert "red when < 100,000" in p["new"]
+    svc.approve(alice, p["id"])
+    svc.approve(alice, build(svc, alice, "propose_highlight", chart_id=43, operator=">=", value=100000,
+                             color="green")["id"])  # fmt: skip
+    assert [(x["min"], x["max"], x["color"]) for x in vs(mb, 43)["scalar.segments"]] == [
+        (None, 100000, "#ED6E6E"), (100000, None, "#84BB4C")]  # fmt: skip
+    assert "below or above" in expect(400, build, svc, alice, "propose_highlight", chart_id=43, operator="=", value=1,
+                                      color="red")  # fmt: skip
+    gone = build(svc, alice, "propose_highlight", chart_id=43, remove=True)
+    svc.approve(alice, gone["id"])
+    assert vs(mb, 43)["scalar.segments"] == []
+
+
+def test_one_colour_for_a_number_tile(svc, mb, alice):
+    svc.approve(alice, build(svc, alice, "propose_chart_format", chart_id=43, color="blue")["id"])
+    assert vs(mb, 43)["scalar.segments"] == [{"min": None, "max": None, "color": "#509EE3", "label": ""}]
+
+
+def test_colours_come_from_the_user_never_from_gemini(svc, split, alice):
+    from app.ai import tools
+
+    ctx = svc.context(alice, [4])
+    ctx.said = "can you help me change the colours of charts?"  # no colour named: ask first
+    out = tools.run_tool(ctx, "propose_chart_format", {"chart_id": 44, "color": "blue"})
+    assert "ask which charts and which colours" in out["error"]
+    rule = {"chart_id": 41, "column": "sum", "operator": "<", "value": 5, "color": "red"}
+    out = tools.run_tool(ctx, "propose_highlight", rule)
+    assert "ask" in out["error"]
+    ctx.said, ctx.last_ask = "yes all of them", "change all charts colours to red"  # said just before
+    assert "proposal_id" in tools.run_tool(ctx, "propose_chart_format", {"chart_id": 44, "color": "#EF8C8C"})
+    ctx = svc.context(alice, [4])
+    ctx.said = "make UPI blue and Card green in the city chart"
+    assert "proposal_id" in tools.run_tool(ctx, "propose_chart_format", {
+        "chart_id": 44, "colors": [{"name": "UPI", "color": "blue"}, {"name": "Card", "color": "green"}]})  # fmt: skip

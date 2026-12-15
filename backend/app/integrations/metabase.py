@@ -89,17 +89,34 @@ def run_card(card_id: int) -> JsonDict:
     return {"columns": [c.get("name") for c in d.get("cols", [])], "rows": len(d.get("rows", []))}
 
 
-def column_max(card_id: int, column: str) -> float | None:
-    """The largest absolute value in one numeric column of a chart's result (None if it has none). Used only inside
-    the app (is a "percent" column stored as 0.25 or as 25?); never sent to Gemini."""
+def _column(card_id: int, column: str) -> list[Any] | None:
+    """One column of a chart's result (None when the result has no such column)."""
     data = mb("POST", f"/api/card/{card_id}/query")
     d = (data or {}).get("data") or {}
     names = [c.get("name") for c in d.get("cols", [])]
     if column not in names:
         return None
     i = names.index(column)
-    values = [abs(r[i]) for r in d.get("rows", []) if isinstance(r[i], (int, float)) and not isinstance(r[i], bool)]
+    return [r[i] for r in d.get("rows", []) if len(r) > i]
+
+
+def column_max(card_id: int, column: str) -> float | None:
+    """The largest absolute value in one numeric column of a chart's result (None if it has none). Used only inside
+    the app (is a "percent" column stored as 0.25 or as 25?); never sent to Gemini."""
+    values = [abs(v) for v in _column(card_id, column) or [] if isinstance(v, (int, float)) and not isinstance(v, bool)]
     return max(values) if values else None
+
+
+def column_values(card_id: int, column: str, limit: int = 50) -> list[str]:
+    """The distinct values of a category column, in order (the series or slices a chart colours separately: "UPI",
+    "Card"). Labels only, like a filter's choices; numbers are never read here."""
+    out: dict[str, None] = {}
+    for v in _column(card_id, column) or []:
+        if v is not None:
+            out.setdefault(str(v), None)
+        if len(out) >= limit:
+            break
+    return list(out)
 
 
 def get_database(database_id: int) -> JsonDict:

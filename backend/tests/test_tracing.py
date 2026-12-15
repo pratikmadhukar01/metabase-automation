@@ -33,7 +33,7 @@ def gemini(monkeypatch):
 
     def answer(*turns):
         model = FakeModel(list(turns))
-        model.model = "gemini-3.5-flash-lite"  # the model name GeminiModel carries
+        model.model = "gemini-3.5-flash-lite"  # the model name a model object carries
         monkeypatch.setattr(A, "_agent", Agent(model))
 
     return answer

@@ -141,21 +141,24 @@ def test_metrics_for_admins_compare_prompt_versions_models_days_and_users(
     assert T["cost_usd"] == pytest.approx(0.00442 + 0.00085 + 0.30, abs=1e-4)  # the old one is priced from its tokens
     assert T["cache_hit_pct"] == round(100 * 4_000 / 1_012_000, 1)
     assert [r["key"] for r in m["by_user"]] == ["alice@example.test"] and len(m["by_day"]) == 1
-    assert {r["key"] for r in m["by_model"]} == {"gemini-3.5-flash-lite (default)"}
+    assert {r["key"] for r in m["by_model"]} == {
+        "gemini/gemini-3.5-flash-lite (default)"
+    }  # old and new traces: one row
     assert contexts.prompt_version(contexts.current()) in {r["key"] for r in m["by_prompt_version"]}
     assert m["bad_replies"][0]["note"] == "too slow" and m["today"]["user_budget_usd"] == 0.5
 
 
 # ---------------------------------------------------------------- model routing
 def test_big_requests_go_to_the_strong_model_only_when_one_is_set(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
     monkeypatch.setenv("GEMINI_MODEL", "cheap")
-    assert A.pick_model("Build a new dashboard for sales", None) == ("cheap", "default")  # no strong model set
+    assert A.pick_model("Build a new dashboard for sales", None) == ("gemini/cheap", "default")  # no strong model
     monkeypatch.setenv("GEMINI_MODEL_STRONG", "strong")
-    assert A.pick_model("Build a new dashboard for sales", None) == ("strong", "strong")
-    assert A.pick_model("yes", "Here is my plan:\n1. ...") == ("strong", "strong")  # building an agreed plan
+    assert A.pick_model("Build a new dashboard for sales", None) == ("gemini/strong", "strong")
+    assert A.pick_model("yes", "Here is my plan:\n1. ...") == ("gemini/strong", "strong")  # building an agreed plan
     assert A.pick_model("Rename A to B, make C a bar, add a heading and connect the city filter", None)[1] == "strong"
-    assert A.pick_model("Make Total Revenue a bar chart", None) == ("cheap", "default")
-    assert A.pick_model("Set the city filter to Pune", "I've prepared a preview.") == ("cheap", "default")
+    assert A.pick_model("Make Total Revenue a bar chart", None) == ("gemini/cheap", "default")
+    assert A.pick_model("Set the city filter to Pune", "I've prepared a preview.") == ("gemini/cheap", "default")
 
 
 def test_a_busy_model_falls_back_once(svc, store, sales, alice, gemini, monkeypatch):
@@ -166,10 +169,12 @@ def test_a_busy_model_falls_back_once(svc, store, sales, alice, gemini, monkeypa
     monkeypatch.setattr(A, "_agent", Agent(Busy()))
     assert "busy" in say(svc, alice)["reply"]  # no fallback model set: the plain message
     monkeypatch.setenv("GEMINI_FALLBACK_MODEL", "backup-model")
-    A._other_agents["backup-model"] = Agent(FakeModel([Turn(text="Hi from the backup", usage=USAGE)]))
+    A._other_agents["gemini/backup-model"] = Agent(FakeModel([Turn(text="Hi from the backup", usage=USAGE)]))
     assert say(svc, alice)["reply"] == "Hi from the backup"
     t = store.traces(1)[0]
-    assert (t["model"], t["route"]) == ("backup-model", "fallback") and t["cost_usd"] is None  # no price set for it
+    assert (t["model"], t["route"]) == ("gemini/backup-model", "fallback") and t[
+        "cost_usd"
+    ] is None  # no price set for it
 
 
 def test_flash_is_priced_and_its_announced_price_change_applies_from_its_date():

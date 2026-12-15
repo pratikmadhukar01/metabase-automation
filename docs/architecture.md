@@ -6,7 +6,7 @@ and where to put new code. For setup and commands, see [backend/README.md](../ba
 ## The idea in one paragraph
 
 Business users sign in with their Metabase account and see only the dashboards Metabase lets them open. They ask in plain English for a change
-("make Monthly Revenue a line chart"). Gemini (the AI) works out what they mean and **proposes** a change.
+("make Monthly Revenue a line chart"). The AI model (any provider, set in .env) works out what they mean and **proposes** a change.
 It never changes anything itself. Our backend builds a **draft copy** in Metabase with the change applied, and the
 user sees **Before / After**. Only when they click **Approve** does the backend change the real chart, after
 saving a **backup**. **Undo** puts the backup back.
@@ -23,7 +23,7 @@ saving a **backup**. **Undo** puts the backup back.
   |     |                                                                         |
   |  services/         product rules: sign-in, access, proposals, approve, undo   |
   |     |                                                                         |
-  |  ai/               Gemini: agent loop, what it is sent (contexts), its tools   |
+  |  ai/               the AI: agent loop, model (llm.py), contexts, its tools    |
   |     |                (tools only READ or PROPOSE; they never change Metabase)  |
   |  changes/          each feature's preview / approve / undo (the only writers)  |
   |     |                                                                         |
@@ -31,8 +31,8 @@ saving a **backup**. **Undo** puts the backup back.
   +------------------------------------------------------------------------------+
           |                                     |
           v                                     v
-  Gemini API (Google)                  Postgres: database assistant_app
-                                       (users, proposals, chat, backups, audit, traces)
+  AI model via LiteLLM                 Postgres: database assistant_app
+  (Gemini, Claude, OpenAI ...)        (users, proposals, chat, backups, audit, traces)
 ```
 
 **Layer rule:** each layer only calls the layers below it:
@@ -43,7 +43,7 @@ So the web code never talks to Metabase directly, and Gemini's tools cannot reac
 |---|---|---|
 | `app/main.py` | Turn HTTP requests into service calls; sessions; error responses; request log | Hold product rules |
 | `app/services/` | Every product rule in plain Python: who owns what, limits, proposal life cycle | Know about HTTP |
-| `app/ai/` | Ask Gemini, run the tools it picks, clean its reply | Write to Metabase |
+| `app/ai/` | Ask the model (any provider, `llm.py`), run the tools it picks, clean its reply | Write to Metabase |
 | `app/changes/` | For each feature: build the preview, apply on Approve (after a backup), Undo | Talk to Gemini |
 | `app/integrations/` | `metabase.py`: every Metabase API call. `shapes.py`: reading Metabase's JSON. `mbql.py`: query-builder queries to and from plain terms | Contain product rules |
 | `app/safety/` | `sqlcheck.py`: is SQL from Gemini safe to run | Call Metabase |

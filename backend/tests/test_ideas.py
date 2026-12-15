@@ -146,7 +146,7 @@ def test_a_changed_dashboard_gets_new_ideas_but_not_more_often_than_allowed(svc,
 def test_daily_cap_missing_gemini_and_failures_are_plain_messages(svc, store, mb, alice, monkeypatch):
     with pytest.raises(ServiceError) as e:
         svc.make_ideas(alice, 4, None)
-    assert e.value.status == 503 and "GEMINI_API_KEY" in e.value.message
+    assert e.value.status == 503 and "LLM_MODEL" in e.value.message
 
     class Broken:
         def start(self, *a):

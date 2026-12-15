@@ -1,4 +1,4 @@
-"""The chat brain: Gemini decides which tool to use, our backend runs it.
+"""The chat brain: the AI model decides which tool to use, our backend runs it.
 
 Flow per user message:
   1. Build the context (contexts.py, versioned): rules, dashboard data, recent chat, the tool list.
@@ -7,20 +7,19 @@ Flow per user message:
   4. Otherwise Gemini's text (an answer or a clarifying question) goes to the user.
 
 Gemini never writes to Metabase and can only reach the dashboard the user has open.
-All Gemini-specific code is in GeminiModel, so the loop can be tested with a fake model.
+Which model (Gemini, Claude, OpenAI ...) is set in .env; talking to it is in llm.py (LiteLLM), so the loop knows
+no provider and is tested with a fake model.
 """
 
-import importlib
 import inspect
 import logging
-import os
 import re
-import time
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Any, Protocol
 
-from app.ai import contexts, tools
+from app.ai import contexts, llm, tools
+from app.ai.llm import ModelBusy, ModelQuota, ModelTimeout, ModelUnavailable, classify  # noqa: F401  (used by others)
 from app.ai.tools.context import agrees
 from app.core import pricing, tracing
 from app.core.types import JsonDict
@@ -30,58 +29,6 @@ from app.services.service import ConfirmFirst, Service, ServiceError, public
 log = logging.getLogger(__name__)
 
 MAX_STEPS = 6  # most tool round-trips for one message
-TURN_SECONDS = 45  # most time one chat message may wait for Gemini, retries included (GEMINI_TIMEOUT in .env)
-MIN_CALL_SECONDS = 10  # Gemini refuses a request deadline shorter than 10 s (400 INVALID_ARGUMENT)
-RETRY_DELAYS = (2, 5)  # seconds to wait before each retry when Gemini is busy or slow
-
-
-class ModelUnavailable(Exception):
-    """Gemini could not answer. user_message is safe to show; the exception text is for logs and traces."""
-
-    kind = "unavailable"
-    user_message = "The assistant is temporarily unavailable. Please try again in a moment."
-
-
-class ModelBusy(ModelUnavailable):
-    kind = "busy"
-    user_message = "The AI is very busy right now. Please try again in a minute."
-
-
-class ModelQuota(ModelUnavailable):
-    kind = "quota"
-    user_message = "The AI usage limit has been reached for now. Please try again later."
-
-
-class ModelTimeout(ModelUnavailable):
-    kind = "timeout"
-    user_message = "The AI took too long to answer. Please try again."
-
-
-def timeout_errors() -> tuple[type[BaseException], ...]:
-    """The "took too long" errors the Gemini library can raise. It uses httpx2 (newer) or httpx (older)."""
-    found: list[type[BaseException]] = [TimeoutError]
-    for name in ("httpx2", "httpx"):
-        try:
-            found.append(importlib.import_module(name).TimeoutException)
-        except (ImportError, AttributeError):
-            pass
-    return tuple(found)
-
-
-def classify(error: Exception) -> ModelUnavailable | None:
-    """Turn a Gemini library error into one of ours, or None if it is something else (a bug, a bad key...)."""
-    from google.genai import errors
-
-    text = f"{type(error).__name__}: {str(error)[:300]}"
-    if isinstance(error, ModelUnavailable):
-        return error
-    if isinstance(error, timeout_errors()):
-        return ModelTimeout(text)
-    if isinstance(error, errors.ServerError):  # 500, 503 "high demand", ...
-        return ModelBusy(text)
-    if isinstance(error, errors.ClientError) and error.code == 429:
-        return ModelQuota(text)
-    return None
 
 
 @dataclass
@@ -100,102 +47,9 @@ class Session(Protocol):
 
 
 class Model(Protocol):
-    """Anything that can start a Session: GeminiModel in the app, FakeModel in the tests."""
+    """Anything that can start a Session: llm.LLMModel in the app (any provider), FakeModel in the tests."""
 
     def start(self, system: str, history: list[tuple[str, str]], declarations: list[JsonDict]) -> Session: ...
-
-
-# ---------------------------------------------------------------- Gemini (the only SDK-specific part)
-def _upper_types(schema: Any) -> Any:
-    """Our tool schemas use JSON-style lowercase types; the Gemini SDK expects uppercase."""
-    if isinstance(schema, dict):
-        return {k: (v.upper() if k == "type" and isinstance(v, str) else _upper_types(v)) for k, v in schema.items()}
-    if isinstance(schema, list):
-        return [_upper_types(v) for v in schema]
-    return schema
-
-
-class GeminiModel:
-    def __init__(self, api_key: str, model: str) -> None:
-        from google import genai
-        from google.genai import types
-
-        self.types = types
-        self.client = genai.Client(api_key=api_key)  # the library's own retries stay off: we retry below, on a deadline
-        self.model = model
-        self.turn_seconds = float(os.environ.get("GEMINI_TIMEOUT") or TURN_SECONDS)
-
-    def start(self, system: str, history: list[tuple[str, str]], declarations: list[JsonDict]) -> "GeminiSession":
-        return GeminiSession(self, system, history, declarations)
-
-
-class GeminiSession:
-    def __init__(
-        self, owner: GeminiModel, system: str, history: list[tuple[str, str]], declarations: list[JsonDict]
-    ) -> None:
-        t = owner.types
-        self.owner, self.t = owner, t
-        self.contents = [t.Content(role=role, parts=[t.Part(text=text)]) for role, text in history]
-        declarations = [_upper_types(d) for d in declarations]
-        self.config = t.GenerateContentConfig(
-            system_instruction=system,
-            tools=[t.Tool(function_declarations=declarations)],
-            temperature=0.2,
-            automatic_function_calling=t.AutomaticFunctionCallingConfig(disable=True),  # we run the tools ourselves
-        )
-        self.deadline = time.monotonic() + owner.turn_seconds  # one session = one chat message
-
-    def _generate(self) -> Any:
-        """One call to Gemini, never past the deadline. Busy or slow answers are retried while time is left."""
-        for attempt in range(len(RETRY_DELAYS) + 1):
-            left = self.deadline - time.monotonic()
-            if left < MIN_CALL_SECONDS:  # too little time for a call Gemini accepts: give up (the fallback may answer)
-                raise ModelTimeout(f"no time left for Gemini (attempt {attempt + 1})")
-            config = self.config.model_copy(update={"http_options": self.t.HttpOptions(timeout=int(left * 1000))})
-            try:
-                return self.owner.client.models.generate_content(
-                    model=self.owner.model, contents=self.contents, config=config
-                )
-            except Exception as e:
-                err = classify(e)
-                if err is None:
-                    raise
-                retryable = isinstance(err, (ModelBusy, ModelTimeout)) and attempt < len(RETRY_DELAYS)
-                wait = RETRY_DELAYS[attempt] if retryable else 0
-                if not retryable or self.deadline - time.monotonic() < wait + MIN_CALL_SECONDS:
-                    raise err from e
-                log.info("Gemini %s, retrying in %ss: %s", err.kind, wait, err)
-                time.sleep(wait)
-        raise ModelTimeout("Gemini retries used up")
-
-    def _ask(self) -> Turn:
-        resp = self._generate()
-        um = getattr(resp, "usage_metadata", None)
-        usage = {
-            "input": getattr(um, "prompt_token_count", 0) or 0,
-            "output": (getattr(um, "candidates_token_count", 0) or 0) + (getattr(um, "thoughts_token_count", 0) or 0),
-            "cached": getattr(um, "cached_content_token_count", 0) or 0,
-        }
-        cand = resp.candidates[0] if resp.candidates else None
-        if cand is None or cand.content is None or not cand.content.parts:
-            return Turn(usage=usage)
-        self.contents.append(cand.content)  # keep the model's turn exactly as returned
-        parts: list[Any] = list(cand.content.parts)  # Gemini's own types, read loosely
-        calls = [
-            {"name": p.function_call.name, "args": dict(p.function_call.args or {})}
-            for p in parts
-            if getattr(p, "function_call", None)
-        ]
-        text = "".join(p.text for p in parts if getattr(p, "text", None) and not getattr(p, "thought", False)).strip()
-        return Turn(text=text or None, calls=calls, usage=usage)
-
-    def first(self) -> Turn:
-        return self._ask()
-
-    def send_results(self, results: list[JsonDict]) -> Turn:
-        parts = [self.t.Part.from_function_response(name=r["name"], response=r["response"]) for r in results]
-        self.contents.append(self.t.Content(role="user", parts=parts))
-        return self._ask()
 
 
 # ---------------------------------------------------------------- output guardrail
@@ -515,10 +369,11 @@ class Agent:
 
 
 # ---------------------------------------------------------------- model routing
-# GEMINI_MODEL answers everything by default. Optional, in .env:
-#   GEMINI_MODEL_STRONG   a stronger model for big requests (a new dashboard, a plan, many changes at once)
-#   GEMINI_FALLBACK_MODEL used once when the chosen model is busy or out of quota
-# The choice is made by our code (no extra AI call) and saved on every trace as "route".
+# LLM_MODEL answers everything by default. Optional, in .env (any provider, see llm.py):
+#   LLM_MODEL_STRONG    a stronger model for big requests (a new dashboard, a plan, many changes at once)
+#   LLM_FALLBACK_MODEL  used once when the chosen model is busy or out of quota
+# The choice is made by our code (no extra AI call) and saved on every trace as "route". A strong or fallback
+# model whose key is missing in .env is skipped (with a warning in the log), never a failed chat.
 _BIG = re.compile(
     r"\b(new dashboard|build|plan|design|from scratch|several|all (the )?charts|every chart|overview|report)\b", re.I
 )
@@ -535,10 +390,12 @@ def is_big_request(message: str, last_reply: str | None) -> bool:
 
 def pick_model(message: str, last_reply: str | None) -> tuple[str, str]:
     """(model name, route) for one chat message."""
-    default = os.environ.get("GEMINI_MODEL") or ""
-    strong = os.environ.get("GEMINI_MODEL_STRONG")
+    default, strong = llm.model_setting(), llm.strong_setting()
     if strong and strong != default and is_big_request(message, last_reply):
-        return strong, "strong"
+        missing = llm.problem(strong)
+        if not missing:
+            return strong, "strong"
+        log.warning("LLM_MODEL_STRONG not used: %s", missing)
     return default, "default"
 
 
@@ -547,23 +404,22 @@ _agent = None  # the default model's agent (tests put a fake here)
 _other_agents: dict[str, "Agent"] = {}  # strong / fallback models
 
 
-def _agent_for(name: str, key: str) -> "Agent":
+def _agent_for(name: str) -> "Agent":
     global _agent
-    if name == os.environ.get("GEMINI_MODEL"):
+    if name == llm.model_setting():
         if _agent is None:
-            _agent = Agent(GeminiModel(key, name))
+            _agent = Agent(llm.LLMModel(name))
         return _agent
     if name not in _other_agents:
-        _other_agents[name] = Agent(GeminiModel(key, name))
+        _other_agents[name] = Agent(llm.LLMModel(name))
     return _other_agents[name]
 
 
 def shared_model() -> Model | None:
-    """The app's default Gemini model (also used for dashboard ideas), or None when it is not set up."""
-    key, model = os.environ.get("GEMINI_API_KEY"), os.environ.get("GEMINI_MODEL")
-    if _agent is None and (not key or not model):
+    """The app's default model (also used for dashboard ideas), or None when it is not set up."""
+    if _agent is None and llm.problem():
         return None
-    return _agent_for(model or "", key or "").model
+    return _agent_for(llm.model_setting()).model
 
 
 def _add_usage(into: JsonDict, more: JsonDict | None) -> JsonDict:
@@ -585,10 +441,11 @@ def _spent(runs: list[JsonDict]) -> JsonDict:
 
 def handle(service: Service, user_id: int, dashboard_id: int, message: str) -> JsonDict:
     """Never raises: failures become a friendly reply, with the real error kept for the trace."""
-    key, model = os.environ.get("GEMINI_API_KEY"), os.environ.get("GEMINI_MODEL")
-    if not key or not model:
+    model = llm.model_setting()
+    missing = llm.problem() if _agent is None else None  # (tests put a fake agent in place: no settings needed)
+    if missing:
         return {
-            "reply": "The assistant is not set up yet: GEMINI_API_KEY and GEMINI_MODEL are missing in .env.",
+            "reply": f"The assistant is not set up yet: {missing}",
             "proposal": None,
             "error": "not configured",
             "model": model,
@@ -598,19 +455,22 @@ def handle(service: Service, user_id: int, dashboard_id: int, message: str) -> J
     runs: list[JsonDict] = [{}]  # each model's usage as it grows: a run that fails half-way was still billed
     try:
         try:
-            out = _agent_for(name, key).handle(service, user_id, dashboard_id, message, runs[-1])
+            out = _agent_for(name).handle(service, user_id, dashboard_id, message, runs[-1])
         except ModelUnavailable as e:
-            fallback = os.environ.get("GEMINI_FALLBACK_MODEL")
+            fallback = llm.fallback_setting()
             if not fallback or fallback == name or e.kind not in ("busy", "quota"):
                 raise
-            log.warning("Gemini %s %s: trying the fallback model %s", name, e.kind, fallback)
+            if llm.problem(fallback):
+                log.warning("LLM_FALLBACK_MODEL not used: %s", llm.problem(fallback))
+                raise
+            log.warning("%s %s: trying the fallback model %s", name, e.kind, fallback)
             name, route = fallback, "fallback"
             runs.append({})
-            out = _agent_for(name, key).handle(service, user_id, dashboard_id, message, runs[-1])
+            out = _agent_for(name).handle(service, user_id, dashboard_id, message, runs[-1])
         for run in runs[:-1]:  # the first model's calls before it failed
             out["usage"] = _add_usage(out.get("usage") or {}, run.get("usage"))
         out["usage"]["route"] = route
-        return dict(out, model=getattr(_agent_for(name, key).model, "model", None) or name)
+        return dict(out, model=getattr(_agent_for(name).model, "model", None) or name)
     except m.MetabaseError as e:
         log.warning("chat turn failed: Metabase error: %s", e)
         return {
@@ -621,7 +481,7 @@ def handle(service: Service, user_id: int, dashboard_id: int, message: str) -> J
             "usage": _spent(runs),
         }
     except ModelUnavailable as e:  # busy, out of quota, too slow: expected now and then, no traceback needed
-        log.warning("chat turn failed: Gemini %s: %s", e.kind, e)
+        log.warning("chat turn failed: model %s: %s", e.kind, e)
         return {
             "reply": e.user_message,
             "proposal": None,
@@ -634,7 +494,7 @@ def handle(service: Service, user_id: int, dashboard_id: int, message: str) -> J
     except Exception as e:  # a bad key, a bad reply, a bug...
         err = classify(e)
         if err is not None:
-            log.warning("chat turn failed: Gemini %s: %s", err.kind, err)
+            log.warning("chat turn failed: model %s: %s", err.kind, err)
             return {
                 "reply": err.user_message,
                 "proposal": None,

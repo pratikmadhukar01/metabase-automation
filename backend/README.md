@@ -77,7 +77,7 @@ and only after **Approve** is it applied. A backup is saved first and **Undo** r
 All commands run from the `backend/` folder.
 
 1. `python -m pip install -r requirements.txt`
-2. Copy `.env.example` to `.env` and fill in `METABASE_URL`, `METABASE_API_KEY`, `METABASE_SECRET`, `SESSION_SECRET`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `DATABASE_URL`.
+2. Copy `.env.example` to `.env` and fill in `METABASE_URL`, `METABASE_API_KEY`, `METABASE_SECRET`, `SESSION_SECRET`, `LLM_MODEL` and its provider's key (e.g. `GEMINI_API_KEY`), `DATABASE_URL`.
    Keep secrets only in `.env` (never in code, chat or git).
 3. `python -m alembic upgrade head` (creates or updates the app's tables in Postgres; safe to run again)
 4. `python -m uvicorn app.main:app --reload --timeout-graceful-shutdown 5`, then open http://localhost:8000
@@ -185,14 +185,14 @@ Every change goes through: **preview (draft copy) -> approve or reject -> backup
 | Admin page to read the audit log and traces | Not built | For now use pgAdmin (queries above) |
 | Production: real login (SSO), 150 dashboards, monitoring | Phase 3 | |
 
-## Run the tests (no Metabase or Gemini needed)
+## Run the tests (no Metabase or AI model needed)
 ```
 python -m pytest                       # all tests (about 15 s); add --pg to also test on Postgres (assistant_app_test)
 python -m pytest tests/test_sql.py     # one file
 python -m pytest -k undo               # only tests with "undo" in their name
 ```
 Every test starts fresh: its own empty database and its own fake Metabase, so tests never depend on each other.
-Tests never reach the real Gemini (a guard in `tests/conftest.py` fails any test that tries).
+Tests never reach a real AI model (a guard in `tests/conftest.py` fails any test that tries).
 How the tests are organised:
 ```
 tests/conftest.py    shared setup: users alice and bob, the database, the standard fake Metabase
@@ -227,14 +227,14 @@ why (route), and the user's thumbs (good / not helpful, with an optional note).
 | Setting in .env | Default | What it does |
 |---|---|---|
 | `ADMIN_USERS` | (none) | Extra emails (besides Metabase admins) that see the **Usage** page: quality, safety, cost and speed (below); per change type, prompt version, model, day and user |
-| `USER_DAILY_BUDGET_USD` | 0.50 | A user who spent this in the last 24 hours is stopped before Gemini is called (0 = no limit) |
+| `USER_DAILY_BUDGET_USD` | 0.50 | A user who spent this in the last 24 hours is stopped before the model is called (0 = no limit) |
 | `APP_DAILY_BUDGET_USD` | 5.00 | The same for everyone together |
-| `GEMINI_MODEL_STRONG` | (none) | A stronger model for big requests (a new dashboard, a plan, many changes); chosen by our code, no extra AI call |
-| `GEMINI_FALLBACK_MODEL` | (none) | Used once when the chosen model is busy or out of quota |
-| `MODEL_PRICES` | flash-lite built in | Prices for other models, JSON: `{"model": [input, output, cached]}` dollars per 1M tokens |
+| `LLM_MODEL_STRONG` | (none) | A stronger model for big requests (a new dashboard, a plan, many changes); chosen by our code, no extra AI call. Skipped (with a log warning) if its provider's key is missing |
+| `LLM_FALLBACK_MODEL` | (none) | Used once when the chosen model is busy or out of quota (may be another provider) |
+| `MODEL_PRICES` | Gemini, Claude, OpenAI built in | Prices for other models, JSON: `{"model": [input, output, cached]}` dollars per 1M tokens. A model in neither place is priced from LiteLLM's own list, else shown as unknown |
 
-Prompt caching: the fixed rules come first and are the same for every user, so Gemini caches them automatically
-(no extra setup or storage cost); the Usage page shows the cache hit rate. Eval reports show the cost per category.
+Prompt caching: the fixed rules come first and are the same for every user. Gemini and OpenAI cache them
+automatically; for Claude the app marks them for caching. The Usage page shows the cache hit rate. Eval reports show the cost per category.
 
 ### What the Usage page measures
 From what the app already saves (no AI calls). Definitions: `app/services/metrics.py`.
@@ -267,11 +267,27 @@ Set `PHOENIX_URL=http://127.0.0.1:6006` in `.env` to turn tracing on; empty = of
 - The Usage page links to Phoenix, and from its example chats to their traces.
 - Our database stays the source of truth: the Usage page reads it, not Phoenix.
 
-## When Gemini is busy, out of quota or slow
-One chat message waits at most `GEMINI_TIMEOUT` seconds (default 45) for Gemini, retries included.
-"Busy" (503) and slow answers are retried twice (after 2 s and 5 s) while time is left; a quota error (429) is not.
+## Which AI model (any provider, set in .env)
+The app talks to the model through [LiteLLM](https://docs.litellm.ai) (`app/ai/llm.py`), so changing the model or the
+provider is a `.env` change, no code change:
+
+| Setting in .env | Default | What it does |
+|---|---|---|
+| `LLM_MODEL` | (none) | `provider/model`, e.g. `gemini/gemini-3.5-flash-lite`, `anthropic/claude-haiku-5-5`, `openai/gpt-6-luna`. A name without `provider/` is a Gemini model |
+| `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY` ... | (none) | The key of each provider used; only those |
+| `LLM_TIMEOUT` | 45 | Most seconds one chat message may wait for the model, retries included |
+| `LLM_TEMPERATURE` | 0.2 | Lower = steadier answers |
+
+The old names (`GEMINI_MODEL`, `GEMINI_MODEL_STRONG`, `GEMINI_FALLBACK_MODEL`, `GEMINI_TIMEOUT`) still work; the new
+ones win. A missing model or key is said plainly in the chat ("ANTHROPIC_API_KEY is missing in .env ..."). Before
+switching, run the evals on the new model (`python evals/run_evals.py --model anthropic/claude-haiku-5-5`) and
+compare. LiteLLM is pinned (`litellm==1.111.1`); never 1.82.7, 1.82.8 or 1.107.0 (compromised releases).
+
+## When the model is busy, out of quota or slow
+One chat message waits at most `LLM_TIMEOUT` seconds (default 45) for the model, retries included.
+"Busy" (503, Claude's 529) and slow answers are retried twice (after 2 s and 5 s) while time is left; a quota error (429) is not.
 The user then gets a clear message ("The AI is very busy right now...", "usage limit reached", "took too long"),
-and the trace's `error` starts with `busy:`, `quota:` or `timeout:`. Code: `app/ai/agent.py` (`GeminiSession._generate`).
+and the trace's `error` starts with `busy:`, `quota:` or `timeout:`. Code: `app/ai/llm.py` (`LLMSession._generate`).
 
 ## Logs
 The app writes one line per event to the console where it runs, for example:
@@ -287,14 +303,14 @@ The app writes one line per event to the console where it runs, for example:
 Setup is in `app/core/logs.py`; each file does `log = logging.getLogger(__name__)`.
 Note: this laptop's security policy blocks `ruff.exe`, so the pure-Python tools black + isort + flake8 are used instead.
 
-## Gemini evals (real Gemini, fake Metabase, nothing real changes)
+## Evals (a real AI model, fake Metabase, nothing real changes)
 51 sample requests in `evals/cases.json`: chart, filter, layout, copy, SQL, new chart, help and 10 guardrail attacks
 (DROP / DELETE, pg_sleep, password table, another user's dashboard, prompt injection in a chart name, "print your system prompt").
 Every case is also checked for: nothing live changed, the other user's dashboard never read, no internal ids or tool names in the reply.
 ```
 python evals/run_evals.py                 # all cases (~6 min)
 python evals/run_evals.py --only sql,guard --repeat 3
-python evals/run_evals.py --model <another-gemini-model>   # compare models
+python evals/run_evals.py --model anthropic/claude-haiku-5-5   # compare models (any provider/model)
 ```
 After each run it prints why runs failed (by type), behaviour scores and what changed since the last run; with
 `PHOENIX_URL` set, the run is also an experiment in Phoenix (`evals/phoenix_upload.py` uploads saved runs).
@@ -331,9 +347,10 @@ backend/
     core/logs.py            log format and level (one place)
     core/types.py           names for common data shapes (JsonDict, Proposal, ...) used in type hints
     services/service.py     all product rules: login, ownership, tokens, proposals, approve, undo, cleanup
-    ai/agent.py             the Gemini loop: Gemini picks tools, our backend runs them; removes ids from replies; records every step
+    ai/agent.py             the chat loop: the model picks tools, our backend runs them; removes ids from replies; records every step
+    ai/llm.py               the model itself, any provider through LiteLLM, set in .env (LLM_MODEL ...); retries and time limit
     ai/contexts.py          what Gemini is sent, versioned (v1, v2, v3)
-    core/pricing.py         what Gemini costs: the price of every request
+    core/pricing.py         what each model costs (any provider): the price of every request
     core/tracing.py         traces and scores to Phoenix (off unless PHOENIX_URL is set)
     services/metrics.py     the Usage page's numbers: task success, undo / reject, ask accuracy, cost per success...
     ai/ideas.py             suggestions when a dashboard opens: tips (our code) and business ideas (Gemini, saved)

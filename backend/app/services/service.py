@@ -14,7 +14,7 @@ from typing import Any, Protocol, TypeVar
 
 from app import changes
 from app.ai import ideas as idea_rules
-from app.ai import tools
+from app.ai import llm, tools
 from app.changes import bundle as bundles
 from app.changes import dashboard as dashboard_changes
 from app.changes import format as format_changes
@@ -267,19 +267,19 @@ class Service:
         return self._suggestions(user_id, dashboard_id, idea_rules.snapshot(dashboard_id))
 
     def make_ideas(self, user_id: int, dashboard_id: int, model: Any) -> JsonDict:
-        """Ask Gemini for business ideas, unless the saved ones still fit (then no call). Capped per user per day."""
+        """Ask the model for business ideas, unless the saved ones still fit (then no call). Capped per user per day."""
         self.require_dashboard(user_id, dashboard_id)
         snap = idea_rules.snapshot(dashboard_id)
         text, fingerprint, dash, _ = snap
         if not idea_rules.is_fresh(self.store.saved_ideas(dashboard_id), fingerprint):
             if model is None:
-                raise ServiceError(503, "Business ideas need Gemini (GEMINI_API_KEY and GEMINI_MODEL in .env).")
+                raise ServiceError(503, f"Business ideas need an AI model: {llm.problem() or 'LLM_MODEL in .env'}")
             if self.store.rate_count("ideas", user_id, 86400) >= idea_rules.IDEAS_PER_DAY:
                 raise ServiceError(429, "That's all the new ideas for today. The tips still work; ask again tomorrow.")
             self.check_budget(user_id)
             self.store.rate_add("ideas", user_id)
             started = time.time()
-            model_name = getattr(model, "model", None) or os.environ.get("GEMINI_MODEL")
+            model_name = getattr(model, "model", None) or llm.model_setting()
             names = {str((dc.get("card") or {}).get("name") or "").lower() for dc in dash.get("dashcards") or []}
             try:
                 with tracing.span("ideas", tracing.LLM, {"metadata": {"dashboard_id": dashboard_id}}) as s:
@@ -973,6 +973,7 @@ class Service:
             r["kind"] = r.get("kind") or "chat"
             r["prompt_version"] = r.get("prompt_version") or r.get("context_version") or "unknown"
             r["route"] = r.get("route") or "default"
+            r["model"] = llm.full_name(r["model"]) if r.get("model") else None  # traces from before: no "gemini/"
         metrics.mark_turns(rows)
         chats = [r for r in rows if r["kind"] == "chat"]
         day = lambda r: time.strftime("%Y-%m-%d", time.localtime(r["created_at"]))  # noqa: E731

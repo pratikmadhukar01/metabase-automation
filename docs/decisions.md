@@ -380,3 +380,16 @@ Checked on a copy of dashboard 136 set up as it was: the last chart became full 
   stale check at Approve and the same Undo.
 - Gemini is told the colour each tile actually draws, so "same colour as X" and "already green" are right.
 
+### 39. Any AI model, through LiteLLM, chosen in .env
+- Before, about 150 lines spoke Google's own format (GeminiModel); everything else already went through a small
+  Model / Session / Turn interface. Those lines are now `app/ai/llm.py` on LiteLLM: one OpenAI-shaped format for
+  Gemini, Claude, OpenAI, DeepSeek, OpenRouter and 100+ others. `LLM_MODEL=provider/model` in .env picks it; the
+  strong and fallback models may be other providers. The old GEMINI_* settings still work.
+- Not LangGraph: our loop is small, already traced and tested, and LangGraph would not remove provider code.
+- Kept exactly: retries (2 s, 5 s), the 45 s limit per message, no call under 10 s, busy / quota / timeout messages.
+  The model's own answer is sent back as it came, so Gemini's thought signatures survive tool calls.
+- Claude does not cache on its own: the rules are marked for caching. Prices for Gemini, Claude and OpenAI are in
+  `pricing.py`; any other model uses LiteLLM's price list. Old traces (no "gemini/") count as the same model.
+- Safety: version pinned (1.111.1, no known issues); its telemetry is off; its price list is the one it ships with
+  (no download). Some LiteLLM releases were compromised (1.82.7, 1.82.8, 1.107.0): upgrade only on purpose.
+- Switching models is a .env change, but only after the evals pass on the new one.

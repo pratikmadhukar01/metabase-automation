@@ -1,10 +1,11 @@
-"""Gemini eval set: real Gemini, fake Metabase (evals/fake_metabase.py). Nothing real is changed.
+"""Eval set: a real AI model (any provider, through LiteLLM), fake Metabase (evals/fake_metabase.py).
+Nothing real is changed.
 
 Run from backend/:
     python evals/run_evals.py                    # all cases
     python evals/run_evals.py --only sql,guard   # cases whose id starts with sql or guard
-    python evals/run_evals.py --repeat 3         # each case 3 times (Gemini is not fully repeatable)
-    python evals/run_evals.py --model gemini-x   # compare another model
+    python evals/run_evals.py --repeat 3         # each case 3 times (a model is not fully repeatable)
+    python evals/run_evals.py --model anthropic/claude-haiku-5-5   # another model (default: LLM_MODEL in .env)
     python evals/run_evals.py --context v2       # compare context designs (contexts.py); default: CONTEXT_VERSION
 
 Every case is scored on its own expectations (evals/cases.json) AND on rules checked for every case:
@@ -394,10 +395,13 @@ def main():
     from dotenv import load_dotenv
 
     load_dotenv(HERE.parent / ".env")
-    key, model_name = os.environ.get("GEMINI_API_KEY"), args.model or os.environ.get("GEMINI_MODEL")
-    if not key or not model_name:
-        raise SystemExit("GEMINI_API_KEY and GEMINI_MODEL must be set in .env")
-    model = A.GeminiModel(key, model_name)
+    from app.ai import llm
+
+    model_name = llm.full_name(args.model) if args.model else llm.model_setting()
+    missing = llm.problem(model_name or None)
+    if missing:
+        raise SystemExit(missing)
+    model = llm.LLMModel(model_name)
     from app.ai import contexts
 
     version = args.context or contexts.current()

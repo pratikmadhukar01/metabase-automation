@@ -1,7 +1,7 @@
 """Shared test setup (pytest loads this file automatically).
 
 Every test gets a brand-new app database (SQLite in a temp folder) and its own fake Metabase,
-so tests never depend on each other. Nothing real is touched: no Metabase, no Gemini, no Postgres
+so tests never depend on each other. Nothing real is touched: no Metabase, no AI model, no Postgres
 (unless you add --pg).
 """
 
@@ -11,8 +11,10 @@ import pytest
 
 os.environ.setdefault("METABASE_SECRET", "test-secret-test-secret-test-secret-32")
 
-from app.ai import agent as agent_module
+from app.ai import agent as agent_module  # noqa: E402
 from app.ai import contexts  # noqa: E402
+from app.ai import llm  # noqa: E402
+from app.core import config  # noqa: E402,F401  loads .env now, so each test's clean-up below always comes after it
 from app.db.store import Store  # noqa: E402
 from app.integrations import metabase  # noqa: E402
 from app.services.access import GrantsAccess  # noqa: E402
@@ -30,12 +32,18 @@ def _clean_state(monkeypatch):
     contexts._cache.clear()
     monkeypatch.setattr(metabase, "_published_dashboards", {})
     monkeypatch.setattr(agent_module, "_agent", None)
-    # the app loads .env when it starts; tests must never reach the real Gemini
+    # the app loads .env when it starts; tests must never reach a real model, whatever the provider
     for key in (
-        "GEMINI_API_KEY",
+        "LLM_MODEL",
+        "LLM_MODEL_STRONG",
+        "LLM_FALLBACK_MODEL",
+        "LLM_TIMEOUT",
+        "LLM_TEMPERATURE",
+        *llm.KEYS.values(),
         "GEMINI_MODEL",
         "GEMINI_MODEL_STRONG",
         "GEMINI_FALLBACK_MODEL",
+        "GEMINI_TIMEOUT",
         "CONTEXT_VERSION",
         "ADMIN_USERS",
         "USER_DAILY_BUDGET_USD",
@@ -46,10 +54,10 @@ def _clean_state(monkeypatch):
     ):
         monkeypatch.delenv(key, raising=False)
 
-    def no_real_gemini(*args, **kwargs):
-        raise AssertionError("a test tried to use the real Gemini; give it a FakeModel instead")
+    def no_real_model(*args, **kwargs):
+        raise AssertionError("a test tried to call a real AI model; give it a FakeModel or a mock_response instead")
 
-    monkeypatch.setattr(agent_module, "GeminiModel", no_real_gemini)
+    monkeypatch.setattr(llm.litellm, "completion", no_real_model)
 
 
 @pytest.fixture

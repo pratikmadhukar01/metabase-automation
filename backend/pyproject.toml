@@ -38,5 +38,11 @@ no_implicit_optional = true
 
 [[tool.mypy.overrides]]
 # libraries without type information
-module = ["sqlglot.*", "jwt.*", "google.*", "dotenv.*"]
+module = ["sqlglot.*", "jwt.*", "dotenv.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# LiteLLM is large: its own code is not checked here (only how we call it, as untyped)
+module = ["litellm", "litellm.*"]
+follow_imports = "skip"
 ignore_missing_imports = true

@@ -123,11 +123,12 @@ def ref(s: Span) -> str | None:
 
 
 def llm_values(model: str | None, usage: dict[str, Any], cost: float | None) -> dict[str, Any]:
-    """Token and cost attributes of one Gemini call (usage: input, output, cached)."""
+    """Token and cost attributes of one model call (usage: input, output, cached)."""
     inp, out = usage.get("input", 0) or 0, usage.get("output", 0) or 0
+    maker = (model or "").split("/", 1)[0] if "/" in (model or "") else "gemini"
     return {
-        "llm.provider": "google",
-        "llm.system": "gemini",
+        "llm.provider": {"gemini": "google"}.get(maker, maker),
+        "llm.system": maker,
         "llm.model_name": model,
         "llm.token_count.prompt": inp,
         "llm.token_count.completion": out,

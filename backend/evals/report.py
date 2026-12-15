@@ -143,7 +143,8 @@ def previous_file(folder: Path, model: str, context: str, current: Path | None =
     files = sorted(
         f for f in folder.glob(f"*_{context}.json") if f != current and (not current or f.name < current.name)
     )
-    same_model = [f for f in files if f"_{model.replace('/', '_')}_" in f.name]
+    names = {model.replace("/", "_"), model.split("/", 1)[-1]}  # runs from before LiteLLM have no "gemini/"
+    same_model = [f for f in files if any(f"_{n}_" in f.name for n in names)]
     return (same_model or files or [None])[-1]
 
 

@@ -5,7 +5,8 @@ itsdangerous==2.2.0
 requests==2.34.2
 PyJWT==2.15.1
 python-dotenv==1.2.4
-google-genai==3.8.0
+# the AI model, any provider (app/ai/llm.py). Never 1.82.7, 1.82.8 or 1.107.0: those releases were compromised.
+litellm==1.111.1
 sqlglot==30.40.0
 SQLAlchemy==2.1.10
 alembic==1.20.1

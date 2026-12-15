@@ -122,7 +122,7 @@ def test_group_numbers():
 def gemini(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "k")
     monkeypatch.setenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
-    monkeypatch.setenv("ADMIN_USERS", "alice")
+    monkeypatch.setenv("ADMIN_USERS", "alice@example.test")
     monkeypatch.setattr(A, "_other_agents", {})
     return lambda *turns: monkeypatch.setattr(A, "_agent", Agent(FakeModel(list(turns))))
 

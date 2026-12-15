@@ -6,9 +6,9 @@ import pytest
 
 from app.ai import contexts
 from app.ai.agent import Agent, Turn
-from app.core import security
 from app.db.store import Store
 from app.integrations import metabase as m
+from app.services.access import GrantsAccess
 from app.services.service import Service
 from evals import fake_metabase as F
 from tests.helpers import FakeModel
@@ -66,9 +66,9 @@ def test_v2_tools_never_ask_for_a_dashboard_id_and_are_much_shorter(svc, alice):
 
 def test_rules_part_is_identical_for_every_user_so_gemini_can_cache_it(svc, alice, tmp_path):
     other_store = Store(str(tmp_path / "other.db"))
-    other_svc = Service(other_store)
-    bob = other_store.create_user("bob", security.hash_password("x"))
-    other_store.add_dashboard(bob, 4, "Sales Overview")
+    other_svc = Service(other_store, GrantsAccess())
+    bob = other_store.sign_in_user(102, "bob@example.test")["id"]
+    other_svc.access.grant(bob, 4, "Sales Overview")
     mine, theirs = build(svc, alice).system, build(other_svc, bob).system
     assert theirs.split("\nDATA START\n")[0] == mine.split("\nDATA START\n")[0]
 

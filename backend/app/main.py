@@ -17,6 +17,7 @@ from typing import Any, Optional
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware.sessions import SessionMiddleware
 
 from app.ai import agent
@@ -93,23 +94,32 @@ async def on_confirm_first(request: Request, exc: ConfirmFirst) -> JSONResponse:
     return JSONResponse({"detail": str(exc)}, status_code=409)
 
 
+@app.exception_handler(m.SessionEnded)
+async def on_session_ended(request: Request, exc: m.SessionEnded) -> JSONResponse:
+    request.session.clear()  # their Metabase session ended (signed out there, expired, deactivated)
+    return JSONResponse({"detail": "Your Metabase session has ended. Please sign in again."}, status_code=401)
+
+
 @app.exception_handler(m.MetabaseError)
 async def on_metabase_error(request: Request, exc: m.MetabaseError) -> JSONResponse:
     log.error("Metabase error: %s", exc)  # details stay in the server log; the user gets a plain message
     return JSONResponse({"detail": "Metabase could not complete that request."}, status_code=502)
 
 
-def current_user(request: Request) -> JsonDict:
-    user = service.session_user(request.session)
+async def current_user(request: Request) -> JsonDict:
+    """The signed-in user. The rest of the request then calls Metabase with their own session, so Metabase applies
+    their permissions (async on purpose: what it sets here is seen by the route, which runs in a worker thread)."""
+    user = await run_in_threadpool(service.session_user, dict(request.session))
     if not user:
-        request.session.clear()  # logged out, disabled, password reset, or an old session: log in again
-        raise HTTPException(401, "Please log in.")
+        request.session.clear()  # signed out, blocked here, or an old session: sign in again
+        raise HTTPException(401, "Please sign in.")
+    m.set_session(user["metabase_session"], user["id"])
     return user
 
 
 # ---------------- request bodies ----------------
 class LoginBody(BaseModel):
-    username: str = Field(max_length=100)  # the users.username column size
+    email: str = Field(max_length=255)  # the Metabase account's email (users.username column size)
     password: str = Field(max_length=1000)
 
 
@@ -152,22 +162,26 @@ def get_config() -> JsonDict:
 
 @app.post("/api/auth/login")
 def login(body: LoginBody, request: Request) -> JsonDict:
-    user = service.login(body.username.strip(), body.password)
+    """Sign in with the Metabase account. Metabase checks the password; only its session token is kept."""
+    user, token = service.login(body.email, body.password)
     request.session.clear()
-    request.session.update(service.session_for(user))
-    return {"username": user["username"]}
+    request.session.update(service.session_for(user, token))
+    return {"username": user["username"], "name": user.get("name")}
 
 
 @app.post("/api/auth/logout")
 def logout(request: Request) -> JsonDict:
+    service.logout(dict(request.session))
     request.session.clear()
     return {"ok": True}
 
 
 @app.get("/api/me")
 def me(user: JsonDict = Depends(current_user)) -> JsonDict:
+    """Who is signed in, and every dashboard Metabase lets them open now (can_write: they may change it)."""
     return {
         "username": user["username"],
+        "name": user.get("name") or user["username"],
         "dashboards": service.visible_dashboards(user["id"]),
         "is_admin": service.is_admin(user),
     }

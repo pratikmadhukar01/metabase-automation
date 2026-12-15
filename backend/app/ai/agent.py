@@ -546,6 +546,8 @@ def handle(service: Service, user_id: int, dashboard_id: int, message: str) -> J
             "model": model,
             "usage": _spent(runs),
         }
+    except m.SessionEnded:
+        raise  # the user must sign in again: the web layer says so
     except Exception as e:  # a bad key, a bad reply, a bug...
         err = classify(e)
         if err is not None:

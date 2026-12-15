@@ -96,7 +96,8 @@ def undo_duplicate_chart(p: Proposal) -> JsonDict:
 def preview_duplicate_dashboard(p: Proposal) -> JsonDict:
     """Deep-copy the dashboard. The copy is the 'After'. It becomes the user's after Approve."""
     live = m.get_dashboard(p["dashboard_id"])
-    copy = m.copy_dashboard(p["dashboard_id"], p["new_title"], deep=True, collection_id=live.get("collection_id"))
+    where = p.get("collection_id") or live.get("collection_id")
+    copy = m.copy_dashboard(p["dashboard_id"], p["new_title"], deep=True, collection_id=where)
     p["draft_id"] = p["new_dashboard_id"] = copy["id"]
     try:
         m.publish_dashboard(copy["id"])

@@ -69,6 +69,7 @@
   .dash-btn .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .dash-btn .chev { flex: none; color: var(--faint); font-size: 11px; }
   .dash-btn .n { flex: none; font-weight: 500; color: var(--faint); font-size: 12px; }
+  .ro { flex: none; margin-left: 6px; padding: 0 6px; border: 1px solid var(--line, #ddd); border-radius: 8px; font-size: 11px; color: var(--faint); font-weight: 500; }
   .dash-menu { position: absolute; left: 0; top: calc(100% + 6px); z-index: 40; width: 340px; max-width: 90vw; background: var(--surface); border: 1px solid var(--line);
                border-radius: 8px; box-shadow: var(--float); padding: 6px; }
   .dash-menu input { width: 100%; font: inherit; padding: 7px 10px; border: 1px solid var(--line-strong); border-radius: 6px; margin-bottom: 6px; }
@@ -257,9 +258,9 @@
     <div class="brand"><span class="mark"></span><span>Dashboard Assistant</span></div>
     <form id="loginForm">
       <h1>Sign in</h1>
-      <p>You will see only the dashboards assigned to you.</p>
-      <label for="user">Username</label>
-      <input id="user" autocomplete="username" required>
+      <p>Use your Metabase account. You see the dashboards Metabase lets you open.</p>
+      <label for="user">Metabase email</label>
+      <input id="user" type="email" autocomplete="username" required>
       <label for="pass">Password</label>
       <input id="pass" type="password" autocomplete="current-password" required>
       <button class="btn primary" id="loginBtn" type="submit">Sign in</button>
@@ -923,6 +924,7 @@ async function loadHistory() {
 function renderTabs() {
   const cur = state.dashboards.find(d => d.id === state.current), btnEl = $('dashBtn');
   btnEl.replaceChildren(el('span', 'name', cur ? cur.name : (state.dashboards.length ? 'Choose a dashboard' : 'No dashboards yet')));
+  if (cur && cur.can_write === false) btnEl.appendChild(el('span', 'ro', 'view only'));
   if (state.dashboards.length > 1) btnEl.appendChild(el('span', 'n', String(state.dashboards.length)));
   btnEl.appendChild(el('span', 'chev', '\u25BE'));
   btnEl.disabled = !state.dashboards.length;
@@ -933,6 +935,7 @@ function renderDashOptions() {
   const list = state.dashboards.filter(d => !q || d.name.toLowerCase().includes(q));
   list.forEach(d => {
     const b = el('button', d.id === state.current ? 'active' : '', d.name); b.type = 'button'; b.setAttribute('role', 'option');
+    if (d.can_write === false) { b.appendChild(el('span', 'ro', 'view only')); b.title = 'You can view this dashboard in Metabase, not change it'; }
     b.setAttribute('aria-selected', String(d.id === state.current));
     b.onclick = () => { toggleDashMenu(false); if (d.id !== state.current) selectDashboard(d.id); };
     box.appendChild(b);
@@ -977,7 +980,7 @@ async function selectDashboard(id) {
 async function start() {
   const me = await api('GET', '/api/me');
   $('loginView').hidden = true; $('appView').hidden = false;
-  $('who').textContent = me.username; $('avatar').textContent = me.username.slice(0, 1);
+  $('who').textContent = me.name || me.username; $('who').title = me.username; $('avatar').textContent = (me.name || me.username).slice(0, 1).toUpperCase();
   state.dashboards = me.dashboards; $('usageBtn').hidden = !me.is_admin;
   try { const cfg = await api('GET', '/api/config'); $('devBox').hidden = !cfg.devMode; } catch (e) { /* shown later */ }
   if (!state.dashboards.length) { renderTabs(); showDashboard(); return; }
@@ -985,7 +988,7 @@ async function start() {
 }
 $('loginForm').onsubmit = async ev => {
   ev.preventDefault(); $('loginBtn').disabled = true; $('loginMsg').textContent = '';
-  try { await api('POST', '/api/auth/login', { username: $('user').value.trim(), password: $('pass').value }); $('pass').value = ''; await start(); }
+  try { await api('POST', '/api/auth/login', { email: $('user').value.trim(), password: $('pass').value }); $('pass').value = ''; await start(); }
   catch (e) { $('loginMsg').textContent = e.message; }
   $('loginBtn').disabled = false;
 };

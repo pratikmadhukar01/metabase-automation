@@ -220,7 +220,7 @@ def reset(patch=None):
     (drop_filters removes filters from dashboard 4; tabs gives it these tabs, every chart on the first unless
     "tab_charts": {"41": "Tab 2"} puts it elsewhere; "texts": [["Q3 Review", "heading"], ...] puts headings and text
     boxes at the top (ids 101, 102 ...), the charts below; "column_filters": ["p-city"] links those filters to the
-    city column instead of the SQL {{city}} variable)"""
+    city column instead of the SQL {{city}} variable; "view_only": true = the user may only view dashboard 4)"""
     cards.clear()
     cards.update(copy.deepcopy(CARDS))
     dashboards.clear()
@@ -228,6 +228,8 @@ def reset(patch=None):
     log.clear()
     for cid, fields in ((patch or {}).get("cards") or {}).items():
         cards[int(cid)].update(fields)
+    if (patch or {}).get("view_only"):  # what Metabase says to a user with view access only
+        dashboards[4]["can_write"] = False
     names = (patch or {}).get("tabs") or []
     if names:
         dashboards[4]["tabs"] = [{"id": i + 1, "name": n, "position": i} for i, n in enumerate(names)]

@@ -287,7 +287,7 @@ def test_dashboard_with_dashboard_questions_uses_a_deep_draft_copy(svc, store, m
         "has_dq": True,
         "dashcards": [fakes.dashcard(20, 41, row=20), fakes.dashcard(21, 42, row=21, mappings=CITY_MAPPING)],
     }
-    store.add_dashboard(alice, 7, "With DQ")
+    svc.access.grant(alice, 7, "With DQ")
     q = svc.propose_duplicate_chart(alice, 7, 42, "Count of payment modes", "bar", "", COUNT_SQL, "orders per mode")
     assert store.get_proposal(q["id"])["draft_deep"] and q["draft_id"] in mb.dashboards
     new_card = store.get_proposal(q["id"])["new_card_id"]

@@ -12,15 +12,14 @@ from app.integrations import metabase as m
 from tests.helpers import expect
 
 
-def test_login_wrong_password_lockout_and_hashed_passwords(svc, store, alice, bob):
-    assert svc.login("alice", "alice-pw")["id"] == alice
-    expect(401, svc.login, "alice", "wrong")
-    expect(401, svc.login, "nobody", "x")
+def test_sign_in_with_metabase_wrong_password_and_lockout(svc, store, metabase_accounts, alice):
+    user, token = svc.login("Alice@Example.test ", "alice-pw")  # Metabase checks it; email case and spaces ignored
+    assert user["id"] == alice and token in metabase_accounts  # the same app user as before
+    expect(401, svc.login, "alice@example.test", "wrong")
+    expect(401, svc.login, "nobody@example.test", "x")
     for _ in range(5):
-        expect(401, svc.login, "bob", "bad")
-    expect(429, svc.login, "bob", "bob-pw")
-    stored = store.get_user(alice)["password_hash"]
-    assert "pbkdf2" in stored and "alice-pw" not in stored
+        expect(401, svc.login, "bob@example.test", "bad")
+    expect(429, svc.login, "bob@example.test", "bob-pw")  # locked for a minute, before Metabase is even asked
 
 
 def test_ownership_rules_and_signed_embed_tokens(svc, sales, alice, bob):
@@ -141,24 +140,3 @@ def test_chat_is_saved_and_foreign_or_empty_requests_refused(svc, store, sales, 
     expect(403, svc.charts, alice, 6)
     assert [x["role"] for x in svc.messages(alice, 4)][:2] == ["user", "assistant"]
     expect(403, svc.messages, alice, 6)
-
-
-def test_dashboards_deleted_or_trashed_in_metabase_disappear(svc, store, sales, alice):
-    store.add_dashboard(alice, 7, "Gone for good")
-    store.add_dashboard(alice, 8, "In the trash")
-    sales.dashboards[8] = {"id": 8, "name": "In the trash", "archived": True, "parameters": [], "dashcards": []}
-    assert [d["id"] for d in svc.visible_dashboards(alice)] == [4]
-    assert {d["id"] for d in store.user_dashboards(alice)} == {4, 8}  # deleted: off the list; trashed: kept
-    sales.dashboards[8]["archived"] = False  # restored from the trash
-    assert {d["id"] for d in svc.visible_dashboards(alice)} == {4, 8}
-
-
-def test_a_metabase_outage_hides_nothing(svc, store, sales, alice, monkeypatch):
-    store.add_dashboard(alice, 7, "Unknown")
-
-    def down(*a, **k):
-        raise m.MetabaseError("GET /api/dashboard/ -> connection refused")
-
-    monkeypatch.setattr(m, "mb", down)
-    assert {d["id"] for d in svc.visible_dashboards(alice)} == {4, 7}
-    assert {d["id"] for d in store.user_dashboards(alice)} == {4, 7}

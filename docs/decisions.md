@@ -271,8 +271,8 @@ Checked on a copy of dashboard 136 set up as it was: the last chart became full 
   text boxes.
 - **SQL checker:** refuses a CTE named like an allowed table that reads another table, an allowed table name in a
   schema the old SQL did not use, `/*! */` and `/*+ */` comments, and `nextval`/`setval`.
-- **Sessions** end when the user is disabled or their password changes, because the cookie holds a fingerprint of
-  the password hash. Login fields have length limits.
+- **Sessions** end when the user is disabled. Login fields have length limits. (Since #36 the password lives in
+  Metabase, and a session ends when Metabase ends it.)
 - **Gemini tools:** a wrong argument type goes back to Gemini as an error instead of failing the turn. Chart ids
   given twice count once. Tab names on a dashboard without tabs are an error. A text box's tab is checked and shown.
   The guards read the user's previous message only, not the assistant's reply. "Tab 2" is not a size, and "move it
@@ -339,3 +339,23 @@ Checked on a copy of dashboard 136 set up as it was: the last chart became full 
   axis titles, goal line at the right height, table columns renamed and reordered, red rows and green cells; Undo
   of all 10 changes left every chart exactly as before. Colours checked the same way on a copy of 136 (split bars, pie slices, number tile by value, waterfall;
   exact Undo). Eval cases `format-*` (16).
+
+### 36. Sign-in and access come from Metabase (nothing assigned in the app)
+- **Sign in** with the Metabase email and password: the app asks Metabase (`POST /api/session`) and keeps only the
+  Metabase session in the signed cookie. No passwords or hashes in our database; the user row is keyed by the
+  Metabase user id, so a changed email follows. Lockout (5 failures a minute) is checked before Metabase is asked.
+- **Every request runs as the user:** the session is set per request (a context variable), and every Metabase call
+  sends it. So the dashboard list (`/api/search`, live: the default search index lags after a delete), open,
+  preview, Approve and Undo all get Metabase's own answer, and Metabase's history shows the user's name.
+- **Edit or view:** `can_write` from Metabase. View-only users can open, ask and copy; a change is refused in code
+  (preview, Approve and Undo each check again, so access taken away meanwhile counts), and Gemini is told so in the
+  snapshot. A copy or new dashboard from a view-only dashboard goes into their personal collection.
+- **Still the app's key** (admin-only in Metabase): turning on embedding, and deleting preview drafts. Guest embeds
+  skip Metabase permissions, so the app checks access before signing one.
+- **Session ended in Metabase** (sign-out, deactivated, expired): the next call gets 401, the cookie is cleared,
+  and the user signs in again. Caches of metadata are kept per session, so nothing leaks between users.
+- **Admins:** Metabase admins, plus `ADMIN_USERS` emails.
+- Checked end to end with a temporary Metabase user in a group with edit, view and no access on three collections:
+  list, open, refusal (403), change + undo (Metabase history: changed by that user), copy into the personal
+  collection, embeds, sign-out. The user, group, collections and dashboards were removed afterwards (Metabase can
+  only deactivate a user).

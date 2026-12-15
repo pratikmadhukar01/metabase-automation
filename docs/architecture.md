@@ -5,7 +5,7 @@ and where to put new code. For setup and commands, see [backend/README.md](../ba
 
 ## The idea in one paragraph
 
-Business users sign in and see only their own Metabase dashboards. They ask in plain English for a change
+Business users sign in with their Metabase account and see only the dashboards Metabase lets them open. They ask in plain English for a change
 ("make Monthly Revenue a line chart"). Gemini (the AI) works out what they mean and **proposes** a change.
 It never changes anything itself. Our backend builds a **draft copy** in Metabase with the change applied, and the
 user sees **Before / After**. Only when they click **Approve** does the backend change the real chart, after
@@ -21,7 +21,7 @@ saving a **backup**. **Undo** puts the backup back.
   +------------------------------- backend/app ----------------------------------+
   |  main.py           web layer: routes, login session, request log              |
   |     |                                                                         |
-  |  services/         product rules: login, ownership, proposals, approve, undo  |
+  |  services/         product rules: sign-in, access, proposals, approve, undo   |
   |     |                                                                         |
   |  ai/               Gemini: agent loop, what it is sent (contexts), its tools   |
   |     |                (tools only READ or PROPOSE; they never change Metabase)  |
@@ -48,7 +48,7 @@ So the web code never talks to Metabase directly, and Gemini's tools cannot reac
 | `app/integrations/` | `metabase.py`: every Metabase API call. `shapes.py`: reading Metabase's JSON. `mbql.py`: query-builder queries to and from plain terms | Contain product rules |
 | `app/safety/` | `sqlcheck.py`: is SQL from Gemini safe to run | Call Metabase |
 | `app/db/` | `tables.py`: what our tables look like. `store.py`: all reads and writes | Contain product rules |
-| `app/core/` | Settings (`config.py`), passwords (`security.py`), logging (`logs.py`), type names (`types.py`) | Import other app code |
+| `app/core/` | Settings (`config.py`), logging (`logs.py`), type names (`types.py`) | Import other app code |
 
 ## One chat message, start to finish
 

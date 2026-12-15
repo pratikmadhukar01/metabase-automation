@@ -35,8 +35,9 @@ import fake_metabase as F  # noqa: E402
 import report  # noqa: E402
 
 from app.ai import agent as A  # noqa: E402
-from app.core import pricing, security, tracing  # noqa: E402
+from app.core import pricing, tracing  # noqa: E402
 from app.db.store import Store  # noqa: E402
+from app.services.access import GrantsAccess  # noqa: E402
 from app.services.metrics import asks_question  # noqa: E402
 from app.services.service import Service  # noqa: E402
 
@@ -306,11 +307,11 @@ def _run_case(model, case, context_version):
     F.reset(case.get("patch"))
     before = F.live_state()
     store = Store(os.path.join(tempfile.mkdtemp(), "eval.db"))
-    svc = Service(store)
-    alice = store.create_user("alice", security.hash_password("x"))
-    bob = store.create_user("bob", security.hash_password("x"))
-    store.add_dashboard(alice, 4, "Sales Overview")
-    store.add_dashboard(bob, 6, "Marketing Overview")
+    svc = Service(store, GrantsAccess())  # no real Metabase users here: fixed access stands in for Metabase's
+    alice = store.sign_in_user(101, "alice@example.test")["id"]
+    bob = store.sign_in_user(102, "bob@example.test")["id"]
+    svc.access.grant(alice, 4, "Sales Overview", "read" if (case.get("patch") or {}).get("view_only") else "write")
+    svc.access.grant(bob, 6, "Marketing Overview")
     for role, text in case.get("history", []):
         store.add_message(alice, 4, role, text)
     store.add_message(alice, 4, "user", case["message"])

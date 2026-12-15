@@ -37,22 +37,13 @@ def _now() -> Column[datetime]:
     return Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
-users = Table(
+users = Table(  # people who signed in with their Metabase account; Metabase decides what each may see and change
     "users",
     metadata,
     Column("id", Id, primary_key=True, autoincrement=True),
-    Column("username", String(100), nullable=False, unique=True),
-    Column("password_hash", Text, nullable=False),
-    Column("disabled", Boolean, nullable=False, server_default=false()),
-    _now(),
-)
-
-user_dashboards = Table(
-    "user_dashboards",
-    metadata,
-    Column("user_id", Id, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
-    Column("metabase_dashboard_id", Integer, primary_key=True),
-    Column("name", Text, nullable=False),
+    Column("username", String(255), nullable=False, unique=True),  # their Metabase email
+    Column("metabase_user_id", Integer, nullable=True, unique=True),
+    Column("disabled", Boolean, nullable=False, server_default=false()),  # blocked in this app (Metabase untouched)
     _now(),
 )
 

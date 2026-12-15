@@ -6,7 +6,6 @@ import pytest
 
 from app.ai.agent import Turn
 from app.changes import charts, layout
-from app.core import security
 from app.integrations import metabase as m
 from app.integrations import shapes
 from tests import fakes
@@ -66,11 +65,11 @@ def mb(monkeypatch):
 
 
 @pytest.fixture
-def alice(store):
-    """Alice owns the Sales dashboard and the two tabbed dashboards."""
-    uid = store.create_user("alice", security.hash_password("alice-pw"))
+def alice(store, access):
+    """Alice may change the Sales dashboard and the two tabbed dashboards."""
+    uid = store.sign_in_user(101, "alice@example.test")["id"]
     for did, name in ((4, "Sales"), (7, "Single Tab"), (8, "Multi Tab")):
-        store.add_dashboard(uid, did, name)
+        access.grant(uid, did, name)
     return uid
 
 

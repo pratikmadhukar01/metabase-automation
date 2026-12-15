@@ -20,18 +20,17 @@ Tests also run against Postgres (database `assistant_app_test`) with `python -m 
 ## The tables
 
 ### users
-Who can sign in.
+Everyone who has signed in (with their Metabase account). No passwords are kept.
 | Column | Meaning |
 |---|---|
 | id | number |
-| username | unique |
-| password_hash | `pbkdf2$200000$salt$hash`: never the password itself |
-| disabled | true = cannot sign in |
+| username | their Metabase email (unique) |
+| metabase_user_id | their Metabase user id (unique); the row is found by it, so a changed email follows |
+| disabled | true = blocked here even though Metabase would let them in |
 | created_at | when |
 
-### user_dashboards
-Which Metabase dashboards each user owns. The app shows and lets a user change **only** these dashboards.
-Key: (user_id, metabase_dashboard_id). A copied dashboard is added here when its copy is approved, and removed again on Undo.
+Which dashboards a user may see or change is **not** stored here: Metabase's collection permissions decide, asked
+with the user's own session on every request (the old `user_dashboards` table was dropped).
 
 ### change_proposals
 One row per proposed change, from "proposed" to its end.
@@ -82,7 +81,7 @@ Rows older than a day are deleted by the cleanup job.
 
 ## What this data contains (privacy)
 
-- Passwords: only hashes. Secrets and API keys: never stored here.
+- Passwords: none (Metabase checks them). Secrets and API keys: never stored here.
 - Chat text and request text **are** stored (chat_messages, change_proposals, agent_traces), so treat database
   backups as confidential. They are never written to the log files.
 - No business data rows from Metabase are stored: only chart settings, SQL text and column names.

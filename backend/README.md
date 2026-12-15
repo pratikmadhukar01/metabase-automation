@@ -80,17 +80,27 @@ All commands run from the `backend/` folder.
 2. Copy `.env.example` to `.env` and fill in `METABASE_URL`, `METABASE_API_KEY`, `METABASE_SECRET`, `SESSION_SECRET`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `DATABASE_URL`.
    Keep secrets only in `.env` (never in code, chat or git).
 3. `python -m alembic upgrade head` (creates or updates the app's tables in Postgres; safe to run again)
-4. `python -m scripts.seed` (creates the demo users alice and bob; passwords are shown once)
-5. `python -m uvicorn app.main:app --reload --timeout-graceful-shutdown 5`, then open http://localhost:8000
+4. `python -m uvicorn app.main:app --reload --timeout-graceful-shutdown 5`, then open http://localhost:8000
    (`--timeout-graceful-shutdown 5`: Ctrl+C stops the server within seconds instead of waiting for open requests)
-6. Check a SQL chart can be read: `python -m scripts.check_sql_charts 4` (read-only)
+
+## Who can sign in, and what they see (all set in Metabase)
+Users sign in with their **Metabase email and password**; the app keeps no passwords and nothing is assigned here.
+A Metabase admin manages everything in Metabase:
+1. **Admin > People:** add the person (deactivate them to stop access).
+2. **Admin > People > Groups:** put them in a group (e.g. "Sales team").
+3. **Admin > Permissions > Collections:** give the group **Curate** (they can change, after Approve) or **View**
+   (they can look and ask; a change needs a copy in their own collection) on the collections holding the dashboards.
+
+Each request runs with the user's own Metabase session, so the app shows and changes only what Metabase allows them.
+Metabase admins also see the **Usage** page. The app can still block someone here (`users.disabled`).
+5. Check a SQL chart can be read: `python -m scripts.check_sql_charts 4` (read-only)
 
 ## Database (Postgres)
 The app's own data lives in the Postgres database `assistant_app` (login `assistant_app`, password only in `.env`),
 in the same Postgres container as the business data but separate from it. Tables are defined in `app/db/tables.py`.
 | Table | What it holds |
 |---|---|
-| users, user_dashboards | who can sign in (can be disabled), which dashboards they own |
+| users | who has signed in (Metabase user id and email); can be blocked here. Which dashboards: Metabase decides |
 | change_proposals | every proposed change: request, old/new, status (pending, applied, rejected, undone, ...) |
 | chat_messages | the chat per user and dashboard |
 | backups | what a change replaced, saved **before** it is applied |
@@ -104,10 +114,9 @@ Useful look-ups (pgAdmin or psql on database `assistant_app`):
 SELECT created_at, action, user_id, proposal_id FROM audit_events ORDER BY id DESC LIMIT 50;
 SELECT created_at, outcome, latency_ms, message, error FROM agent_traces ORDER BY id DESC LIMIT 50;
 ```
-`scripts/import_sqlite.py` copied the old `app.db` and `backups/` folder in once (2026-12-10). Both can be deleted when you are happy.
 
 ## Demo script (5 minutes)
-1. Sign in as alice. The page shows only her dashboards, full width. Click **Ask AI** (top right) to open the assistant beside the dashboard.
+1. Sign in with a Metabase account. The page shows only the dashboards Metabase lets it open, full width. Click **Ask AI** (top right) to open the assistant beside the dashboard.
 2. Ask: **"Change Monthly Revenue Trend to a line chart"** -> review screen -> Approve -> Undo.
 3. Ask: **"Set the City filter to Mumbai"** -> compare two dashboards -> Reject.
 4. Ask: **"In Sales by Payment Mode show only the top 5"** -> SQL diff (green = added, red = removed) -> Approve.
@@ -217,7 +226,7 @@ why (route), and the user's thumbs (good / not helpful, with an optional note).
 
 | Setting in .env | Default | What it does |
 |---|---|---|
-| `ADMIN_USERS` | (none) | Usernames that see the **Usage** page: quality, safety, cost and speed (below); per change type, prompt version, model, day and user |
+| `ADMIN_USERS` | (none) | Extra emails (besides Metabase admins) that see the **Usage** page: quality, safety, cost and speed (below); per change type, prompt version, model, day and user |
 | `USER_DAILY_BUDGET_USD` | 0.50 | A user who spent this in the last 24 hours is stopped before Gemini is called (0 = no limit) |
 | `APP_DAILY_BUDGET_USD` | 5.00 | The same for everyone together |
 | `GEMINI_MODEL_STRONG` | (none) | A stronger model for big requests (a new dashboard, a plan, many changes); chosen by our code, no extra AI call |
@@ -333,12 +342,13 @@ backend/
     changes/                the rules of each feature and the steps that change Metabase (preview, approve, undo);
                             never given to Gemini. Same feature files as ai/tools/, plus drafts.py (preview copies).
                             __init__.py sends each proposal to its feature
-    integrations/metabase.py  Metabase REST client and token signing
+    integrations/metabase.py  Metabase REST client (the user's own session, or the app's key), sign-in, token signing
+    services/access.py      who may see and change what: asks Metabase (tests use fixed grants)
     integrations/shapes.py  what Metabase's data looks like (a chart's SQL, a dashboard's card list); no requests
     safety/sqlcheck.py      safety checks for SQL Gemini writes
     db/tables.py            the app database's tables (one place)
     db/store.py             reads and writes the app database (users, proposals, chat, audit, traces, backups, limits)
-  scripts/                  one-off tools: seed (users), import_sqlite (one-time copy), check_sql_charts (read-only)
+  scripts/                  one-off tools: check_sql_charts (read-only)
   migrations/, alembic.ini  database migrations (python -m alembic upgrade head)
   tests/                    tests (python -m pytest), all with a fake Metabase
   evals/                    Gemini eval set: cases.json, fake_metabase.py, run_evals.py, report.py (failure types,

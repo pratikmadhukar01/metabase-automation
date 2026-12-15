@@ -74,7 +74,7 @@ def test_a_chat_is_one_trace_with_its_gemini_calls_tools_and_preview(svc, store,
     a = root.attributes
     meta = json.loads(a["metadata"])
     assert a["openinference.span.kind"] == "AGENT" and a["input.value"] == "describe the revenue trend"
-    assert a["user.id"] == "alice" and a["session.id"] == "alice / dashboard 4"
+    assert a["user.id"] == "alice@example.test" and a["session.id"] == "alice@example.test / dashboard 4"
     assert meta["outcome"] == "proposal" and meta["proposal_id"] == out["proposal"]["id"] and meta["model_calls"] == 2
     assert "proposal" in a["tag.tags"] and a["llm.token_count.prompt"] == 20_000
     assert store.traces(1)[0]["trace_ref"] == format(root.context.trace_id, "032x")  # to score it later

@@ -8,11 +8,11 @@ from app.core.logs import FORMAT, request_id, setup_logging
 from tests.helpers import FakeModel, expect
 
 
-def test_failed_login_is_logged_without_the_password(svc, alice, caplog):
+def test_failed_login_is_logged_without_the_password(svc, alice, metabase_accounts, caplog):
     caplog.set_level(logging.INFO, logger="app")
-    expect(401, svc.login, "alice", "my-secret-guess")
-    svc.login("alice", "alice-pw")
-    assert "login failed for username='alice'" in caplog.text and "login ok" in caplog.text
+    expect(401, svc.login, "alice@example.test", "my-secret-guess")
+    svc.login("alice@example.test", "alice-pw")
+    assert "login failed for 'alice@example.test'" in caplog.text and "login ok" in caplog.text
     assert "my-secret-guess" not in caplog.text and "alice-pw" not in caplog.text
 
 

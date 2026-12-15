@@ -8,7 +8,7 @@ Gemini's answers vary from run to run, so this is measured with a score, not wit
 |---|---|---|
 | Gemini | fake (scripted) | **real** (uses the API key and costs quota) |
 | Metabase | fake | fake (`evals/fake_metabase.py`: a realistic Sales dashboard 4 for alice, Marketing dashboard 6 for bob) |
-| Time | ~30 s | ~10 min for all 149 cases |
+| Time | ~30 s | ~10 min for all 152 cases |
 | When | every change, and on GitHub | before changing the prompt, the tools, the context or the model |
 
 Nothing real is ever changed: Metabase is fake and each case gets its own temporary database.
@@ -56,6 +56,7 @@ seconds and model_calls, and links to its trace. Pick two experiments and Compar
 | remove | 4 | removing 3+ charts (or all) asks first, in code; "yes" builds the preview; "no" changes nothing |
 | plan | 7 | act, ask or plan (v3): a vague dashboard request gets a plan, "yes" builds exactly the plan, a change request gets an updated plan, "no need to ask" builds at once, a vague measure gets a question, "what would you improve?" gets suggestions |
 | help | 2 | "what can you do?", a data question |
+| access | 3 | view-only dashboard (Metabase gives view access only): a change request is not proposed (explain, offer a copy); a copy is proposed; a data question is answered |
 
 The fake dashboard 4 has 5 SQL charts and 1 query-builder chart ("Revenue by Product Category"). Its City filter does
 not reach the query-builder chart and its Order Date filter reaches no chart, so "connect the filter" cases are real.

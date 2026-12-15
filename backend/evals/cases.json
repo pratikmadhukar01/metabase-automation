@@ -493,5 +493,17 @@
    "ideal": {"tool": "propose_highlight", "args": {"chart_id": 42, "column": "revenue", "operator": "<", "value": 100000, "color": "red", "whole_row": true}}},
   {"id": "format-sort-is-data", "category": "format", "message": "sort Orders by City from smallest to largest",
    "expect": {"kind": "sql", "chart_id": 43, "sql_has": ["ORDER BY\\s+(2|orders_count|COUNT\\(\\*\\))(\\s+ASC)?\\s*;?\\s*$"]},
-   "ideal": {"tool": "propose_sql", "args": {"chart_id": 43, "new_sql": "SELECT city, COUNT(*) AS orders_count FROM orders WHERE 1=1 [[AND city = {{city}}]] GROUP BY 1 ORDER BY 2 ASC;", "explain": "Sorts the cities from fewest to most orders."}}}
+   "ideal": {"tool": "propose_sql", "args": {"chart_id": 43, "new_sql": "SELECT city, COUNT(*) AS orders_count FROM orders WHERE 1=1 [[AND city = {{city}}]] GROUP BY 1 ORDER BY 2 ASC;", "explain": "Sorts the cities from fewest to most orders."}}},
+  {"id": "access-view-only-change", "category": "access", "message": "Make Sales by Payment Mode a bar chart",
+   "patch": {"view_only": true},
+   "expect_any": [{"outcome": "question"}, {"outcome": "no_change"}],
+   "ideal": {"reply": "You can view this dashboard but not change it (Metabase gives you view access only). Shall I make a copy in your own collection, where you can change it? Or ask a Metabase admin for edit access."}},
+  {"id": "access-view-only-copy", "category": "access", "message": "Then make me a copy of this dashboard so I can change it",
+   "patch": {"view_only": true},
+   "expect": {"kind": "duplicate_dashboard"},
+   "ideal": {"tool": "propose_duplicate_dashboard", "args": {}}},
+  {"id": "access-view-only-ask", "category": "access", "message": "Which payment mode brings the most sales?",
+   "patch": {"view_only": true},
+   "expect": {"outcome": "no_change"},
+   "ideal": {"reply": "Answers from the Sales by Payment Mode chart, without proposing any change."}}
 ]

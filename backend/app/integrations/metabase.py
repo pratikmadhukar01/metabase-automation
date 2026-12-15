@@ -1,9 +1,16 @@
-"""Thin Metabase REST client. Every call to Metabase goes through here."""
+"""Thin Metabase REST client. Every call to Metabase goes through here.
 
+Whose call it is: inside a user's request, the user's own Metabase session (set by the web layer with as_user), so
+Metabase checks their permissions and its history shows them. Outside one (the cleanup loop, scripts), and for the
+few things only an admin may do (turning embedding on), the app's API key: see as_app."""
+
+import contextvars
+import hashlib
 import logging
 import os
 import time
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import jwt
@@ -29,10 +36,65 @@ class QueryFailed(MetabaseError):
     """The database refused to run a chart's query (a SQL mistake, a missing column, ...)."""
 
 
+class SignInFailed(MetabaseError):
+    """Metabase did not accept the email and password."""
+
+
+class SessionEnded(Exception):
+    """The user's Metabase session is no longer valid (signed out, expired, deactivated): sign in again.
+    Not a MetabaseError on purpose: nothing that handles a failed Metabase call may swallow it."""
+
+
+# the Metabase session of the user this request is for (None = the app itself, API key), and that user's app id
+_session: contextvars.ContextVar[str | None] = contextvars.ContextVar("metabase_session", default=None)
+_owner: contextvars.ContextVar[int | None] = contextvars.ContextVar("metabase_session_owner", default=None)
+
+
+@contextmanager
+def as_user(token: str, user_id: int | None = None) -> Iterator[None]:
+    """Calls inside run with this user's Metabase session."""
+    marks = _session.set(token), _owner.set(user_id)
+    try:
+        yield
+    finally:
+        _session.reset(marks[0])
+        _owner.reset(marks[1])
+
+
+def session_owner() -> int | None:
+    """The app user whose Metabase session is in use (None: the app's own key)."""
+    return _owner.get() if _session.get() else None
+
+
+@contextmanager
+def as_app() -> Iterator[None]:
+    """Calls inside run with the app's API key: only for what a user may not do themselves (turn embedding on),
+    and for the app's own preview copies (cleaning them up must not depend on the user's access)."""
+    mark = _session.set(None)
+    try:
+        yield
+    finally:
+        _session.reset(mark)
+
+
+def identity() -> str:
+    """Who calls Metabase now, as a short key (for caches: one user's answers are never shown to another)."""
+    token = _session.get()
+    return "app" if token is None else hashlib.sha256(token.encode()).hexdigest()[:16]
+
+
+def set_session(token: str | None, user_id: int | None = None) -> None:
+    """For the web layer: the rest of this request runs as this user (each request has its own context)."""
+    _session.set(token)
+    _owner.set(user_id if token else None)
+
+
 def mb(method: str, path: str, **kw: Any) -> Any:
     started = time.perf_counter()
+    token = _session.get()
+    headers = {"X-Metabase-Session": token} if token else {"x-api-key": API_KEY}
     try:
-        r = requests.request(method, f"{URL}{path}", headers={"x-api-key": API_KEY}, timeout=30, **kw)
+        r = requests.request(method, f"{URL}{path}", headers=headers, timeout=30, **kw)
     except requests.RequestException as e:
         log.warning("Metabase %s %s unreachable: %s", method, path, type(e).__name__)
         raise MetabaseError(f"{method} {path} -> could not reach Metabase ({type(e).__name__})") from e
@@ -40,11 +102,94 @@ def mb(method: str, path: str, **kw: Any) -> Any:
     log.debug("Metabase %s %s -> %d in %.0f ms", method, path, r.status_code, ms)
     if r.status_code >= 400:
         log.warning("Metabase %s %s -> HTTP %d in %.0f ms", method, path, r.status_code, ms)
+        if r.status_code == 401 and token:
+            raise SessionEnded("Your Metabase session has ended. Please sign in again.")
         raise MetabaseError(f"{method} {path} -> HTTP {r.status_code}: {r.text[:400]}")
     try:
         return r.json()
     except ValueError:
         return {}
+
+
+# ---------------------------------------------------------------- signing in, and what a user may see
+def sign_in(email: str, password: str) -> str:
+    """The user's own Metabase session token. Raises SignInFailed when Metabase refuses the email and password."""
+    try:
+        r = requests.post(f"{URL}/api/session", json={"username": email, "password": password}, timeout=30)
+    except requests.RequestException as e:
+        raise MetabaseError(f"could not reach Metabase ({type(e).__name__})") from e
+    if r.status_code in (400, 401):
+        raise SignInFailed("Wrong email or password.")
+    if r.status_code == 429:
+        raise SignInFailed("Metabase says: too many attempts. Please wait a few minutes.")
+    if r.status_code >= 400 or not isinstance(r.json(), dict) or not r.json().get("id"):
+        raise MetabaseError(f"POST /api/session -> HTTP {r.status_code}")
+    return str(r.json()["id"])
+
+
+def sign_out(token: str) -> None:
+    """End the user's Metabase session (it stops working at once)."""
+    try:
+        requests.delete(f"{URL}/api/session", headers={"X-Metabase-Session": token}, timeout=10)
+    except requests.RequestException as e:
+        log.warning("could not end a Metabase session: %s", type(e).__name__)
+
+
+def current_user() -> JsonDict:
+    """The Metabase user of this session: id, email, name, superuser or not, personal collection."""
+    me = mb("GET", "/api/user/current")
+    return {
+        "metabase_user_id": me["id"],
+        "email": me.get("email") or "",
+        "name": me.get("common_name") or me.get("email") or "",
+        "is_superuser": bool(me.get("is_superuser")),
+        "personal_collection_id": me.get("personal_collection_id"),
+    }
+
+
+def visible_dashboards() -> list[JsonDict]:
+    """Every dashboard this session may open, as Metabase decides: [{id, name, can_write, collection_id}]."""
+    out: list[JsonDict] = []
+    offset = 0
+    while True:
+        page = mb(  # in-place: read live (the default search index lags: a deleted dashboard stays listed a while)
+            "GET",
+            "/api/search",
+            params={"models": "dashboard", "limit": 200, "offset": offset, "search_engine": "in-place"},
+        )
+        rows = page.get("data") if isinstance(page, dict) else page
+        for d in rows or []:
+            if d.get("model", "dashboard") == "dashboard" and not d.get("archived"):
+                out.append({"id": d["id"], "name": d.get("name") or f"Dashboard {d['id']}",
+                            "can_write": bool(d.get("can_write")),
+                            "collection_id": (d.get("collection") or {}).get("id")})  # fmt: skip
+        total = page.get("total") if isinstance(page, dict) else None
+        offset += 200
+        if not rows or total is None or offset >= total:
+            break
+    return sorted(out, key=lambda d: str(d["name"]).lower())
+
+
+def access(dashboard_id: int) -> str | None:
+    """'write', 'read' or None (no access, or no such dashboard) for this session, asked fresh from Metabase."""
+    try:
+        dash = get_dashboard(dashboard_id)
+    except MetabaseError as e:
+        if "HTTP 403" in str(e) or "HTTP 404" in str(e):
+            return None
+        raise
+    if dash.get("archived"):
+        return None
+    return "write" if dash.get("can_write") else "read"
+
+
+def can_read_card(card_id: int) -> bool:
+    try:
+        return not get_card(card_id).get("archived")
+    except MetabaseError as e:
+        if "HTTP 403" in str(e) or "HTTP 404" in str(e):
+            return False
+        raise
 
 
 def get_dashboard(dashboard_id: int) -> JsonDict:
@@ -195,12 +340,13 @@ def param_values(dashboard_id: int, param_id: str) -> list[str] | None:
 
 
 def publish(kind: str, item_id: int, filters: Iterable[str] = ()) -> None:
-    """kind: 'dashboard' or 'card'. Turns embedding on."""
-    mb(
-        "PUT",
-        f"/api/{kind}/{item_id}",
-        json={"enable_embedding": True, "embedding_params": {f: "enabled" for f in filters}},
-    )
+    """kind: 'dashboard' or 'card'. Turns embedding on (only an admin may: the app's API key)."""
+    with as_app():
+        mb(
+            "PUT",
+            f"/api/{kind}/{item_id}",
+            json={"enable_embedding": True, "embedding_params": {f: "enabled" for f in filters}},
+        )
 
 
 _published_dashboards: dict[int, frozenset[str]] = {}  # dashboard id -> the filters it was published with

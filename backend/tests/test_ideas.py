@@ -177,7 +177,7 @@ def test_dismissed_suggestions_stay_hidden_and_used_ones_are_counted(svc, store,
 
 
 def test_only_your_own_dashboards(svc, store, mb, alice):
-    other = store.create_user("bob2", "x")
+    other = store.sign_in_user(106, "bob2@example.test")["id"]
     for fn in (
         lambda: svc.suggestions(other, 4),
         lambda: svc.make_ideas(other, 4, gives([IDEA])),

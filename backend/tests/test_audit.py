@@ -6,7 +6,7 @@ from app.ai import agent as agent_module
 from app.ai import tools
 from app.ai.agent import Agent, Turn, asks_data_change
 from app.ai.tools.context import _TAB_MOVE, size_asked
-from app.core import pricing, security
+from app.core import pricing
 from app.integrations import metabase as m
 from app.safety import sqlcheck
 from app.services.service import ServiceError
@@ -106,15 +106,14 @@ def test_chart_undo_keeps_another_fields_later_edit(svc, sales, alice):
 
 
 # ---------------------------------------------------------------- sessions
-def test_a_session_ends_when_the_user_is_disabled_or_the_password_changes(svc, store, alice):
-    session = svc.session_for(svc.login("alice", "alice-pw"))
-    assert svc.session_user(session)["id"] == alice
+def test_a_session_ends_when_the_user_is_blocked_here_or_has_no_metabase_session(svc, store, metabase_accounts):
+    user, token = svc.login("alice@example.test", "alice-pw")
+    session = svc.session_for(user, token)
+    assert svc.session_user(session)["id"] == user["id"]
+    assert svc.session_user(session)["metabase_session"] == token
     assert svc.session_user({}) is None
-    assert svc.session_user({"uid": alice}) is None  # an old cookie without the mark
-    store.set_password(alice, security.hash_password("new-pw"))
-    assert svc.session_user(session) is None
-    session = svc.session_for(svc.login("alice", "new-pw"))
-    store.set_disabled(alice, True)
+    assert svc.session_user({"uid": user["id"]}) is None  # an old cookie without a Metabase session
+    store.set_disabled(user["id"], True)
     assert svc.session_user(session) is None
 
 

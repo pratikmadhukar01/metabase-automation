@@ -336,13 +336,13 @@ def _tables(dashboard_id: int, sqls: list[tuple[int | None, str]]) -> dict[str, 
 
     by_db: dict[int | None, set[str]] = {}
     for db_id, sql in sqls:
-        engine: str = _cached(("engine", db_id), lambda db_id=db_id: engine_of(db_id))  # type: ignore[misc]
+        engine: str = _cached(("engine", db_id, m.identity()), lambda db_id=db_id: engine_of(db_id))  # type: ignore[misc]
         by_db.setdefault(db_id, set()).update(sqlcheck.tables_in(sql, engine))
     out: dict[str, list[tuple[Any, str]]] = {}
     for db_id, names in by_db.items():
         if db_id is None:
             continue
-        meta: JsonDict = _cached(("meta", db_id), lambda db_id=db_id: m.db_metadata(db_id))  # type: ignore[misc]
+        meta: JsonDict = _cached(("meta", db_id, m.identity()), lambda db_id=db_id: m.db_metadata(db_id))  # type: ignore[misc]
         for t in meta.get("tables", []):
             if (t.get("name") or "").lower() in names:
                 out[t["name"]] = [(f.get("name"), column_kind(f)) for f in t.get("fields", [])]
@@ -398,7 +398,7 @@ def _snapshot(dash: JsonDict, dashboard_id: int) -> tuple[str, list[JsonDict]]:
         )
         if not is_date(p) and not is_number(p):
             vals: list[str] | None = _cached(
-                ("values", dashboard_id, p.get("id")),
+                ("values", dashboard_id, p.get("id"), m.identity()),
                 lambda p=p: m.param_values(dashboard_id, p["id"]),  # type: ignore[misc]
             )
             if vals:
@@ -419,6 +419,15 @@ def _snapshot(dash: JsonDict, dashboard_id: int) -> tuple[str, list[JsonDict]]:
     body = "\n".join(
         [
             f'DASHBOARD: "{clean(dash.get("name"))}"',
+            *(
+                [
+                    "ACCESS: the user may only VIEW this dashboard (Metabase permission). Explain and suggest, but "
+                    "propose no change to it: say an admin can give edit access, or offer a copy in their own "
+                    "collection (propose_duplicate_dashboard)."
+                ]
+                if dash.get("can_write") is False
+                else []
+            ),
             "CHARTS (id | title | type | kind | columns | linked filters | position on a 24-column grid)",
             *(chart_lines or ["(none)"]),
             "FILTERS (name | type | one or several values | default | values)",

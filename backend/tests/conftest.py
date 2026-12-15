@@ -13,9 +13,9 @@ os.environ.setdefault("METABASE_SECRET", "test-secret-test-secret-test-secret-32
 
 from app.ai import agent as agent_module
 from app.ai import contexts  # noqa: E402
-from app.core import security  # noqa: E402
 from app.db.store import Store  # noqa: E402
 from app.integrations import metabase  # noqa: E402
+from app.services.access import GrantsAccess  # noqa: E402
 from app.services.service import Service  # noqa: E402
 from tests import fakes  # noqa: E402
 
@@ -58,23 +58,63 @@ def store(tmp_path):
 
 
 @pytest.fixture
-def svc(store):
-    return Service(store)
+def access():
+    """Who may see and change what. In the app Metabase answers; here fixed grants stand in for it."""
+    return GrantsAccess()
 
 
 @pytest.fixture
-def alice(store):
-    """User alice (password alice-pw), owner of dashboard 4."""
-    uid = store.create_user("alice", security.hash_password("alice-pw"))
-    store.add_dashboard(uid, 4, "Sales Overview")
+def svc(store, access):
+    return Service(store, access)
+
+
+ACCOUNTS = {  # pretend Metabase accounts: email -> (password, Metabase user id, superuser)
+    "alice@example.test": ("alice-pw", 101, False),
+    "bob@example.test": ("bob-pw", 102, False),
+    "admin@example.test": ("admin-pw", 1, True),
+}
+
+
+@pytest.fixture
+def metabase_accounts(monkeypatch):
+    """Signing in against pretend Metabase accounts: sign_in, current_user and sign_out, with live sessions."""
+    sessions: dict[str, str] = {}
+
+    def sign_in(email, password):
+        acct = ACCOUNTS.get(email.strip().lower())
+        if not acct or acct[0] != password:
+            raise metabase.SignInFailed("Wrong email or password.")
+        token = f"tok-{len(sessions) + 1}-{email}"
+        sessions[token] = email
+        return token
+
+    def current_user():
+        email = sessions.get(metabase._session.get() or "")
+        if email is None:
+            raise metabase.SessionEnded("ended")
+        _, mid, admin = ACCOUNTS[email]
+        return {"metabase_user_id": mid, "email": email, "name": email.split("@")[0].title(), "is_superuser": admin,
+                "personal_collection_id": 900 + mid}  # fmt: skip
+
+    monkeypatch.setattr(metabase, "sign_in", sign_in)
+    monkeypatch.setattr(metabase, "current_user", current_user)
+    monkeypatch.setattr(metabase, "sign_out", lambda token: sessions.pop(token, None))
+    return sessions
+
+
+@pytest.fixture
+def alice(store, access):
+    """User alice (Metabase account alice@example.test, password alice-pw), may change dashboard 4."""
+    uid = store.sign_in_user(101, "alice@example.test")["id"]
+    access.grant(uid, 4, "Sales Overview")
     return uid
 
 
 @pytest.fixture
-def bob(store):
-    """User bob (password bob-pw), owner of dashboard 6."""
-    uid = store.create_user("bob", security.hash_password("bob-pw"))
-    store.add_dashboard(uid, 6, "Marketing Overview")
+def bob(store, access):
+    """User bob (Metabase account bob@example.test, password bob-pw), may change dashboard 6."""
+    uid = store.sign_in_user(102, "bob@example.test")["id"]
+    access.grant(uid, 6, "Marketing Overview")
     return uid
 
 

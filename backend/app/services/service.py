@@ -9,8 +9,8 @@ import logging
 import os
 import time
 import uuid
-from collections.abc import Iterable
-from typing import Any, Protocol
+from collections.abc import Callable, Iterable
+from typing import Any, Protocol, TypeVar
 
 from app import changes
 from app.ai import ideas as idea_rules
@@ -20,15 +20,17 @@ from app.changes import dashboard as dashboard_changes
 from app.changes import format as format_changes
 from app.changes import query as query_changes
 from app.changes import removals
-from app.core import pricing, security, tracing
+from app.core import pricing, tracing
 from app.core.types import JsonDict, Proposal
 from app.db.store import Store
 from app.integrations import mbql
 from app.integrations import metabase as m
 from app.integrations import shapes
 from app.services import metrics
+from app.services.access import Access, MetabaseAccess, NotSignedIn
 
 log = logging.getLogger(__name__)
+T = TypeVar("T")
 
 NEW_DASHBOARD_KINDS = ("duplicate_dashboard", "new_dashboard")  # on Approve these become the user's dashboards
 CHAT_LIMIT = 30  # chat messages per user per 10 minutes
@@ -155,67 +157,69 @@ def _last_of_each(items: list[Proposal]) -> list[Proposal]:
 
 
 class Service:
-    def __init__(self, store: Store) -> None:
+    def __init__(self, store: Store, access: Access | None = None) -> None:
         self.store = store  # login failures and chat counts live in the database, so limits survive restarts
+        self.access: Access = access or MetabaseAccess()  # who may see and change what: Metabase decides
 
-    # ---------- login ----------
-    def login(self, username: str, password: str) -> JsonDict:
-        if self.store.rate_count("login_fail", username, 60) >= LOGIN_LIMIT:
-            self.store.audit("login_locked", details={"username": username[:100]})
-            log.warning("login locked: too many failures for username=%r", username[:100])
+    # ---------- signing in: with the person's Metabase account ----------
+    def login(self, email: str, password: str) -> tuple[JsonDict, str]:
+        """Metabase checks the email and password. Returns the app's user row and their Metabase session token
+        (the password is never kept)."""
+        email = email.strip().lower()
+        if self.store.rate_count("login_fail", email, 60) >= LOGIN_LIMIT:
+            self.store.audit("login_locked", details={"username": email[:100]})
+            log.warning("login locked: too many failures for %r", email[:100])
             raise ServiceError(429, "Too many attempts. Please wait a minute.")
-        user = self.store.get_user_by_name(username)
-        ok = security.verify_password(password, user["password_hash"] if user else security.DUMMY_HASH)
-        if not (user and ok) or user.get("disabled"):
-            self.store.rate_add("login_fail", username)
-            self.store.audit("login_failed", user_id=user["id"] if user else None, details={"username": username[:100]})
-            log.warning("login failed for username=%r", username[:100])
-            raise ServiceError(401, "Wrong username or password.")
-        self.store.rate_clear("login_fail", username)
+        try:
+            token = m.sign_in(email, password)
+        except m.SignInFailed as e:
+            self.store.rate_add("login_fail", email)
+            self.store.audit("login_failed", details={"username": email[:100]})
+            log.warning("login failed for %r", email[:100])
+            raise ServiceError(401, str(e))
+        with m.as_user(token):
+            me = m.current_user()
+        user = self.store.sign_in_user(me["metabase_user_id"], me["email"] or email)
+        if user.get("disabled"):
+            m.sign_out(token)
+            self.store.audit("login_failed", user_id=user["id"], details={"reason": "disabled in this app"})
+            raise ServiceError(403, "Your account is blocked in this app. Ask an admin.")
+        self.store.rate_clear("login_fail", email)
         self.store.audit("login_ok", user_id=user["id"])
-        log.info("login ok user=%s", user["id"])
-        return user
+        log.info("login ok user=%s (metabase user %s)", user["id"], me["metabase_user_id"])
+        return dict(user, is_superuser=me["is_superuser"], name=me["name"]), token
 
     @staticmethod
-    def session_for(user: JsonDict) -> JsonDict:
-        """What the login cookie holds: the user id, and a mark that changes when the password changes."""
-        return {"uid": user["id"], "mark": security.login_mark(user["password_hash"])}
+    def session_for(user: JsonDict, token: str) -> JsonDict:
+        """What the sign-in cookie (signed, httponly) holds: the user id and their own Metabase session token."""
+        return {"uid": user["id"], "mb": token, "admin": bool(user.get("is_superuser")), "name": user.get("name")}
 
     def session_user(self, session: JsonDict) -> JsonDict | None:
-        """The logged-in user, or None: no session, user gone or disabled, or the password was changed since."""
-        uid = session.get("uid")
-        user = self.store.get_user(uid) if isinstance(uid, int) else None
-        if not user or user.get("disabled") or session.get("mark") != security.login_mark(user["password_hash"]):
+        """The signed-in user (with their Metabase session), or None: no session, user gone or blocked here.
+        Whether the Metabase session still works is Metabase's answer, on the next call."""
+        uid, token = session.get("uid"), session.get("mb")
+        user = self.store.get_user(uid) if isinstance(uid, int) and isinstance(token, str) and token else None
+        if not user or user.get("disabled"):
             return None
-        return user
+        return dict(user, metabase_session=token, is_superuser=bool(session.get("admin")), name=session.get("name"))
 
-    # ---------- ownership ----------
+    def logout(self, session: JsonDict) -> None:
+        if isinstance(session.get("mb"), str):
+            m.sign_out(session["mb"])  # the token stops working at once, also in Metabase
+
+    # ---------- access: Metabase decides ----------
     def dashboards(self, user_id: int) -> list[JsonDict]:
-        return self.store.user_dashboards(user_id)
+        return self._ask(lambda: self.access.dashboards(user_id))
 
     def visible_dashboards(self, user_id: int) -> list[JsonDict]:
-        """The user's dashboards that still exist in Metabase (what the screen shows).
-        Deleted for good in Metabase: taken off the user's list. In Metabase's trash: hidden, and back if restored.
-        If Metabase cannot be asked, nothing is hidden or removed (an outage must not empty anyone's list)."""
-        mine = self.dashboards(user_id)
+        """The dashboards the user may open (with can_write), as Metabase says now."""
+        return self.dashboards(user_id)
+
+    def _ask(self, fn: Callable[[], T]) -> T:
         try:
-            alive = {d["id"] for d in m.mb("GET", "/api/dashboard/") if not d.get("archived")}
-        except m.MetabaseError as e:
-            log.warning("could not check which dashboards still exist: %s", e)
-            return mine
-        out = []
-        for d in mine:
-            if d["id"] in alive:
-                out.append(d)
-                continue
-            try:
-                m.get_dashboard(d["id"])  # still there: in the trash, so only hidden
-            except m.MetabaseError as e:
-                if "404" in str(e):
-                    self.store.remove_dashboard(user_id, d["id"])
-                    self.store.audit("dashboard_gone", user_id, d["id"], details={"name": d["name"]})
-                    log.info("dashboard %s was deleted in Metabase: removed from user %s", d["id"], user_id)
-        return out
+            return fn()
+        except NotSignedIn:
+            raise ServiceError(401, "Please sign in.")
 
     # ---- suggestions: tips (our code) and business ideas (Gemini, saved) shown when a dashboard opens ----
     def _suggestions(self, user_id: int, dashboard_id: int, snap: tuple) -> JsonDict:
@@ -328,9 +332,25 @@ class Service:
             raise ServiceError(400, "action must be used or dismissed")
         self.store.audit(f"idea_{action}", user_id, dashboard_id, details={"key": str(key)[:120]})
 
-    def require_dashboard(self, user_id: int, dashboard_id: int) -> None:
-        if not self.store.owns_dashboard(user_id, dashboard_id):
+    def require_dashboard(self, user_id: int, dashboard_id: int, write: bool = False) -> str:
+        """The user's access to this dashboard ('write' or 'read'), asked from Metabase. Refused when they may not
+        open it, or (write=True) may not change it."""
+        level = self._ask(lambda: self.access.level(user_id, dashboard_id))
+        if level is None:
             raise ServiceError(403, "You do not have access to that dashboard.")
+        if write and level != "write":
+            raise ServiceError(
+                403,
+                "You can view this dashboard but not change it (in Metabase you have view access only). Ask a "
+                "Metabase admin for edit access, or ask me to make a copy in your own collection.",
+            )
+        return level
+
+    def _require_for(self, user_id: int, p: Proposal) -> None:
+        """Changing a dashboard needs edit access to it; making a new one (a copy, a new dashboard) only needs to
+        see the one it starts from (it goes where the user may add)."""
+        kinds = [i.get("kind") for i in p.get("items") or []] if p.get("kind") == "bundle" else [p.get("kind")]
+        self.require_dashboard(user_id, p["dashboard_id"], write=any(k not in NEW_DASHBOARD_KINDS for k in kinds))
 
     def context(self, user_id: int, dashboard_ids: Iterable[int] | None = None) -> tools.Context:
         ids = dashboard_ids if dashboard_ids is not None else [d["id"] for d in self.dashboards(user_id)]
@@ -346,6 +366,8 @@ class Service:
 
     # ---------- embed tokens (called by the guest embed whenever it needs a new one) ----------
     def embed_token(self, user_id: int, entity_type: str, entity_id: Any) -> str:
+        """A signed embed shows the item whatever the viewer's Metabase permissions: so the user's own access is
+        checked first, every time (or it is a preview copy of their own change)."""
         if not isinstance(entity_id, int) or isinstance(entity_id, bool):
             raise ServiceError(400, "entityId must be a number.")
         if entity_type == "dashboard":
@@ -356,8 +378,8 @@ class Service:
             m.publish_dashboard(entity_id)
             return m.sign_token("dashboard", entity_id)
         if entity_type == "question":
-            if ("chart", entity_id) not in self.store.pending_drafts(user_id) and not self.context(user_id).owns_chart(
-                entity_id
+            if ("chart", entity_id) not in self.store.pending_drafts(user_id) and not self._ask(
+                lambda: self.access.can_read_card(user_id, entity_id)
             ):
                 raise ServiceError(403, "You do not have access to that chart.")
             return m.sign_token("question", entity_id)
@@ -596,6 +618,15 @@ class Service:
     def _start_preview(self, user_id: int, dashboard_id: int, p: Proposal, request_text: str) -> Proposal:
         p["request_text"] = request_text
         p["created_at"] = time.time()
+        self._require_for(user_id, p)
+        if p.get("kind") in NEW_DASHBOARD_KINDS and self.require_dashboard(user_id, dashboard_id) != "write":
+            # they may only view the dashboard it starts from: the new one goes into their own collection
+            home = self._ask(lambda: self.access.home_collection(user_id))
+            if home is None:
+                raise ServiceError(
+                    403, "You may only view this dashboard and have no collection of your own to put a copy in."
+                )
+            p["collection_id"] = home
         try:
             if p.get("kind") == "bundle":
                 bundles.preview_bundle(p, self._refresh(user_id))
@@ -660,6 +691,7 @@ class Service:
 
     def approve(self, user_id: int, proposal_id: str) -> Proposal:
         p = self._mine(user_id, proposal_id, {"pending"})
+        self._require_for(user_id, p)  # still allowed now (Metabase may have changed it since the preview)
         self._claim(p, "pending", APPROVING)  # a second click, another tab or the cleanup now gets a 409
         backup = lambda name, state: self.store.save_backup(p["id"], name, state)  # noqa: E731
         try:
@@ -679,8 +711,8 @@ class Service:
         if out["status"] == "stale":
             self._close(p, "stale", claimed=True)
             raise ServiceError(409, out["message"])
-        if p.get("kind") in NEW_DASHBOARD_KINDS:  # the new dashboard now belongs to this user
-            self.store.add_dashboard(user_id, p["new_dashboard_id"], p["new_title"])
+        if p.get("kind") in NEW_DASHBOARD_KINDS:  # in a collection the user may add to: theirs to change
+            self.access.created(user_id, p["new_dashboard_id"], p["new_title"])
             # its chat starts with what was built, so the assistant there knows (and never claims it was "already there")
             self.store.add_message(
                 user_id, p["new_dashboard_id"], "assistant",
@@ -703,6 +735,8 @@ class Service:
 
     def undo(self, user_id: int, proposal_id: str) -> Proposal:
         p = self._mine(user_id, proposal_id, {"applied"})
+        if p.get("kind") not in NEW_DASHBOARD_KINDS:  # a made dashboard: Metabase checks its own collection
+            self._require_for(user_id, p)
         self._claim(p, "applied", UNDOING)
         try:
             self._undo(user_id, p)
@@ -770,8 +804,6 @@ class Service:
         except m.MetabaseError as e:
             log.error("undo failed proposal=%s: %s", p["id"], e)
             raise ServiceError(502, f"Could not undo: {e}")
-        if p.get("kind") in NEW_DASHBOARD_KINDS:
-            self.store.remove_dashboard(user_id, p["new_dashboard_id"])
         p["decided_at"] = time.time()
         self.store.update_proposal(p)
         self.store.audit("undone", user_id, p["dashboard_id"], p["id"])
@@ -922,14 +954,15 @@ class Service:
             tracing.score(self.store.trace_ref(trace_id=trace_id), "user_feedback", label, score, note)
 
     def is_admin(self, user: JsonDict) -> bool:
-        admins = {u.strip() for u in (os.environ.get("ADMIN_USERS") or "").split(",") if u.strip()}
-        return user.get("username") in admins
+        """Metabase admins, and the emails in ADMIN_USERS (.env)."""
+        admins = {u.strip().lower() for u in (os.environ.get("ADMIN_USERS") or "").split(",") if u.strip()}
+        return bool(user.get("is_superuser")) or str(user.get("username") or "").lower() in admins
 
     def metrics(self, user: JsonDict, days: int = 30) -> JsonDict:
         """Quality, safety, cost and speed of the assistant (app/services/metrics.py says what each number means):
         totals, then split by change type, prompt version, model, day and user."""
         if not self.is_admin(user):
-            raise ServiceError(403, "Only admins (ADMIN_USERS in .env) can see usage.")
+            raise ServiceError(403, "Only admins (Metabase admins, or ADMIN_USERS in .env) can see usage.")
         days = max(1, min(int(days), 365))
         rows = self.store.traces_since(days * DAY)
         for r in rows:  # older traces have no saved cost: price them from their tokens

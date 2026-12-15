@@ -70,6 +70,11 @@ def discard_draft(p: Proposal) -> None:
     """Delete whatever preview copies this proposal made (draft dashboard, copied chart, copied dashboard).
     Never raises: it often runs right after a live change was applied, and that change must still be saved (with
     its Undo). A copy that cannot be deleted is logged."""
+    with m.as_app():  # the app's own copies: cleaning up never depends on the user's access
+        _discard(p)
+
+
+def _discard(p: Proposal) -> None:
     kind, errors = p.get("kind"), []
     if p.get("draft_id"):
         try:

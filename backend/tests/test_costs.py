@@ -110,7 +110,7 @@ def test_thumbs_on_your_own_replies_only(svc, store, sales, alice, gemini):
     assert (t["feedback"], t["feedback_note"]) == (1, None)
     svc.feedback(alice, tid, 0, None)
     assert store.traces(1)[0]["feedback"] is None
-    other = store.create_user("eve", "x")
+    other = store.sign_in_user(105, "eve@example.test")["id"]
     with pytest.raises(ServiceError) as e:
         svc.feedback(other, tid, 1, None)
     assert e.value.status == 404
@@ -134,13 +134,13 @@ def test_metrics_for_admins_compare_prompt_versions_models_days_and_users(
     with pytest.raises(ServiceError) as e:
         svc.metrics(user)
     assert e.value.status == 403
-    monkeypatch.setenv("ADMIN_USERS", "bob, alice")
+    monkeypatch.setenv("ADMIN_USERS", "bob@example.test, Alice@example.test")
     m = svc.metrics(user, days=7)
     T = m["total"]
     assert T["chats"] == 3 and T["thumbs_down"] == 1 and T["good_pct"] == 0.0
     assert T["cost_usd"] == pytest.approx(0.00442 + 0.00085 + 0.30, abs=1e-4)  # the old one is priced from its tokens
     assert T["cache_hit_pct"] == round(100 * 4_000 / 1_012_000, 1)
-    assert [r["key"] for r in m["by_user"]] == ["alice"] and len(m["by_day"]) == 1
+    assert [r["key"] for r in m["by_user"]] == ["alice@example.test"] and len(m["by_day"]) == 1
     assert {r["key"] for r in m["by_model"]} == {"gemini-3.5-flash-lite (default)"}
     assert contexts.prompt_version(contexts.current()) in {r["key"] for r in m["by_prompt_version"]}
     assert m["bad_replies"][0]["note"] == "too slow" and m["today"]["user_budget_usd"] == 0.5

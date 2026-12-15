@@ -154,7 +154,7 @@ def approve_new_chart(p: Proposal, backup: BackupFn = no_backup) -> JsonDict:
 # ---------------------------------------------------------------- a whole new dashboard
 def preview_new_dashboard(p: Proposal) -> JsonDict:
     live = m.get_dashboard(p["dashboard_id"])
-    collection_id = live.get("collection_id")
+    collection_id = p.get("collection_id") or live.get("collection_id")
     made: list[int] = []
     try:
         dash = m.mb("POST", "/api/dashboard", json={"name": p["new_title"], "collection_id": collection_id})

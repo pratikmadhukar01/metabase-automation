@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import Select, and_, create_engine, delete, event, func, insert, inspect, select, update
+from sqlalchemy import Select, create_engine, delete, event, func, insert, inspect, select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.sql import Executable
@@ -27,11 +27,11 @@ from app.db.tables import (
     chat_messages,
     dashboard_ideas,
     rate_events,
-    user_dashboards,
     users,
 )
 
 PROPOSAL_FIELDS = (
+    "collection_id",  # where a new or copied dashboard goes (the user's own collection when they may only view)
     "next_steps",  # suggestions Gemini gave with this change; shown once it is approved
     "old",
     "new",
@@ -131,14 +131,28 @@ class Store:
         with self.engine.begin() as c:
             return c.execute(stmt)
 
-    # ---- users and ownership ----
-    def create_user(self, username: str, password_hash: str) -> int:
-        return self._write(
-            insert(users).values(username=username, password_hash=password_hash, created_at=_dt())
-        ).inserted_primary_key[0]
-
-    def set_password(self, user_id: int, password_hash: str) -> None:
-        self._write(update(users).where(users.c.id == user_id).values(password_hash=password_hash))
+    # ---- users (Metabase users who signed in here) ----
+    def sign_in_user(self, metabase_user_id: int, email: str) -> JsonDict:
+        """The app's row for this Metabase user: made at their first sign-in, email kept up to date."""
+        email = email.strip().lower()[:255]
+        with self.engine.begin() as c:
+            row = c.execute(select(users).where(users.c.metabase_user_id == metabase_user_id)).first()
+            other = c.execute(
+                select(users.c.id).where(users.c.username == email, users.c.metabase_user_id.is_distinct_from(
+                    metabase_user_id))
+            ).first()  # fmt: skip
+            if other is not None:  # an older account with this email (re-created in Metabase): kept, but set aside
+                c.execute(
+                    update(users).where(users.c.id == other.id).values(username=f"{email}#old{other.id}", disabled=True)
+                )
+            if row is None:
+                c.execute(insert(users).values(username=email, metabase_user_id=metabase_user_id, created_at=_dt()))
+            elif row.username != email:
+                c.execute(update(users).where(users.c.id == row.id).values(username=email))
+            found = c.execute(select(users).where(users.c.metabase_user_id == metabase_user_id)).first()
+        user = self._user(found)
+        assert user is not None
+        return user
 
     def set_disabled(self, user_id: int, disabled: bool = True) -> None:
         self._write(update(users).where(users.c.id == user_id).values(disabled=disabled))
@@ -146,48 +160,8 @@ class Store:
     def _user(self, row: Any) -> JsonDict | None:
         return dict(row._mapping, created_at=_secs(row.created_at)) if row else None
 
-    def get_user_by_name(self, username: str) -> JsonDict | None:
-        return self._user(self._one(select(users).where(users.c.username == username)))
-
     def get_user(self, user_id: int) -> JsonDict | None:
         return self._user(self._one(select(users).where(users.c.id == user_id)))
-
-    def add_dashboard(self, user_id: int, dashboard_id: int, name: str) -> None:
-        key = and_(user_dashboards.c.user_id == user_id, user_dashboards.c.metabase_dashboard_id == dashboard_id)
-        with self.engine.begin() as c:
-            if c.execute(select(user_dashboards.c.name).where(key)).first():
-                c.execute(update(user_dashboards).where(key).values(name=name))
-            else:
-                c.execute(
-                    insert(user_dashboards).values(
-                        user_id=user_id, metabase_dashboard_id=dashboard_id, name=name, created_at=_dt()
-                    )
-                )
-
-    def user_dashboards(self, user_id: int) -> list[JsonDict]:
-        rows = self._all(
-            select(user_dashboards.c.metabase_dashboard_id.label("id"), user_dashboards.c.name)
-            .where(user_dashboards.c.user_id == user_id)
-            .order_by(user_dashboards.c.name)
-        )
-        return [dict(r._mapping) for r in rows]
-
-    def owns_dashboard(self, user_id: int, dashboard_id: int) -> bool:
-        return (
-            self._one(
-                select(user_dashboards.c.user_id).where(
-                    user_dashboards.c.user_id == user_id, user_dashboards.c.metabase_dashboard_id == dashboard_id
-                )
-            )
-            is not None
-        )
-
-    def remove_dashboard(self, user_id: int, dashboard_id: int) -> None:
-        self._write(
-            delete(user_dashboards).where(
-                user_dashboards.c.user_id == user_id, user_dashboards.c.metabase_dashboard_id == dashboard_id
-            )
-        )
 
     # ---- proposals ----
     def save_proposal(self, p: Proposal) -> None:

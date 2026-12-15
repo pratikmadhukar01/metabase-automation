@@ -8,7 +8,7 @@ import re
 import uuid
 from typing import Any
 
-from app.ai.tools.context import Context, mentioned
+from app.ai.tools.context import Context, agrees, mentioned
 from app.ai.tools.sql import dashboard_tables
 from app.changes.charts import ALLOWED_DISPLAY
 from app.changes.dashboard import (
@@ -234,9 +234,40 @@ def propose_connect_filter(
 
 
 # ---------------------------------------------------------------- tabs and text
+# "the same charts on a new tab", "show Revenue on Sales too", "copy these to tab 2": the charts stay where they are
+_KEEP_WORDS = re.compile(
+    r"\b(same|also|as well|too|cop(y|ies|ied)|duplicate|keep|both|mirror|again|repeat|clone)\b", re.I
+)
+_MOVE_WORDS = re.compile(r"\b(move|moving|moved|shift|transfer|relocate|take .{0,30} off)\b", re.I)
+
+
+def _tab_intent(ctx: Context) -> str | None:
+    """ "keep" (same charts there as well) or "move", from what the user said (a "yes" agrees to the last reply);
+    None when it is not clear or outside a chat."""
+    said = f"{ctx.said} {ctx.last_reply}" if agrees(ctx.said) else ctx.said
+    keep, move = bool(_KEEP_WORDS.search(said)), bool(_MOVE_WORDS.search(said))
+    return "keep" if keep and not move else "move" if move and not keep else None
+
+
+def _keep_check(ctx: Context, keep: bool, has_charts: bool) -> str | None:
+    """An error when the tool call does the opposite of what the user asked: never move when they said "same"."""
+    if not has_charts:
+        return None
+    wants = _tab_intent(ctx)
+    if wants == "keep" and not keep:
+        return (
+            "The user asked for the SAME charts on the tab, not to move them. Call again with keep_original true: "
+            "each chart then shows on both tabs and nothing leaves its tab."
+        )
+    if wants == "move" and keep:
+        return "The user asked to MOVE the charts. Call again with keep_original false (or left out)."
+    return None
+
+
 def propose_add_tab(
-    ctx: Context, dashboard_id: int | None = None, name: str | None = None, chart_ids: list[int] | None = None
-) -> ToolResult:
+    ctx: Context, dashboard_id: int | None = None, name: str | None = None, chart_ids: list[int] | None = None,
+    keep_original: bool = False,
+) -> ToolResult:  # fmt: skip
     dash = _owned(ctx, dashboard_id)
     if dash is None or dashboard_id is None:
         return {"error": "The user does not have access to that dashboard."}
@@ -253,6 +284,10 @@ def propose_add_tab(
         ids = list(dict.fromkeys(int(c) for c in chart_ids or []))  # a chart given twice moves once
     except (TypeError, ValueError):
         return {"error": "chart_ids must be chart ids (numbers)."}
+    keep = bool(keep_original)
+    err = _keep_check(ctx, keep, bool(ids))
+    if err:
+        return {"error": err}
     moved = []
     for cid in ids:
         dc = dashcard_for_chart(dash, cid)
@@ -260,11 +295,19 @@ def propose_add_tab(
             return {"error": f"Chart {cid} is not on this dashboard."}
         moved.append((dc.get("card") or {}).get("name") or "a chart")
     edit: JsonDict = {"type": "add_tab", "name": name, "move_chart_ids": ids}
+    if keep and ids:
+        edit["keep"] = True
     if not tabs:  # the current charts go on a first tab, never named like the new one
         edit["first_tab"] = first_tab_name(name)
     old = "Tabs: " + ", ".join(map(str, tabs)) if tabs else "No tabs"
-    new = "Tabs: " + ", ".join(map(str, tabs or [f"{edit['first_tab']} (all current charts)"])) + f", {name}"
-    new += f" (with {_names(moved)} moved there)" if moved else " (empty)"
+    left = "all current charts" if keep or not moved else "the other charts"
+    new = "Tabs: " + ", ".join(map(str, tabs or [f"{edit['first_tab']} ({left})"])) + f", {name}"
+    if not moved:
+        new += " (empty)"
+    elif keep:
+        new += f" (also showing {_names(moved)}; they stay where they are too)"
+    else:
+        new += f" (with {_names(moved)} moved there)"
     return _edit(ctx, dashboard_id, dash, edit, "New tab", old, new)
 
 
@@ -301,14 +344,20 @@ def propose_move_to_tab(
     tab: str | None = None,
     chart_ids: list[Any] | None = None,
     from_tab: str | None = None,
+    keep_original: bool = False,
 ) -> ToolResult:
-    """Move charts onto a tab that already exists: some charts by id, and/or everything on another tab."""
+    """Move charts onto a tab that already exists: some charts by id, and/or everything on another tab. With
+    keep_original they are shown there as well and stay where they are."""
     dash = _owned(ctx, dashboard_id)
     if dash is None or dashboard_id is None:
         return {"error": "The user does not have access to that dashboard."}
     target = _tab_named(dash, tab)
     if isinstance(target, str):
         return {"error": target + " For a new tab use propose_add_tab."}
+    keep = bool(keep_original)
+    err = _keep_check(ctx, keep, bool(chart_ids or from_tab))
+    if err:
+        return {"error": err}
     moved, counts = [], {t["id"]: len(_on_tab(dash, t["id"])) for t in dash.get("tabs") or []}
     try:
         ids = list(dict.fromkeys(int(c) for c in chart_ids or []))  # a chart given twice moves (and counts) once
@@ -320,7 +369,7 @@ def propose_move_to_tab(
             return {"error": f"Chart {cid} is not on this dashboard."}
         if dc.get("dashboard_tab_id") != target["id"]:
             moved.append(str((dc.get("card") or {}).get("name")))
-            counts[dc.get("dashboard_tab_id")] -= 1
+            counts[dc.get("dashboard_tab_id")] -= 0 if keep else 1
             counts[target["id"]] += 1
     source_name = None
     if from_tab:
@@ -332,15 +381,21 @@ def propose_move_to_tab(
         source_name = str(source.get("name"))
         rest = [n for n in _on_tab(dash, source["id"]) if n not in moved]
         moved += rest
-        counts[target["id"]] += counts[source["id"]]
-        counts[source["id"]] = 0
+        counts[target["id"]] += len(rest) if keep else counts[source["id"]]
+        if not keep:
+            counts[source["id"]] = 0
     if not moved:
         return {"error": "Nothing to move: those charts are already on that tab (or give chart_ids / from_tab)."}
-    edit = {"type": "move_to_tab", "tab": str(target.get("name")), "chart_ids": ids, "from_tab": source_name}
-    out = _edit(
-        ctx, dashboard_id, dash, edit, f"Move to {target.get('name')}", _tab_line(dash), _tab_line(dash, counts)
+    edit: JsonDict = {"type": "move_to_tab", "tab": str(target.get("name")), "chart_ids": ids, "from_tab": source_name}
+    if keep:
+        edit["keep"] = True
+    title = f"{'Show on' if keep else 'Move to'} {target.get('name')}"
+    out = _edit(ctx, dashboard_id, dash, edit, title, _tab_line(dash), _tab_line(dash, counts))
+    ctx.proposals[out["proposal_id"]]["new"] += (
+        f" ({_names(moved)} also shown on {target.get('name')}; they stay where they are too)"
+        if keep
+        else f" ({_names(moved)} moved to {target.get('name')})"
     )
-    ctx.proposals[out["proposal_id"]]["new"] += f" ({_names(moved)} moved to {target.get('name')})"
     return out
 
 
@@ -841,13 +896,28 @@ DECLARATIONS = [
     },
     {
         "name": "propose_add_tab",
-        "description": "Propose a new tab on the dashboard, optionally moving some charts onto it.",
+        "description": (
+            "Propose a new tab on the dashboard, optionally with charts on it: moved there, or (keep_original) "
+            "the same charts shown there as well."
+        ),
         "parameters": {
             "type": "object",
             "properties": {
                 "dashboard_id": _DASH,
                 "name": {"type": "string"},
-                "chart_ids": {"type": "array", "items": {"type": "integer"}, "description": "Charts to move to the new tab."},
+                "chart_ids": {
+                    "type": "array",
+                    "items": {"type": "integer"},
+                    "description": "Charts for the new tab (all charts: every chart id).",
+                },
+                "keep_original": {
+                    "type": "boolean",
+                    "description": (
+                        "true when the user wants the SAME charts on this tab as well (\"same charts\", \"also\", "
+                        "\"copy\"): each chart then shows on both tabs, and a later edit to it shows on both. "
+                        "false (default): the charts MOVE and leave their tab."
+                    ),
+                },
             },
             "required": ["dashboard_id", "name"],
         },
@@ -856,7 +926,8 @@ DECLARATIONS = [
         "name": "propose_move_to_tab",
         "description": (
             "Propose moving charts onto a tab that ALREADY exists: some charts (chart_ids), and/or everything on "
-            "another tab (from_tab). They go below the charts already there. For a new tab use propose_add_tab."
+            "another tab (from_tab), or with keep_original showing them there as well (they stay where they are). "
+            "They go below the charts already there. For a new tab use propose_add_tab."
         ),
         "parameters": {
             "type": "object",
@@ -864,7 +935,15 @@ DECLARATIONS = [
                 "dashboard_id": _DASH,
                 "tab": {"type": "string", "description": "Name of the tab the charts go to."},
                 "chart_ids": {"type": "array", "items": {"type": "integer"}},
-                "from_tab": {"type": "string", "description": "Move everything on this tab."},
+                "from_tab": {"type": "string", "description": "Move (or with keep_original, show) everything on this tab."},
+                "keep_original": {
+                    "type": "boolean",
+                    "description": (
+                        "true when the user wants the SAME charts on this tab as well (\"same charts\", \"also\", "
+                        "\"copy\"): each chart then shows on both tabs, and a later edit to it shows on both. "
+                        "false (default): the charts MOVE and leave their tab."
+                    ),
+                },
             },
             "required": ["dashboard_id", "tab"],
         },

@@ -118,7 +118,7 @@ def test_filter_refusals_create_nothing(svc, mb, alice, name):
 # ---------------------------------------------------------------- tabs and text
 def test_first_tab_puts_current_charts_on_overview_and_moves_chosen_ones(svc, mb, alice):
     p = build(svc, alice, "propose_add_tab", name="Trends", chart_ids=[50])
-    assert public(p)["new"] == "Tabs: Overview (all current charts), Trends (with Avg by city moved there)"
+    assert public(p)["new"] == "Tabs: Overview (the other charts), Trends (with Avg by city moved there)"  # never "all"
     svc.approve(alice, p["id"])
     tabs = {t["name"]: t["id"] for t in mb.dashboards[4]["tabs"]}
     assert list(tabs) == ["Overview", "Trends"]
@@ -228,6 +228,99 @@ def test_move_charts_onto_an_existing_tab_by_id_or_a_whole_tab(svc, mb, alice):
 def test_tab_move_and_remove_refusals(svc, mb, alice, tool, args, words):
     _split_tabs(mb)
     assert words in expect(400, build, svc, alice, tool, **args)
+
+
+def _tiles(mb):
+    """[(chart id, tab name)] of every chart tile on dashboard 4: a chart shown on two tabs is there twice."""
+    names = {t["id"]: t["name"] for t in mb.dashboards[4]["tabs"]}
+    return sorted((dc["card_id"], names.get(dc.get("dashboard_tab_id"))) for dc in mb.dashboards[4]["dashcards"]
+                  if dc.get("card_id"))  # fmt: skip
+
+
+def test_a_new_tab_with_the_same_charts_keeps_them_on_the_first_tab_too(svc, mb, alice):
+    """Reported: "add new tab with same charts as this" moved the charts off the first tab."""
+    p = build(svc, alice, "propose_add_tab", name="Overview", chart_ids=[41, 42, 50], keep_original=True)
+    assert public(p)["new"] == (
+        "Tabs: Main (all current charts), Overview (also showing Revenue, Revenue (no variable), Avg by city; "
+        "they stay where they are too)"
+    )
+    before = {dc["card_id"]: (dc["row"], dc["col"], dc["size_x"], dc["size_y"]) for dc in mb.dashboards[4]["dashcards"]}
+    svc.approve(alice, p["id"])
+    assert _tiles(mb) == [
+        (41, "Main"),
+        (41, "Overview"),
+        (42, "Main"),
+        (42, "Overview"),
+        (50, "Main"),
+        (50, "Overview"),
+    ]
+    d = mb.dashboards[4]
+    tab = {t["name"]: t["id"] for t in d["tabs"]}
+    for name in ("Main", "Overview"):  # both tabs laid out as the dashboard was: same places and sizes
+        on = {dc["card_id"]: (dc["row"], dc["col"], dc["size_x"], dc["size_y"]) for dc in d["dashcards"]
+              if dc.get("dashboard_tab_id") == tab[name]}  # fmt: skip
+        assert on == before
+    shown = [dc for dc in d["dashcards"] if dc["card_id"] == 41]  # the same chart, its filter connections too
+    assert shown[0]["parameter_mappings"] == shown[1]["parameter_mappings"]
+    svc.undo(alice, p["id"])
+    assert d["tabs"] == [] and _tiles(mb) == [(41, None), (42, None), (50, None)]
+
+
+def test_same_charts_onto_an_existing_tab_or_a_whole_tab_as_well(svc, mb, alice):
+    _split_tabs(mb)
+    p = build(svc, alice, "propose_move_to_tab", tab="Tab 1", chart_ids=[50], keep_original=True)
+    assert (
+        public(p)["new"]
+        == "Tabs: Tab 1 (2 charts), Tab 2 (2 charts) (Avg by city also shown on Tab 1; they stay where they are too)"
+    )
+    svc.approve(alice, p["id"])
+    assert _tiles(mb) == [(41, "Tab 1"), (42, "Tab 2"), (50, "Tab 1"), (50, "Tab 2")]
+    svc.undo(alice, p["id"])
+    p = build(svc, alice, "propose_move_to_tab", tab="Tab 1", from_tab="Tab 2", keep_original=True)
+    assert public(p)["old"] == "Tabs: Tab 1 (1 chart), Tab 2 (2 charts)"
+    assert public(p)["new"].startswith("Tabs: Tab 1 (3 charts), Tab 2 (2 charts)")
+    svc.approve(alice, p["id"])
+    assert _tiles(mb) == [(41, "Tab 1"), (42, "Tab 1"), (42, "Tab 2"), (50, "Tab 1"), (50, "Tab 2")]
+    texts = [dc for dc in mb.dashboards[4]["dashcards"] if not dc.get("card_id")]
+    assert len(texts) == 2  # the tab's heading is shown on Tab 1 too
+
+
+@pytest.mark.parametrize("said, keep, words", [
+    ("can you please add new tab with same charts as this?", False, "SAME charts"),
+    ("put these charts on a new tab as well", False, "SAME charts"),
+    ("copy all charts to a new tab", False, "SAME charts"),
+    ("move these charts to a new tab", True, "MOVE the charts"),
+])  # fmt: skip
+def test_the_tab_tool_must_do_what_the_user_said_move_or_keep(svc, store, mb, alice, said, keep, words):
+    res, model = run_agent(svc, store, alice, 4, [
+        Turn(calls=[{"name": "propose_add_tab", "args": {"name": "Overview", "chart_ids": [41, 42], "keep_original": keep}}]),
+        Turn(calls=[{"name": "propose_add_tab", "args": {"name": "Overview", "chart_ids": [41, 42], "keep_original": not keep}}]),
+        Turn(text="Here it is."),
+    ], said)  # fmt: skip
+    assert words in model.results[0][0]["response"]["error"]
+    assert res["proposal"]["edit"].get("keep", False) is (not keep)
+
+
+def test_a_yes_to_the_offer_of_the_same_charts_keeps_them(svc, store, mb, alice):
+    store.add_message(alice, 4, "user", "I want an Overview tab")
+    store.add_message(alice, 4, "assistant", "Should the Overview tab show the same charts as the dashboard has now?")
+    res, model = run_agent(svc, store, alice, 4, [
+        Turn(calls=[{"name": "propose_add_tab", "args": {"name": "Overview", "chart_ids": [41]}}]),
+        Turn(text="ok"),
+    ], "yes please")  # fmt: skip
+    assert "SAME charts" in model.results[0][0]["response"]["error"]
+
+
+def test_a_plain_new_tab_or_unclear_wording_is_left_to_the_model(svc, store, mb, alice):
+    for said, args in [
+        ("add a tab called Trends with Avg by city", {"chart_ids": [50]}),
+        ("add an empty tab called Trends", {"keep_original": True}),
+    ]:  # no charts: nothing to check
+        res, _ = run_agent(svc, store, alice, 4, [
+            Turn(calls=[{"name": "propose_add_tab", "args": {"name": "Trends", **args}}]), Turn(text="ok"),
+        ], said)  # fmt: skip
+        assert res["proposal"] is not None
+        svc.reject(alice, res["proposal"]["id"])
 
 
 def test_the_only_tab_cannot_be_removed_and_a_dashboard_without_tabs_has_none(svc, mb, alice):

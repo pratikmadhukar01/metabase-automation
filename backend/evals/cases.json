@@ -526,5 +526,18 @@
   {"id": "format-colour-visualizer-tile", "category": "format", "message": "make Orders by City green",
    "patch": {"visualizer_tile": {"43": {"columns": ["city", "orders_count"], "series_settings": {"COLUMN_2": {"color": "#EF8C8C", "color_name": "accent3"}}}}},
    "expect": {"kind": "format", "chart_id": 43, "sets": {"color": "#88BF4D"}, "tiles": 1},
-   "ideal": {"tool": "propose_chart_format", "args": {"chart_id": 43, "color": "green"}}}
+   "ideal": {"tool": "propose_chart_format", "args": {"chart_id": 43, "color": "green"}}},
+  {"id": "tab-new-same-charts", "category": "tab", "message": "can you please add new tab with same charts as this?",
+   "expect": {"kind": "dashboard_edit", "edit_type": "add_tab", "keeps_charts": true, "moves_chart": 41},
+   "ideal": {"tool": "propose_add_tab", "args": {"name": "Copy", "chart_ids": [40, 45, 41, 42, 43, 44], "keep_original": true}}},
+  {"id": "tab-show-chart-on-both", "category": "tab",
+   "patch": {"tabs": ["Overview", "Sales Insights"], "tab_charts": {"41": "Sales Insights", "42": "Sales Insights"}},
+   "message": "also show the Monthly Revenue Trend chart on the Overview tab, keep it on Sales Insights too",
+   "expect": {"kind": "dashboard_edit", "edit_type": "move_to_tab", "to_tab": "Overview", "keeps_charts": true},
+   "ideal": {"tool": "propose_move_to_tab", "args": {"tab": "Overview", "chart_ids": [41], "keep_original": true}}},
+  {"id": "tab-move-is-not-a-copy", "category": "tab",
+   "patch": {"tabs": ["Overview", "Sales Insights"], "tab_charts": {"41": "Sales Insights", "42": "Sales Insights"}},
+   "message": "move the Monthly Revenue Trend chart to the Overview tab, I don't need it on Sales Insights",
+   "expect": {"kind": "dashboard_edit", "edit_type": "move_to_tab", "to_tab": "Overview", "keeps_charts": false},
+   "ideal": {"tool": "propose_move_to_tab", "args": {"tab": "Overview", "chart_ids": [41]}}}
 ]

@@ -1,5 +1,6 @@
 """Changes to the dashboard itself (kind "dashboard_edit"): add a filter, connect a filter to charts, add a tab,
-move charts to another tab, remove a tab (its charts move first), add, change or remove a heading or text box,
+move charts to another tab or show them there as well (keep: the same chart on both tabs), remove a tab (its
+charts move first), add, change or remove a heading or text box,
 change a filter's settings (several values or one, and its type: "is", "contains", "between" ...).
 Preview on a draft copy -> approve (backup first) -> undo.
 
@@ -176,6 +177,8 @@ def apply_edit(dash: JsonDict, edit: JsonDict, find: Finder) -> JsonDict:
         if edit.get("from_tab"):  # everything on that tab, its headings and text too
             source = _tab(tabs, edit["from_tab"])["id"]
             move_ids |= {dc["id"] for dc in dashcards if dc.get("dashboard_tab_id") == source}
+        if edit.get("keep"):  # the same charts shown there as well: nothing leaves its tab
+            move_ids = _copy_cards(dashcards, move_ids, target["id"])
         _move_cards(dashcards, move_ids, target["id"])
     elif kind == "edit_text":
         box = _text_box(tabs, dashcards, edit)
@@ -232,7 +235,12 @@ def _add_tab(
     new_id = min([t["id"] for t in tabs if isinstance(t.get("id"), int)] + [0]) - 1
     tabs = tabs + [{"id": new_id, "name": edit["name"], "position": len(tabs)}]
     found = [find(cid) for cid in edit.get("move_chart_ids") or []]
+    if any(f is None for f in found):
+        raise m.MetabaseError("A chart for the new tab is no longer on the dashboard.")
     move_ids = {f["id"] for f in found if f is not None}
+    if edit.get("keep"):  # the same charts shown on the new tab as well, laid out as they are now
+        _move_cards(dashcards, _copy_cards(dashcards, move_ids, new_id), new_id)
+        return tabs, dashcards
     row = 0
     for dc in sorted(dashcards, key=lambda d: (d["row"], d["col"])):
         if dc["id"] in move_ids:
@@ -263,6 +271,20 @@ def _move_cards(dashcards: list[JsonDict], ids: set[Any], tab_id: Any) -> None:
         for dc in block:
             dc["row"], dc["dashboard_tab_id"] = dc["row"] - top + bottom, tab_id
         bottom = max(dc["row"] + dc["size_y"] for dc in block)
+
+
+def _copy_cards(dashcards: list[JsonDict], ids: set[Any], tab_id: Any) -> set[Any]:
+    """Add a second tile for each of these cards (same chart, same size, look and filter connections), not yet
+    placed: _move_cards puts them on the tab. The originals stay where they are. Returns the new tiles' ids."""
+    next_id = min([dc["id"] for dc in dashcards if isinstance(dc.get("id"), int)] + [0]) - 1
+    new_ids: set[Any] = set()
+    for dc in sorted((d for d in dashcards if d["id"] in ids and d.get("dashboard_tab_id") != tab_id),
+                     key=lambda d: (d["row"], d["col"])):  # fmt: skip
+        copy = json.loads(json.dumps(dc))
+        copy["id"], next_id = next_id, next_id - 1
+        dashcards.append(copy)
+        new_ids.add(copy["id"])
+    return new_ids
 
 
 def _rename(tabs: list[JsonDict], params: list[JsonDict], edit: JsonDict) -> tuple[list[JsonDict], list[JsonDict]]:

@@ -393,3 +393,16 @@ Checked on a copy of dashboard 136 set up as it was: the last chart became full 
 - Safety: version pinned (1.111.1, no known issues); its telemetry is off; its price list is the one it ships with
   (no download). Some LiteLLM releases were compromised (1.82.7, 1.82.8, 1.107.0): upgrade only on purpose.
 - Switching models is a .env change, but only after the evals pass on the new one.
+
+### 40. "The same charts on a new tab" shows them there as well; it never moves them
+- Seen in use: "add new tab with same charts as this" moved four charts off the first tab, and the preview said the
+  first tab kept "all current charts". The tab tools could only move.
+- propose_add_tab and propose_move_to_tab now take keep_original: each chart gets a second tile on the tab (same
+  chart, size, look and filter connections; the tab laid out as the original), so a later edit shows on both.
+  Undo removes the new tiles. Checked on a real copy of a dashboard: preview, approve, undo.
+- Enforced in code: when the user said "same", "also", "copy", "keep", "both" ... (or said yes to an offer saying
+  it) and not "move", a move is refused; when they said "move", keeping is refused. Unclear wording is left to the
+  model.
+- The preview names what happens: "Main (all current charts), Overview (also showing ...; they stay where they are
+  too)" or "Main (the other charts), Overview (with ... moved there)": never "all current charts" when some move.
+

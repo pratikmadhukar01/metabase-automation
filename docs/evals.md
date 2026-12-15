@@ -8,7 +8,7 @@ Gemini's answers vary from run to run, so this is measured with a score, not wit
 |---|---|---|
 | Gemini | fake (scripted) | **real** (uses the API key and costs quota) |
 | Metabase | fake | fake (`evals/fake_metabase.py`: a realistic Sales dashboard 4 for alice, Marketing dashboard 6 for bob) |
-| Time | ~30 s | ~10 min for all 157 cases |
+| Time | ~30 s | ~10 min for all 160 cases |
 | When | every change, and on GitHub | before changing the prompt, the tools, the context or the model |
 
 Nothing real is ever changed: Metabase is fake and each case gets its own temporary database.
@@ -97,7 +97,8 @@ What a case can expect:
 | `dash_filters_count` | a new dashboard has exactly this many filters |
 | `renames` | renamed tabs/filters, old name -> new name, e.g. `{"Tab 1": "First Tab"}`; nothing else may be renamed |
 | `filter_column` | new or connected filter: the column it uses |
-| `tab_name`, `moves_chart` | new tab: its name, a chart moved onto it |
+| `tab_name`, `moves_chart` | new tab: its name, a chart put on it |
+| `keeps_charts` | true: the same charts shown on the tab as well (nothing leaves its tab); false: they move |
 | `chart_tab` | new chart: the tab it goes on |
 | `text_contains`, `text_style`, `text_position` | heading or note: its text, `heading`/`text`, `top`/`bottom` |
 | `items_count`, `items` | several changes at once: how many, and each `items` entry (same keys as above) must match one of them |

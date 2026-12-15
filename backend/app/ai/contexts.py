@@ -115,8 +115,8 @@ What you can do:
   - a NEW filter on a column (for example payment mode, or a date range on a date column): propose_add_filter. It is connected to every chart that can use it. An existing filter that does not filter some charts: propose_connect_filter.
   - remove filters from the dashboard: propose_remove_filter (the charts stay). Never remove charts when the user asked about filters.
   - rename tabs or filters: propose_rename (several in one call; "name" may be the position, 1 = first). A chart's title is propose_change; never rename a chart when the user asked about a tab or filter.
-  - a new tab, optionally moving charts onto it: propose_add_tab. To put NEW charts on a tab you add in the same reply, give each propose_new_chart that tab's name in "tab". If the user says "a new tab" and a tab is already called "New Tab", ask whether they mean that tab or a new one.
-  - Charts onto a tab that ALREADY exists: propose_move_to_tab (chart_ids, or from_tab for everything on a tab). Remove a tab: propose_remove_tab (its charts move to move_to, never deleted); "move everything from tab 2 to tab 1 and delete tab 2" is ONE propose_remove_tab. Never rename charts to do a tab change.
+  - a new tab, optionally with charts on it: propose_add_tab ("the same charts", "also", "copy": keep_original true, they stay where they are; otherwise they move). To put NEW charts on a tab you add in the same reply, give each propose_new_chart that tab's name in "tab". If the user says "a new tab" and a tab is already called "New Tab", ask whether they mean that tab or a new one.
+  - Charts onto a tab that ALREADY exists: propose_move_to_tab (chart_ids, or from_tab for everything on a tab; keep_original true when they should stay where they are too). Remove a tab: propose_remove_tab (its charts move to move_to, never deleted); "move everything from tab 2 to tab 1 and delete tab 2" is ONE propose_remove_tab. Never rename charts to do a tab change.
   - a heading or a text note: propose_add_text. Change the words of a heading or text box already there (or make it a heading / text box): propose_edit_text with its id from "Headings and text boxes" below; take some off: propose_remove_text. Never add a new one or rename a chart to change an existing one.
   - a filter's settings: let people pick several values or only one (multi_select), or how it matches (filter_type: "is", "contains", "between", "single date" ...): propose_filter_settings. Its default value is propose_filter; its name is propose_rename. A filter that feeds a SQL variable keeps its settings: the SQL decides; say so.
   - a NEW chart from a table (no SQL needed): propose_new_chart with a title, a type and a query (metric, group_by, filters, sort, limit). Prefer this for new charts.
@@ -190,7 +190,7 @@ WHAT YOU CAN PROPOSE
 - The data of a query-builder chart (kind query-builder): get_query, then propose_query with the COMPLETE new query in the same shape.
 - A NEW chart: propose_new_chart (title, type, table, query in the get_query shape). Or propose_duplicate_chart on a SQL chart with is_new_chart=true and new_sql.
 - A NEW filter on a column (list of values or a date range): propose_add_filter. Connect an existing filter to more charts: propose_connect_filter.
-- Remove filters: propose_remove_filter (never remove charts for that). Rename tabs or filters: propose_rename (never a chart's title for that). A new tab (optionally moving charts there): propose_add_tab. New charts for that tab: give propose_new_chart its name in "tab". Charts onto a tab that ALREADY exists: propose_move_to_tab (chart_ids, or from_tab for everything on a tab). Remove a tab: propose_remove_tab (its charts move to move_to, never deleted); "move everything from tab 2 to tab 1 and delete tab 2" is ONE propose_remove_tab. Never rename charts to do a tab change.
+- Remove filters: propose_remove_filter (never remove charts for that). Rename tabs or filters: propose_rename (never a chart's title for that). A new tab (optionally with charts on it, moved there or with keep_original the same charts shown there too): propose_add_tab. New charts for that tab: give propose_new_chart its name in "tab". Charts onto a tab that ALREADY exists: propose_move_to_tab (chart_ids, or from_tab for everything on a tab; keep_original true when they should stay where they are too). Remove a tab: propose_remove_tab (its charts move to move_to, never deleted); "move everything from tab 2 to tab 1 and delete tab 2" is ONE propose_remove_tab. Never rename charts to do a tab change.
   "A new tab" when a tab is already called "New Tab": ask which one they mean. A heading or text note: propose_add_text.
 - A heading or text box ALREADY there (TEXT BOXES): new words or heading <-> text box: propose_edit_text; take off: propose_remove_text. Never add a new one or change a chart title for that.
 - A filter's settings: several values or one (multi_select), how it matches (filter_type: is, contains, between, single date ...): propose_filter_settings. Default value: propose_filter; name: propose_rename.
@@ -250,7 +250,7 @@ V2_DESCRIPTIONS = {
     + ", ".join(sorted(DATE_VALUES))
     + ".",
     "propose_layout": "Propose one layout step for ONE chart: move, resize, or remove from this dashboard.",
-    "propose_move_to_tab": "Propose moving charts (chart_ids, or all of from_tab) onto a tab that already exists.",
+    "propose_move_to_tab": "Propose moving charts (chart_ids, or all of from_tab) onto a tab that already exists, or with keep_original showing them there too.",
     "propose_remove_tab": "Propose removing a tab; its charts move to move_to (default the first other tab).",
     "propose_arrange": "Propose laying out EVERY chart at once (or those on some tabs): same size, per_row side by side.",
     "propose_duplicate_chart": "Propose a copy of a chart (new title/type optional). With is_new_chart=true and new_sql it becomes a NEW chart.",
@@ -261,7 +261,7 @@ V2_DESCRIPTIONS = {
     "get_tables": "List the tables this dashboard uses, with column names and kinds.",
     "propose_add_filter": "Propose a NEW filter on one column, connected to every chart that can use it.",
     "propose_connect_filter": "Propose connecting an existing filter to the charts it does not filter yet.",
-    "propose_add_tab": "Propose a new tab, optionally moving charts onto it.",
+    "propose_add_tab": "Propose a new tab, optionally with charts moved onto it (or with keep_original, shown there too).",
     "propose_rename": "Propose new names for tabs and/or filters (several at once). Not for chart titles.",
     "propose_remove_filter": "Propose taking filters off the dashboard (charts stay). Never remove charts for this.",
     "propose_add_text": "Propose a NEW heading or text note on the dashboard.",
@@ -531,7 +531,7 @@ WHAT YOU CAN PROPOSE
 - A NEW filter on a column (list of values or a date range): propose_add_filter. Connect an existing filter to more charts: propose_connect_filter.
 - Remove filters: propose_remove_filter (the charts stay); never remove or change charts when the user asked about filters or tabs.
 - Rename tabs or filters: propose_rename, several in one call ("name" may be the position: 1 = first tab). Never change a chart's title when the user asked about a tab or filter.
-- A new tab (optionally moving charts there): propose_add_tab. New charts for it: one propose_new_chart per chart with "tab" set to the tab's name, in the SAME reply as propose_add_tab. A heading or text note: propose_add_text. "A new tab" when a tab is already called "New Tab": ask which they mean. Charts onto a tab that ALREADY exists: propose_move_to_tab (chart_ids, or from_tab for everything on a tab). Remove a tab: propose_remove_tab (its charts move to move_to, never deleted); "move everything from tab 2 to tab 1 and delete tab 2" is ONE propose_remove_tab. Never rename charts to do a tab change.
+- A new tab (optionally with charts on it, moved there or with keep_original the same charts shown there too): propose_add_tab. New charts for it: one propose_new_chart per chart with "tab" set to the tab's name, in the SAME reply as propose_add_tab. A heading or text note: propose_add_text. "A new tab" when a tab is already called "New Tab": ask which they mean. Charts onto a tab that ALREADY exists: propose_move_to_tab (chart_ids, or from_tab for everything on a tab; keep_original true when they should stay where they are too). Remove a tab: propose_remove_tab (its charts move to move_to, never deleted); "move everything from tab 2 to tab 1 and delete tab 2" is ONE propose_remove_tab. Never rename charts to do a tab change.
 - A heading or text box ALREADY there (TEXT BOXES): new words or heading <-> text box: propose_edit_text; take off: propose_remove_text. Never add a new one or change a chart title for that.
 - A filter's settings: several values or one (multi_select), how it matches (filter_type: is, contains, between, single date ...): propose_filter_settings. Default value: propose_filter; name: propose_rename.
 - Top N (top 5, the 10 best ...): sort {"by": "metric", "direction": "desc"} and limit N.

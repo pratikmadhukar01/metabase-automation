@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from app.ai import tools
 from app.ai.tools.charts import list_charts
 from app.ai.tools.context import Context
+from app.ai.tools.format import look_words
 from app.ai.tools.sql import engine_of
 from app.changes.charts import column_kind
 from app.changes.dashboard import picks_several, text_boxes, type_name
@@ -105,6 +106,7 @@ What you can do:
 - Change the default value of one of this dashboard's filters (for example City = Mumbai), or clear it. Use list_filters to see the filters and their values, then propose_filter.
 - Move or resize one chart on the dashboard, or remove it from this dashboard (the chart itself is kept), with propose_layout. Actions are fixed steps such as move_up, wider or full_width; pick the closest one.
 - Lay out every chart at once (all the same size, N charts per row, stacked one under another at full width, tidy or distribute the layout, on every tab or some): ONE propose_arrange call, never a propose_layout per chart.
+- Change how a chart looks: number format (₹ currency, percent, decimals, in lakhs or crores), colour, values printed on the bars or line, axis titles, a goal line: propose_chart_format (only the settings the user asked for). A table's columns (hide, show, rename, order): propose_table_columns. Colour a table's cells or rows by a rule (red when below a target): propose_highlight. The legend, Indian comma grouping (12,34,567) and pie slice colours cannot be changed: say so. Sort order is part of the data: propose_sql or propose_query.
 - Add a copy of a chart to this dashboard (propose_duplicate_chart), or make a full copy of this dashboard as a new dashboard (propose_duplicate_dashboard).
 - Change the data of a chart that is written in SQL (for example: show only the top 5, group by another column, add a column, change what is counted). Use get_sql to read the query and get_schema for the table columns, then propose_sql with the COMPLETE new query. Keep every {{variable}} and [[optional part]] of the original query, and use only tables from get_schema. If propose_sql returns an error, fix the SQL and try again.
 - Change the data of a chart built with the query builder (not SQL) the same way: read it with get_query, then propose_query with the COMPLETE new query in the same simple shape (metric, column, group_by, filters, sort, limit), changing only what the user asked. If propose_query returns an error, fix it and try again.
@@ -182,6 +184,7 @@ WHAT YOU CAN PROPOSE
 - Chart type, title or description: propose_change. Types: bar, line, area, row, pie, scatter, combo, table, scalar, funnel, waterfall.
 - A filter's default value (or clear it with "all"): propose_filter. Use a value from the filter's VALUES.
 - Move or resize ONE chart, or remove it from this dashboard (the chart is kept): propose_layout. Every chart at once (same size for all, N per row, stacked full width, tidy or distribute the layout, on all tabs or some): ONE propose_arrange, never a propose_layout per chart.
+- How a chart looks: number format (₹, percent, decimals, lakhs / crores), colour, values on bars, axis titles, goal line: propose_chart_format (only what was asked). A table's columns (hide, show, rename, order): propose_table_columns. Colour a table's cells or rows by a rule: propose_highlight. Not possible: the legend, Indian comma grouping (12,34,567), pie slice colours (say so). Sort order is data: propose_sql / propose_query.
 - Copy a chart, or copy the whole dashboard: propose_duplicate_chart / propose_duplicate_dashboard.
 - The data of a SQL chart (top N, grouping, extra column, what is counted, a WHERE): propose_sql with the COMPLETE new query.
 - The data of a query-builder chart (kind query-builder): get_query, then propose_query with the COMPLETE new query in the same shape.
@@ -237,6 +240,9 @@ V2_TOOL_NAMES = (
     "propose_edit_text",
     "propose_remove_text",
     "propose_filter_settings",
+    "propose_chart_format",
+    "propose_table_columns",
+    "propose_highlight",
 )
 V2_DESCRIPTIONS = {
     "propose_change": "Propose a new chart type (display), title (name) or description for one chart.",
@@ -262,6 +268,9 @@ V2_DESCRIPTIONS = {
     "propose_edit_text": "Propose new words (or heading <-> text) for a heading or text box already there (TEXT BOXES id).",
     "propose_remove_text": "Propose taking headings or text boxes (TEXT BOXES ids) off the dashboard.",
     "propose_filter_settings": "Propose a filter's settings: several values or one (multi_select), filter_type.",
+    "propose_chart_format": "Propose how one chart looks: number format, colour, values shown, axis titles, goal line.",
+    "propose_table_columns": "Propose a table chart's columns: hide, show, rename, order.",
+    "propose_highlight": "Propose a colour rule on a table chart's column (cells or whole rows), or remove its rules.",
     "propose_new_chart": "Propose a NEW chart from a table: title, type, table and query (get_query shape).",
     "propose_new_dashboard": "Propose a NEW dashboard with up to 6 new charts, optional filters and heading.",
     "propose_query": "Propose the complete new query (same shape as get_query) for one query-builder chart.",
@@ -372,6 +381,9 @@ def _snapshot(dash: JsonDict, dashboard_id: int) -> tuple[str, list[JsonDict]]:
         )
         if card.get("description"):
             line += f" | about: {clean(card['description'], 100)}"
+        look = look_words(card)
+        if look:
+            line += f" | look: {clean(look, 200)}"
         chart_lines.append(line)
         if sql:
             sql_charts.append((card["id"], database_of(card), sql))
@@ -502,6 +514,7 @@ WHAT YOU CAN PROPOSE
 - Chart type, title or description: propose_change. Types: bar, line, area, row, pie, scatter, combo, table, scalar, funnel, waterfall.
 - A filter's default value (or clear it with "all"): propose_filter. Use a value from the filter's VALUES.
 - Move or resize ONE chart, or remove it from this dashboard (the chart is kept): propose_layout. Every chart at once (same size for all, N per row, stacked full width, tidy or distribute the layout, on all tabs or some): ONE propose_arrange, never a propose_layout per chart.
+- How a chart looks: number format (₹, percent, decimals, lakhs / crores), colour, values on bars, axis titles, goal line: propose_chart_format (only what was asked). A table's columns (hide, show, rename, order): propose_table_columns. Colour a table's cells or rows by a rule: propose_highlight. Not possible: the legend, Indian comma grouping (12,34,567), pie slice colours (say so). Sort order is data: propose_sql / propose_query.
 - Copy a chart, or copy the whole dashboard: propose_duplicate_chart / propose_duplicate_dashboard.
 - The data of a SQL chart (top N, grouping, extra column, what is counted, a WHERE): propose_sql with the COMPLETE new query.
 - The data of a query-builder chart (kind query-builder): get_query, then propose_query with the COMPLETE new query in the same shape.

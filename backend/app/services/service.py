@@ -3,6 +3,8 @@
 The web layer (app/main.py) only turns requests into calls to this class.
 """
 
+import inspect
+import json
 import logging
 import os
 import time
@@ -15,6 +17,7 @@ from app.ai import ideas as idea_rules
 from app.ai import tools
 from app.changes import bundle as bundles
 from app.changes import dashboard as dashboard_changes
+from app.changes import format as format_changes
 from app.changes import query as query_changes
 from app.changes import removals
 from app.core import pricing, security, tracing
@@ -48,6 +51,7 @@ FIELD_LABEL = {
     "display": "chart type",
     "name": "title",
     "description": "description",
+    "visualization_settings": "look",
     "filter": "dashboard filter",
     "layout": "layout",
     "duplicate": "copy",
@@ -123,7 +127,7 @@ def _public_one(p: Proposal) -> JsonDict:
                 if p.get("kind") in ("duplicate_chart", "duplicate_dashboard", "query", "new_chart", "new_dashboard")
                 else (
                     f'{p.get("chart_name")}: "{p["old"]}" -> "{p["new"]}"'
-                    if p.get("kind") in ("filter", "layout", "dashboard_edit")
+                    if p.get("kind") in ("filter", "layout", "dashboard_edit", "format")
                     else f'{p.get("chart_name") or "Chart " + str(p["chart_id"])}: {label} "{p["old"]}" -> "{p["new"]}"'
                 )
             )
@@ -139,6 +143,8 @@ def _last_of_each(items: list[Proposal]) -> list[Proposal]:
             return (i.get("kind"), i.get("chart_id"), i.get("field"))
         if i.get("kind") == "filter":
             return ("filter", i.get("param_id"))
+        if i.get("kind") == "format":  # the same settings of the same chart
+            return ("format", i.get("chart_id"), json.dumps(sorted(o["path"] for o in i.get("ops") or [])))
         return None
 
     out: list[Proposal] = []
@@ -433,7 +439,10 @@ class Service:
         """Any propose_* tool on the open dashboard (used for the build tools: filters, tabs, text, new charts)."""
         self.require_dashboard(user_id, dashboard_id)
         ctx = self.context(user_id, [dashboard_id])
-        res = tools.run_tool(ctx, tool, dict(args, dashboard_id=dashboard_id))
+        fn = tools.TOOLS.get(tool)
+        takes_dashboard = fn is not None and "dashboard_id" in inspect.signature(fn).parameters
+        # chart tools find the chart within this dashboard (the context holds only this one)
+        res = tools.run_tool(ctx, tool, dict(args, dashboard_id=dashboard_id) if takes_dashboard else dict(args))
         if "error" in res:
             raise ServiceError(400, res["error"])
         return self._start_preview(user_id, dashboard_id, ctx.proposals[res["proposal_id"]], request_text)
@@ -727,6 +736,14 @@ class Service:
                     raise ServiceError(
                         409,
                         "This dashboard was rearranged again after your update, so Undo would overwrite "
+                        "newer edits. Please change it manually.",
+                    )
+                current = p["new"]
+            elif p.get("kind") == "format":
+                if not format_changes.matches(p):
+                    raise ServiceError(
+                        409,
+                        "This chart's look was changed again after your update, so Undo would overwrite "
                         "newer edits. Please change it manually.",
                     )
                 current = p["new"]

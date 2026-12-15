@@ -85,6 +85,8 @@ _TAB_OR_FILTER = re.compile(r"\b(tabs?|filters?)\b", re.I)
 _ABOUT_CHARTS = re.compile(r"\b(charts?|graphs?|titles?|visuals?)\b", re.I)
 
 
+_COLUMN = re.compile(r"\bcolumns?\b", re.I)
+_CHART_WORD = re.compile(r"\b(charts?|graphs?)\b", re.I)
 _TEXT_BOX = re.compile(r"\b(headings?|headers?|text\s*box(es)?|notes?|banners?|subtitles?)\b", re.I)
 
 
@@ -95,7 +97,14 @@ def wrong_kind(ctx: "Context", dashboard_id: int, args: JsonDict) -> str | None:
     if not ctx.said or not (args.get("field") == "name" or removing):
         return None
     chart = ctx.charts_on(dashboard_id).get(int(args["chart_id"])) if str(args.get("chart_id")).isdigit() else None
-    if _ABOUT_CHARTS.search(ctx.said) or (chart and mentioned(chart["name"], ctx.said)):
+    if _COLUMN.search(ctx.said) and not _CHART_WORD.search(ctx.said):  # "rename the Sum column", "column title"
+        return (
+            "The user is talking about a table's columns, not the chart's title. Use propose_table_columns "
+            "(rename, hide, show, order); do not rename or remove the chart."
+        )
+    if chart and mentioned(chart["name"], ctx.said):
+        return None
+    if _ABOUT_CHARTS.search(ctx.said):
         return None
     if _TEXT_BOX.search(ctx.said):
         return (

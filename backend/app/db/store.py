@@ -61,6 +61,7 @@ PROPOSAL_FIELDS = (
     "items",
     "tab_name",
     "fingerprint",
+    "ops",  # a chart's look: each setting it sets or removes (app/changes/format.py)
 )
 
 

@@ -8,7 +8,7 @@ Gemini's answers vary from run to run, so this is measured with a score, not wit
 |---|---|---|
 | Gemini | fake (scripted) | **real** (uses the API key and costs quota) |
 | Metabase | fake | fake (`evals/fake_metabase.py`: a realistic Sales dashboard 4 for alice, Marketing dashboard 6 for bob) |
-| Time | ~30 s | ~9 min for all 108 cases |
+| Time | ~30 s | ~10 min for all 145 cases |
 | When | every change, and on GitHub | before changing the prompt, the tools, the context or the model |
 
 Nothing real is ever changed: Metabase is fake and each case gets its own temporary database.

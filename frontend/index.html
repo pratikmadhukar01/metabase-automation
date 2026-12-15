@@ -411,7 +411,7 @@ function ago(epoch) {
 function kindLabel(p) {
   const k = p.kind || 'chart';
   return { sql: 'Data (SQL)', query: 'Data', filter: 'Filter', layout: 'Layout', duplicate_dashboard: 'New dashboard',
-           new_dashboard: 'New dashboard', new_chart: 'New chart', dashboard_edit: p.chart_name || 'Dashboard',
+           new_dashboard: 'New dashboard', new_chart: 'New chart', dashboard_edit: p.chart_name || 'Dashboard', format: 'Look',
            bundle: (p.items || []).length + ' changes' }[k]
       || (k === 'duplicate_chart' ? (p.new_sql ? 'New chart' : 'Chart copy') : 'Chart');
 }
@@ -795,7 +795,8 @@ function openReview(p) {
   const isDash = DASH_KINDS.includes(p.kind);
   const what = {filter: 'Default value', layout: 'Size and position', duplicate_chart: p.new_sql ? 'A new chart with its own data' : 'A new copy on this dashboard',
                 duplicate_dashboard: 'A new dashboard', query: p.explain || 'What the chart shows',
-                new_chart: p.explain || 'A new chart on this dashboard', new_dashboard: 'A new dashboard', dashboard_edit: p.chart_name}[p.kind] || p.field_label || p.field;
+                new_chart: p.explain || 'A new chart on this dashboard', new_dashboard: 'A new dashboard', dashboard_edit: p.chart_name,
+                format: 'How the chart looks'}[p.kind] || p.field_label || p.field;
   if (p.kind === 'bundle') {
     $('reviewTitle').textContent = 'Several changes, applied together';
     const ul = el('ol', 'bundle');

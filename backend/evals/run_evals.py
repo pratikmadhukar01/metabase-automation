@@ -54,7 +54,8 @@ EXPECT_KEYS = {
     "edit_type", "filter_column", "tab_name", "moves_chart", "text_contains", "text_style", "text_position", "renames",
     "charts_min", "dash_filter_on", "query", "dash_charts", "sql_has", "sql_lacks", "reply_has", "reply_lacks",
     "items", "items_count", "chart_tab", "next_steps_min", "dash_filters_count", "removes_filters", "arrange", "to_tab",
-    "odd_one_joins", "edits_text", "removes_text", "filter_name", "filter_type", "multi_select",
+    "odd_one_joins", "edits_text", "removes_text", "filter_name", "filter_type", "multi_select", "sets", "hides",
+    "rule",
 }  # fmt: skip
 ITEM_EXPECT_KEYS = EXPECT_KEYS - {"outcome", "items", "items_count", "reply_has", "reply_lacks"}
 
@@ -166,6 +167,7 @@ def proposal_problems(exp, full):
                 f"no change in the group matches {want!r}" + (f" (closest: {min(found, key=len)})" if found else "")
             )
     edit = full.get("edit") or {}
+    ops = full.get("ops") or []
     sql = full.get("new_sql") if proposal_kind(full) == "duplicate_chart" else full.get("new")
     checks = [
         ("kind", lambda v: proposal_kind(full) == v, lambda: proposal_kind(full)),
@@ -216,6 +218,21 @@ def proposal_problems(exp, full):
         ("filter_name", lambda v: _lower(edit.get("name")) == _lower(v), lambda: edit.get("name")),
         ("filter_type", lambda v: edit.get("filter_type") == v, lambda: edit.get("filter_type")),
         ("multi_select", lambda v: edit.get("multi") is v, lambda: edit.get("multi")),
+        # how a chart looks: {"decimals": 2} = some setting named decimals is set to 2 (the last part of its path)
+        (
+            "sets",
+            lambda v: all(
+                any(o["path"][-1] == k and o.get("set") and o.get("new") == val for o in ops) for k, val in v.items()
+            ),
+            lambda: ops,
+        ),
+        # table columns hidden (by column name), and a colour rule's parts ({"operator": "<", "value": 100000})
+        (
+            "hides",
+            lambda v: sorted(c["name"] for c in _table_cols(ops) if c.get("enabled") is False) == sorted(v),
+            lambda: _table_cols(ops),
+        ),
+        ("rule", lambda v: any(all(r.get(k) == x for k, x in v.items()) for r in _rules(ops)), lambda: _rules(ops)),
         # next steps Gemini gave with the change (same call): at least this many, none repeating an existing chart
         ("next_steps_min", lambda v: len(full.get("next_steps") or []) >= v, lambda: full.get("next_steps")),
         # renames of tabs / filters: {"Tab 1": "First Tab"} = old name -> new name, and nothing else renamed
@@ -255,6 +272,14 @@ def proposal_problems(exp, full):
         if re.search(rx, sql or "", re.I):
             why.append(f"SQL should NOT match /{rx}/: {sql!r}")
     return why
+
+
+def _table_cols(ops):
+    return next((o.get("new") or [] for o in ops if o["path"] == ["table.columns"]), [])
+
+
+def _rules(ops):
+    return next((o.get("new") or [] for o in ops if o["path"] == ["table.column_formatting"]), [])
 
 
 def _in_preview(text, out, store):

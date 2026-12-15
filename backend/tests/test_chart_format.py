@@ -1,0 +1,216 @@
+"""How a chart looks (number format, colour, values, axis titles, goal line) and a table's columns and colour rules.
+Preview on a draft copy, approve, undo only what changed; and what is refused."""
+
+import copy
+
+import pytest
+
+from app.integrations import metabase as m
+from tests import fakes
+from tests.helpers import expect
+
+SUM = '["name","sum"]'
+
+
+def meta(*cols):
+    return [{"name": n, "display_name": label, "base_type": t} for n, label, t in cols]
+
+
+@pytest.fixture
+def mb(monkeypatch):
+    city_sum = meta(("city", "City", "type/Text"), ("sum", "Sum of Amount", "type/Float"))
+    cards = {
+        40: fakes.card(40, "Revenue by city", result_metadata=city_sum,
+                       visualization_settings={"graph.dimensions": ["city"], "graph.metrics": ["sum"]}),
+        41: fakes.card(41, "Revenue table", "table", result_metadata=meta(
+            ("mode", "Payment Mode", "type/Text"), ("sum", "Sum of Amount", "type/Float"),
+            ("count", "Count", "type/Integer"))),
+        42: fakes.card(42, "Share by city", "pie", result_metadata=city_sum),
+        43: fakes.card(43, "Conversion", "scalar", result_metadata=meta(("rate", "Rate", "type/Float"))),
+    }  # fmt: skip
+    dashboards = {
+        4: {"id": 4, "name": "Sales", "parameters": [],
+            "dashcards": [fakes.dashcard(i, cid, row=i * 4) for i, cid in enumerate(cards, 1)]},
+        6: {"id": 6, "name": "Other", "parameters": [], "dashcards": []},
+    }  # fmt: skip
+    monkeypatch.setattr(m, "column_max", lambda card_id, column: {"rate": 0.42}.get(column, 23_410_000.0))
+    return fakes.use(monkeypatch, fakes.FakeMetabase(cards, dashboards))
+
+
+def build(svc, user, tool, **args):
+    return svc.propose_tool(user, 4, tool, args, "test")
+
+
+def vs(mb, cid):
+    return mb.cards[cid]["visualization_settings"]
+
+
+# ---------------------------------------------------------------- number format
+def test_rupees_in_lakhs_preview_approve_undo(svc, mb, alice):
+    before = copy.deepcopy(vs(mb, 40))
+    p = build(svc, alice, "propose_chart_format", chart_id=40, number_style="currency", unit="lakhs")
+    assert p["kind"] == "format" and "plain number" in p["old"] and "₹, in lakhs, 1 decimal" in p["new"]
+    assert vs(mb, 40) == before  # only the preview copy changed
+    svc.approve(alice, p["id"])
+    fmt = vs(mb, 40)["column_settings"][SUM]
+    assert fmt == {"number_style": "currency", "currency": "INR", "currency_style": "symbol", "scale": 0.00001,
+                   "suffix": " L", "decimals": 1}  # fmt: skip
+    svc.undo(alice, p["id"])
+    assert vs(mb, 40) == before
+
+
+def test_undo_keeps_changes_made_since_to_other_settings(svc, mb, alice):
+    p = build(svc, alice, "propose_chart_format", chart_id=40, decimals=0)
+    svc.approve(alice, p["id"])
+    vs(mb, 40)["graph.show_values"] = True  # someone changed something else in Metabase
+    svc.undo(alice, p["id"])
+    assert vs(mb, 40) == {"graph.dimensions": ["city"], "graph.metrics": ["sum"], "graph.show_values": True}
+
+
+def test_undo_refused_when_the_same_setting_changed_since(svc, mb, alice):
+    p = build(svc, alice, "propose_chart_format", chart_id=40, decimals=0)
+    svc.approve(alice, p["id"])
+    vs(mb, 40)["column_settings"][SUM]["decimals"] = 3
+    expect(409, svc.undo, alice, p["id"])
+    assert vs(mb, 40)["column_settings"][SUM]["decimals"] == 3
+
+
+def test_approve_is_stale_when_the_setting_changed_after_the_preview(svc, mb, alice):
+    p = build(svc, alice, "propose_chart_format", chart_id=40, decimals=0)
+    vs(mb, 40)["column_settings"] = {SUM: {"decimals": 2}}
+    expect(409, svc.approve, alice, p["id"])
+    assert vs(mb, 40)["column_settings"][SUM] == {"decimals": 2}
+
+
+def test_percent_stored_as_25_gets_a_percent_sign_not_x100(svc, mb, alice):
+    svc.approve(alice, build(svc, alice, "propose_chart_format", chart_id=40, number_style="percent")["id"])
+    assert vs(mb, 40)["column_settings"][SUM] == {"number_style": "decimal", "suffix": "%"}
+    p = build(svc, alice, "propose_chart_format", chart_id=40, number_style="number")
+    svc.approve(alice, p["id"])
+    assert "column_settings" not in vs(mb, 40)  # the % sign goes with the percent
+
+
+def test_percent_stored_as_a_fraction_uses_metabase_percent(svc, mb, alice):
+    svc.approve(alice, build(svc, alice, "propose_chart_format", chart_id=43, number_style="percent")["id"])
+    assert vs(mb, 43)["column_settings"]['["name","rate"]'] == {"number_style": "percent"}
+
+
+def test_small_values_in_crores_get_a_warning(svc, mb, alice, monkeypatch):
+    monkeypatch.setattr(m, "column_max", lambda card_id, column: 40_000.0)
+    p = build(svc, alice, "propose_chart_format", chart_id=40, unit="crores")
+    assert p["warnings"] and "about 0" in p["warnings"][0]
+
+
+# ---------------------------------------------------------------- colour, values, axes, goal
+def test_colour_values_and_axis_titles_in_one_change(svc, mb, alice):
+    p = build(svc, alice, "propose_chart_format", chart_id=40, color="green", show_values=True,
+              x_axis_title="City", y_axis_title="")  # fmt: skip
+    svc.approve(alice, p["id"])
+    s = vs(mb, 40)
+    assert s["series_settings"]["sum"]["color"] == "#88BF4D" and s["graph.show_values"] is True
+    assert s["graph.x_axis.title_text"] == "City" and s["graph.y_axis.labels_enabled"] is False
+    svc.undo(alice, p["id"])
+    assert vs(mb, 40) == {"graph.dimensions": ["city"], "graph.metrics": ["sum"]}
+
+
+def test_goal_line_is_saved_in_the_shown_unit(svc, mb, alice):
+    svc.approve(alice, build(svc, alice, "propose_chart_format", chart_id=40, unit="lakhs")["id"])
+    p = build(svc, alice, "propose_chart_format", chart_id=40, goal_value="2,00,00,000", goal_label="Target")
+    assert "at 20,000,000 (Target)" in p["new"]
+    svc.approve(alice, p["id"])
+    assert vs(mb, 40)["graph.goal_value"] == 200 and vs(mb, 40)["graph.show_goal"] is True
+
+
+def test_changing_the_unit_keeps_the_goal_at_the_same_amount(svc, mb, alice):
+    vs(mb, 40).update({"graph.show_goal": True, "graph.goal_value": 20_000_000, "graph.goal_label": "Target"})
+    svc.approve(alice, build(svc, alice, "propose_chart_format", chart_id=40, unit="crores")["id"])
+    assert vs(mb, 40)["graph.goal_value"] == 2
+
+
+def test_remove_goal(svc, mb, alice):
+    vs(mb, 40).update({"graph.show_goal": True, "graph.goal_value": 5})
+    svc.approve(alice, build(svc, alice, "propose_chart_format", chart_id=40, remove_goal=True)["id"])
+    assert vs(mb, 40)["graph.show_goal"] is False
+
+
+def test_format_refusals(svc, mb, alice):
+    assert "pie" in expect(400, build, svc, alice, "propose_chart_format", chart_id=42, color="red")
+    assert "no axes" in expect(400, build, svc, alice, "propose_chart_format", chart_id=43, x_axis_title="x")
+    assert "goal" in expect(400, build, svc, alice, "propose_chart_format", chart_id=42, goal_value=5).lower()
+    assert "Which column" in expect(400, build, svc, alice, "propose_chart_format", chart_id=41, decimals=0)
+    assert "no column" in expect(400, build, svc, alice, "propose_chart_format", chart_id=40, column="x", decimals=0)
+    assert "unit" in expect(400, build, svc, alice, "propose_chart_format", chart_id=40, unit="dozens")
+    assert "already looks" in expect(400, build, svc, alice, "propose_chart_format", chart_id=40, show_values=False)
+    assert "already looks" in expect(400, build, svc, alice, "propose_chart_format", chart_id=40, remove_goal=True)
+    assert "Say what" in expect(400, build, svc, alice, "propose_chart_format", chart_id=40)
+    expect(400, build, svc, alice, "propose_chart_format", chart_id=60, decimals=0)  # Bob's chart
+    assert not mb.writes
+
+
+# ---------------------------------------------------------------- table columns and colour rules
+def test_hide_rename_and_reorder_table_columns(svc, mb, alice):
+    p = build(svc, alice, "propose_table_columns", chart_id=41, hide=["Count"], order=["Sum of Amount", "mode"],
+              rename=[{"column": "sum", "new_name": "Revenue"}])  # fmt: skip
+    assert "Payment Mode, Sum of Amount, Count" in p["old"] and "Sum of Amount, Payment Mode" in p["new"]
+    svc.approve(alice, p["id"])
+    s = vs(mb, 41)
+    assert s["table.columns"] == [{"name": "sum", "enabled": True}, {"name": "mode", "enabled": True},
+                                  {"name": "count", "enabled": False}]  # fmt: skip
+    assert s["column_settings"][SUM]["column_title"] == "Revenue"
+    svc.undo(alice, p["id"])
+    assert vs(mb, 41) == {}
+
+
+def test_table_column_refusals(svc, mb, alice):
+    assert "table charts" in expect(400, build, svc, alice, "propose_table_columns", chart_id=40, hide=["sum"])
+    assert "no column" in expect(400, build, svc, alice, "propose_table_columns", chart_id=41, hide=["profit"])
+    assert "at least one" in expect(
+        400, build, svc, alice, "propose_table_columns", chart_id=41, hide=["mode", "sum", "count"]
+    )
+    assert "Nothing to change" in expect(400, build, svc, alice, "propose_table_columns", chart_id=41)
+
+
+def test_red_rows_below_target_then_remove_rules(svc, mb, alice):
+    p = build(svc, alice, "propose_highlight", chart_id=41, column="Sum of Amount", operator="below",
+              value="20,00,000", color="red", whole_row=True)  # fmt: skip
+    assert "rows red when Sum of Amount < 2000000" in p["new"]
+    svc.approve(alice, p["id"])
+    rule = vs(mb, 41)["table.column_formatting"][0]
+    assert {k: rule[k] for k in ("columns", "type", "operator", "value", "color", "highlight_row")} == {
+        "columns": ["sum"], "type": "single", "operator": "<", "value": 2000000, "color": "#ED6E6E",
+        "highlight_row": True}  # fmt: skip
+    gone = build(svc, alice, "propose_highlight", chart_id=41, column="sum", remove=True)
+    svc.approve(alice, gone["id"])
+    assert vs(mb, 41)["table.column_formatting"] == []
+    svc.undo(alice, gone["id"])
+    assert len(vs(mb, 41)["table.column_formatting"]) == 1
+
+
+def test_highlight_refusals(svc, mb, alice):
+    assert "table charts" in expect(
+        400, build, svc, alice, "propose_highlight", chart_id=40, column="sum", operator="<", value=5
+    )
+    assert "Which column" in expect(400, build, svc, alice, "propose_highlight", chart_id=41, operator="<", value=5)
+    assert "no colour rules" in expect(400, build, svc, alice, "propose_highlight", chart_id=41, column="sum",
+                                       remove=True)  # fmt: skip
+
+
+# ---------------------------------------------------------------- what Gemini is told
+def test_the_dashboard_view_shows_each_charts_look(mb):
+    from app.ai.tools.format import look_words
+
+    card = mb.cards[40]
+    card["visualization_settings"].update({"graph.show_values": True, "column_settings": {
+        SUM: {"number_style": "currency", "scale": 0.00001, "suffix": " L"}}})  # fmt: skip
+    assert look_words(card) == "sum: ₹, in lakhs; values shown"
+    assert look_words(mb.cards[41]) == ""
+
+
+def test_renaming_a_column_never_renames_the_chart(svc, mb, alice):
+    from app.ai import tools
+
+    ctx = svc.context(alice, [4])
+    ctx.said = "rename the Sum column to Revenue"
+    assert "propose_table_columns" in tools.wrong_kind(ctx, 4, {"chart_id": 41, "field": "name"})
+    ctx.said = "rename the Revenue table chart to Revenue by mode"
+    assert tools.wrong_kind(ctx, 4, {"chart_id": 41, "field": "name"}) is None

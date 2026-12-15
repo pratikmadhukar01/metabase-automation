@@ -308,3 +308,21 @@ Checked on a copy of dashboard 136 set up as it was: the last chart became full 
 - Checked on deep copies of dashboards 136 (heading edit, heading -> text, remove; exact Undo) and 185 (City
   "contains" filtered like City = Mumbai, one value only, number "between"; exact Undo). Eval cases `text-*` and
   `filter-*` (10 new).
+
+### 35. How a chart looks; table columns and colour rules
+- **One change kind, "format":** a proposal holds a list of exact settings (path, value before, value after) in the
+  chart's `visualization_settings`. Approve checks each still holds its old value (else stale); Undo puts back only
+  those paths and is refused when one changed since. Other settings changed meanwhile are kept.
+- **Key names** were taken from a chart formatted in Metabase 0.65's own editor (`column_settings` keyed
+  `["name","sum"]`, `series_settings`, `graph.show_values`, `graph.goal_value`, `table.columns`,
+  `table.column_formatting`).
+- **Lakhs and crores** are a scale and a suffix ("₹163.9 L"). Metabase has no Indian comma grouping (12,34,567).
+- **Percent:** Metabase's percent multiplies by 100. A column stored as 25 (largest value over 1.5) gets a "%"
+  sign instead. The values are read inside the app only; never sent to Gemini.
+- **Goal line:** Metabase draws it in the numbers as shown, so 50 lakh is saved as 50 when the chart shows lakhs,
+  and moved to the new unit when the unit changes. A unit that makes every value look like 0 gets a warning.
+- **Not possible (Gemini says so):** the legend, pie slice colours. Sort order is data: propose_sql / propose_query.
+- **Guard:** "rename the Sum column" is never a chart rename (checked in code before the chart's name).
+- Checked on a deep copy of dashboard 136, viewed as embeds in Metabase: ₹ in lakhs, green bars with values,
+  axis titles, goal line at the right height, table columns renamed and reordered, red rows and green cells; Undo
+  of all 10 changes left every chart exactly as before. Eval cases `format-*` (12 new).

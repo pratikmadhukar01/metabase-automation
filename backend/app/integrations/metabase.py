@@ -89,6 +89,19 @@ def run_card(card_id: int) -> JsonDict:
     return {"columns": [c.get("name") for c in d.get("cols", [])], "rows": len(d.get("rows", []))}
 
 
+def column_max(card_id: int, column: str) -> float | None:
+    """The largest absolute value in one numeric column of a chart's result (None if it has none). Used only inside
+    the app (is a "percent" column stored as 0.25 or as 25?); never sent to Gemini."""
+    data = mb("POST", f"/api/card/{card_id}/query")
+    d = (data or {}).get("data") or {}
+    names = [c.get("name") for c in d.get("cols", [])]
+    if column not in names:
+        return None
+    i = names.index(column)
+    values = [abs(r[i]) for r in d.get("rows", []) if isinstance(r[i], (int, float)) and not isinstance(r[i], bool)]
+    return max(values) if values else None
+
+
 def get_database(database_id: int) -> JsonDict:
     return mb("GET", f"/api/database/{database_id}")
 

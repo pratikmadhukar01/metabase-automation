@@ -17,6 +17,13 @@ COLORS = {  # names people say -> Metabase's own palette
     "purple": "#A989C5", "teal": "#4CC5C0", "pink": "#F297C8", "grey": "#B8BBC3", "gray": "#B8BBC3",
     "dark blue": "#2D6BB3", "dark green": "#5A8F2E", "dark red": "#C24B4B", "black": "#4C5773", "brown": "#A7854B",
 }  # fmt: skip
+# Metabase also saves the colour picked in its editor by NAME ("color_name": "accent3") next to the hex, and the
+# name wins when the chart is drawn (Metabase 0.65's code). So setting a colour removes the name, as Metabase's own
+# picker does. Its default palette, for showing what a named colour looks like:
+METABASE_NAMED = {
+    "accent0": "#509EE3", "accent1": "#88BF4D", "accent2": "#A989C5", "accent3": "#EF8C8C", "accent4": "#F9D45C",
+    "accent5": "#F2A86F", "accent6": "#98D9D9", "accent7": "#7172AD",
+}  # fmt: skip
 RULE_COLORS = {"red": "#ED6E6E", "green": "#84BB4C", "yellow": "#F9CF48", "orange": "#F2A86F", "blue": "#509EE3"}
 UNITS = {  # scale, suffix: "12.5 L" for 12,50,000
     "lakhs": (0.00001, " L"), "crores": (0.0000001, " Cr"), "thousands": (0.001, "K"), "millions": (0.000001, "M"),
@@ -142,6 +149,44 @@ def _number_format(
     return want
 
 
+def _tile_ops(ctx: Context, card: JsonDict, ops: list[JsonDict]) -> list[JsonDict]:
+    """The same change for each tile on the dashboard that shows this chart with its own settings (set up in
+    Metabase's visualizer: they win over the chart's). The tile names columns COLUMN_1, COLUMN_2 ...: each column
+    of this chart in a path is renamed to the tile's name for it."""
+    dashboard_id = ctx.dashboard_of(card["id"])
+    if dashboard_id is None:
+        return []
+    source, tiles = f"card:{card['id']}", []
+    for dc in ctx.dashboard(dashboard_id).get("dashcards", []):
+        tvs = dc.get(FIELD) or {}
+        viz = tvs.get("visualization")
+        if not isinstance(viz, dict) or not isinstance(viz.get("columnValuesMapping"), dict):
+            continue
+        names: dict[str, str] = {}  # this chart's column -> the tile's column
+        for tile_col, refs in viz["columnValuesMapping"].items():
+            for ref in refs if isinstance(refs, list) else []:
+                if isinstance(ref, dict) and ref.get("sourceId") == source and ref.get("originalName"):
+                    names.setdefault(str(ref["originalName"]), str(tile_col))
+        if not names:
+            continue  # a visualizer tile made from other charts
+
+        def rename(key: str) -> str:
+            if key in names:
+                return names[key]
+            col = next((c for c in names if key == column_key(c)), None)
+            return column_key(names[col]) if col else key
+
+        tile_ops = []
+        for o in ops:
+            path = ["visualization", "settings"] + [rename(str(k)) for k in o["path"]]
+            tile_ops.append(op(tvs, path, o["new"]) if o["set"] else op(tvs, path))
+            if path[-1] == "color" and isinstance(get_path(tvs, [*path[:-1], "color_name"]), str):
+                tile_ops.append(op(tvs, [*path[:-1], "color_name"]))  # the tile's own colour name would win
+        if changes_anything(tile_ops):
+            tiles.append({"dashboard_id": dashboard_id, "dashcard_id": dc["id"], "ops": tile_ops})
+    return tiles
+
+
 def _save(
     ctx: Context,
     card: JsonDict,
@@ -149,11 +194,14 @@ def _save(
     lines: list[tuple[str, str, str]],
     warnings: list[str] | None = None,
 ) -> ToolResult:
-    if not changes_anything(ops):
+    tiles = _tile_ops(ctx, card, ops)
+    if not changes_anything(ops) and not tiles:
         return {"error": "The chart already looks like that: " + "; ".join(f"{w}: {b}" for w, b, _ in lines) + "."}
     pid = uuid.uuid4().hex[:8]
     old = "; ".join(f"{what}: {before}" for what, before, _ in lines)
     new = "; ".join(f"{what}: {after}" for what, _, after in lines)
+    if tiles:
+        new += f" (also on {len(tiles)} more tile of this chart on the dashboard)"
     ctx.proposals[pid] = {
         "id": pid,
         "user_id": ctx.user_id,
@@ -163,6 +211,7 @@ def _save(
         "dashboard_id": ctx.dashboard_of(card["id"]),
         "chart_name": card.get("name"),
         "ops": ops,
+        "tiles": tiles,
         "old": old,
         "new": new,
         "warnings": warnings or [],
@@ -338,14 +387,22 @@ def _color_name(hex_color: Any) -> str:
 _SAME = re.compile(r"\b(same|match|matching|like the|like that|similar|copy)\b", re.I)
 
 
+def shown_colour(entry: JsonDict) -> str:
+    """The colour Metabase draws for a {"color", "color_name"} entry: the name wins when it is set."""
+    name = entry.get("color_name")
+    if name:
+        return METABASE_NAMED.get(str(name), f"Metabase {name}")
+    return str(entry.get("color"))
+
+
 def chart_colours(card: JsonDict) -> list[tuple[str, str]]:
-    """[(what, colour)] set on a chart, every kind: series, pie slices, waterfall parts, progress bar, colour ranges
-    of a number tile or gauge, and table colour rules."""
+    """[(what, colour as drawn)] set on a chart, every kind: series, pie slices, waterfall parts, progress bar,
+    colour ranges of a number tile or gauge, and table colour rules."""
     vs: JsonDict = card.get(FIELD) or {}
-    out = [(str(n), str(x["color"])) for n, x in (vs.get("series_settings") or {}).items()
-           if isinstance(x, dict) and x.get("color")]  # fmt: skip
+    out = [(str(n), shown_colour(x)) for n, x in (vs.get("series_settings") or {}).items()
+           if isinstance(x, dict) and (x.get("color") or x.get("color_name"))]  # fmt: skip
     out += [(f"{k} slice", str(v)) for k, v in (vs.get("pie.colors") or {}).items() if v]
-    out += [(f"{r.get('key')} slice", str(r["color"])) for r in vs.get("pie.rows") or []
+    out += [(f"{r.get('key')} slice", shown_colour(r)) for r in vs.get("pie.rows") or []
             if isinstance(r, dict) and r.get("color") and r.get("defaultColor") is False]  # fmt: skip
     out += [(k.split(".")[1].replace("_color", ""), str(vs[k])) for k in WATERFALL_KEYS if vs.get(k)]
     if vs.get("progress.color"):
@@ -354,6 +411,24 @@ def chart_colours(card: JsonDict) -> list[tuple[str, str]]:
         out += [("range" if "segments" in key else "rule", str(x["color"])) for x in vs.get(key) or []
                 if isinstance(x, dict) and x.get("color")]  # fmt: skip
     return out
+
+
+def as_drawn(dc: JsonDict) -> JsonDict:
+    """The chart as this tile draws it: a visualizer tile's own settings (its COLUMN_n named back to the chart's
+    columns) instead of the chart's. Other tiles: the chart itself."""
+    card: JsonDict = dc.get("card") or {}
+    viz = (dc.get(FIELD) or {}).get("visualization")
+    if not isinstance(viz, dict) or not isinstance(viz.get("settings"), dict):
+        return card
+    back = {
+        str(col): str(refs[0]["originalName"])
+        for col, refs in (viz.get("columnValuesMapping") or {}).items()
+        if isinstance(refs, list) and refs and isinstance(refs[0], dict) and refs[0].get("originalName")
+    }
+    settings = dict(viz["settings"])
+    if isinstance(settings.get("series_settings"), dict):
+        settings["series_settings"] = {back.get(k, k): v for k, v in settings["series_settings"].items()}
+    return dict(card, **{FIELD: settings})
 
 
 def _colour_word(hexcode: str) -> str:
@@ -373,7 +448,7 @@ def _said_colours(ctx: Context, wanted: list[str], dashboard_id: int | None = No
     if dashboard_id is not None and (_SAME.search(ctx.said) or _SAME.search(ctx.last_ask)):
         for dc in ctx.dashboard(dashboard_id).get("dashcards", []):
             card = dc.get("card") or {}
-            for what, colour in chart_colours(card):
+            for what, colour in chart_colours(as_drawn(dc)):
                 on_dashboard.setdefault(colour.upper(), f'"{card.get("name")}" ({what})')
 
     def ok(w: str) -> bool:
@@ -440,9 +515,12 @@ def _color_ops(
 
     def change(path: list[str], new: str, what: str) -> None:
         before = get_path(vs, path)
-        if before != new:
-            ops.append(op(vs, path, new))
-            lines.append((what, _color_name(before), _color_name(new)))
+        named = path[-1] == "color" and isinstance(get_path(vs, [*path[:-1], "color_name"]), str)
+        shown = shown_colour(get_path(vs, path[:-1])) if named else before
+        ops.append(op(vs, path, new))  # kept even when already so: a visualizer tile of the chart may differ
+        if named:  # the name would win over the new colour: remove it (Undo puts it back)
+            ops.append(op(vs, [*path[:-1], "color_name"]))
+        lines.append((what, _color_name(shown), _color_name(new)))
 
     if display in SERIES_CHARTS:
         split = _split_by(card, cols)
@@ -484,6 +562,7 @@ def _color_ops(
             for r in rows:  # colours saved in pie.rows win over pie.colors: keep them in step
                 if str(r.get("key")) == key:
                     r.update(color=hexes[c], defaultColor=False)
+                    r.pop("color_name", None)  # a saved name would win over the new colour
         if rows and rows != vs.get("pie.rows"):
             ops.append(op(vs, ["pie.rows"], rows))
         return None

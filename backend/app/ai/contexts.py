@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from app.ai import tools
 from app.ai.tools.charts import list_charts
 from app.ai.tools.context import Context
-from app.ai.tools.format import look_words
+from app.ai.tools.format import as_drawn, look_words
 from app.ai.tools.sql import engine_of
 from app.changes.charts import column_kind
 from app.changes.dashboard import picks_several, text_boxes, type_name
@@ -381,7 +381,7 @@ def _snapshot(dash: JsonDict, dashboard_id: int) -> tuple[str, list[JsonDict]]:
         )
         if card.get("description"):
             line += f" | about: {clean(card['description'], 100)}"
-        look = look_words(card)
+        look = look_words(as_drawn(dict(dc, card=card)))  # a visualizer tile draws with its own settings
         if look:
             line += f" | look: {clean(look, 200)}"
         chart_lines.append(line)

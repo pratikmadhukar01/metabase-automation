@@ -55,7 +55,7 @@ EXPECT_KEYS = {
     "edit_type", "filter_column", "tab_name", "moves_chart", "text_contains", "text_style", "text_position", "renames",
     "charts_min", "dash_filter_on", "query", "dash_charts", "sql_has", "sql_lacks", "reply_has", "reply_lacks",
     "items", "items_count", "chart_tab", "next_steps_min", "dash_filters_count", "removes_filters", "arrange", "to_tab",
-    "odd_one_joins", "edits_text", "removes_text", "filter_name", "filter_type", "multi_select", "sets", "hides",
+    "odd_one_joins", "edits_text", "removes_text", "filter_name", "filter_type", "multi_select", "sets", "hides", "tiles",
     "rule",
 }  # fmt: skip
 ITEM_EXPECT_KEYS = EXPECT_KEYS - {"outcome", "items", "items_count", "reply_has", "reply_lacks"}
@@ -219,6 +219,8 @@ def proposal_problems(exp, full):
         ("filter_name", lambda v: _lower(edit.get("name")) == _lower(v), lambda: edit.get("name")),
         ("filter_type", lambda v: edit.get("filter_type") == v, lambda: edit.get("filter_type")),
         ("multi_select", lambda v: edit.get("multi") is v, lambda: edit.get("multi")),
+        # visualizer tiles of the chart changed with it (they keep their own settings)
+        ("tiles", lambda v: len(full.get("tiles") or []) == v, lambda: len(full.get("tiles") or [])),
         # how a chart looks: {"decimals": 2} = some setting named decimals is set to 2 (the last part of its path)
         (
             "sets",

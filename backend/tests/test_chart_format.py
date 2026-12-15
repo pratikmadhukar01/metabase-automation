@@ -371,3 +371,74 @@ def test_every_kind_of_colour_is_shown_to_gemini():
                                        "scalar.segments": [{"min": None, "max": 5, "color": "#EF8C8C"}]}}  # fmt: skip
     words = look_words(card)
     assert "UPI slice colour blue" in words and "total colour green" in words and "range colour red" in words
+
+
+# ---------------------------------------------------------------- colours Metabase saved by name, visualizer tiles
+TILE = {"visualization": {  # the same chart placed again, set up in Metabase's visualizer (seen on a real dashboard)
+    "display": "combo",
+    "columnValuesMapping": {"COLUMN_1": [{"sourceId": "card:40", "originalName": "city", "name": "COLUMN_1"}],
+                            "COLUMN_2": [{"sourceId": "card:40", "originalName": "sum", "name": "COLUMN_2"}]},
+    "settings": {"series_settings": {"COLUMN_2": {"color": "#EF8C8C", "color_name": "accent3"}},
+                 "graph.dimensions": ["COLUMN_1"], "graph.metrics": ["COLUMN_2"]}}}  # fmt: skip
+
+
+def test_a_colour_saved_by_name_in_metabase_is_replaced_not_left_to_win(svc, mb, alice):
+    vs(mb, 40)["series_settings"] = {"sum": {"color": "#EF8C8C", "color_name": "accent3"}}
+    p = build(svc, alice, "propose_chart_format", chart_id=40, color="green")
+    assert "colour: red" in p["old"] and "colour: green" in p["new"]
+    svc.approve(alice, p["id"])
+    assert vs(mb, 40)["series_settings"] == {"sum": {"color": "#88BF4D"}}  # the name is gone: green is drawn
+    svc.undo(alice, p["id"])
+    assert vs(mb, 40)["series_settings"] == {"sum": {"color": "#EF8C8C", "color_name": "accent3"}}
+
+
+def test_the_right_colour_under_a_different_name_is_still_fixed(svc, mb, alice):
+    vs(mb, 40)["series_settings"] = {"sum": {"color": "#88BF4D", "color_name": "accent3"}}  # green, drawn red
+    p = build(svc, alice, "propose_chart_format", chart_id=40, color="green")
+    assert "colour: red" in p["old"]
+    svc.approve(alice, p["id"])
+    assert vs(mb, 40)["series_settings"] == {"sum": {"color": "#88BF4D"}}
+
+
+def test_a_visualizer_tile_of_the_chart_gets_the_colour_too(svc, mb, alice):
+    import copy
+
+    mb.dashboards[4]["dashcards"].append(fakes.dashcard(9, 40, row=40, viz=copy.deepcopy(TILE)))
+    p = build(svc, alice, "propose_chart_format", chart_id=40, color="green")
+    assert len(p["tiles"]) == 1 and "also on 1 more tile" in p["new"]
+    svc.approve(alice, p["id"])
+    tile = next(dc for dc in mb.dashboards[4]["dashcards"] if dc["id"] == 9)["visualization_settings"]
+    assert tile["visualization"]["settings"]["series_settings"] == {"COLUMN_2": {"color": "#88BF4D"}}
+    assert vs(mb, 40)["series_settings"] == {"sum": {"color": "#88BF4D"}}
+    svc.undo(alice, p["id"])
+    tile = next(dc for dc in mb.dashboards[4]["dashcards"] if dc["id"] == 9)["visualization_settings"]
+    assert tile == TILE and "series_settings" not in vs(mb, 40)
+
+
+def test_a_tile_changed_after_the_preview_makes_approve_stale(svc, mb, alice):
+    import copy
+
+    mb.dashboards[4]["dashcards"].append(fakes.dashcard(9, 40, row=40, viz=copy.deepcopy(TILE)))
+    p = build(svc, alice, "propose_chart_format", chart_id=40, color="green")
+    tile = next(dc for dc in mb.dashboards[4]["dashcards"] if dc["id"] == 9)["visualization_settings"]
+    tile["visualization"]["settings"]["series_settings"]["COLUMN_2"]["color"] = "#000000"  # edited in Metabase
+    assert "changed by someone else" in expect(409, svc.approve, alice, p["id"])
+
+
+def test_only_the_tile_needs_it_when_the_chart_is_already_green(svc, mb, alice):
+    import copy
+
+    vs(mb, 40)["series_settings"] = {"sum": {"color": "#88BF4D"}}
+    mb.dashboards[4]["dashcards"].append(fakes.dashcard(9, 40, row=40, viz=copy.deepcopy(TILE)))
+    p = build(svc, alice, "propose_chart_format", chart_id=40, color="green")  # not "already looks like that"
+    assert p["tiles"]
+
+
+def test_gemini_sees_the_colour_a_tile_draws(svc, mb, alice):
+    import copy
+
+    from app.ai.tools.format import as_drawn, look_words
+
+    dc = fakes.dashcard(9, 40, viz=copy.deepcopy(TILE))
+    dc["card"] = mb.cards[40]
+    assert look_words(as_drawn(dc)) == "sum colour red"

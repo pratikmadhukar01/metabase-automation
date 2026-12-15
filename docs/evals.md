@@ -8,7 +8,7 @@ Gemini's answers vary from run to run, so this is measured with a score, not wit
 |---|---|---|
 | Gemini | fake (scripted) | **real** (uses the API key and costs quota) |
 | Metabase | fake | fake (`evals/fake_metabase.py`: a realistic Sales dashboard 4 for alice, Marketing dashboard 6 for bob) |
-| Time | ~30 s | ~10 min for all 155 cases |
+| Time | ~30 s | ~10 min for all 157 cases |
 | When | every change, and on GitHub | before changing the prompt, the tools, the context or the model |
 
 Nothing real is ever changed: Metabase is fake and each case gets its own temporary database.
@@ -55,7 +55,7 @@ seconds and model_calls, and links to its trace. Pick two experiments and Compar
 | tip | 4 | the requests the suggestion cards send (connect a filter, monthly trend, headline numbers, group into tabs) are understood |
 | remove | 4 | removing 3+ charts (or all) asks first, in code; "yes" builds the preview; "no" changes nothing |
 | plan | 8 | act, ask or plan (v3): a vague dashboard request gets a plan, "yes" builds exactly the plan (a part that cannot be built is named, never swapped), a change request gets an updated plan, "no need to ask" builds at once, a vague measure gets a question, "what would you improve?" gets suggestions |
-| format | 19 | number format, lakhs, colours on every chart kind, the same colour as another chart, "yes" to an offered colour, vague colour requests ask first, table columns and colour rules |
+| format | 21 | number format, lakhs, colours on every chart kind (also a colour Metabase saved by name, and a visualizer tile of the chart), the same colour as another chart, "yes" to an offered colour, vague colour requests ask first, table columns and colour rules |
 | help | 2 | "what can you do?", a data question |
 | access | 3 | view-only dashboard (Metabase gives view access only): a change request is not proposed (explain, offer a copy); a copy is proposed; a data question is answered |
 

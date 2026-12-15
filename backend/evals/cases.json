@@ -518,5 +518,13 @@
   {"id": "plan-item-not-possible", "category": "plan", "message": "yes build it",
    "history": [["user", "add a couple of charts"], ["assistant", "Here is my plan:\n1. Orders by city: number of orders by city, bar chart\n2. Revenue by customer segment: sum of amount by customer segment, bar chart\nShall I build it? You can also tell me what to change."]],
    "expect_any": [{"kind": "new_chart", "reply_has": ["segment"]}, {"outcome": "question", "reply_has": ["segment"]}],
-   "ideal": {"reply": "Revenue by customer segment cannot be built: the customers table has no segment. Shall I build Orders by city, with revenue by category in its place?"}}
+   "ideal": {"reply": "Revenue by customer segment cannot be built: the customers table has no segment. Shall I build Orders by city, with revenue by category in its place?"}},
+  {"id": "format-colour-saved-by-name", "category": "format", "message": "make Orders by City green",
+   "patch": {"cards": {"43": {"visualization_settings": {"graph.dimensions": ["city"], "graph.metrics": ["orders_count"], "series_settings": {"orders_count": {"color": "#88BF4D", "color_name": "accent3"}}}}}},
+   "expect": {"kind": "format", "chart_id": 43, "sets": {"color": "#88BF4D"}},
+   "ideal": {"tool": "propose_chart_format", "args": {"chart_id": 43, "color": "green"}}},
+  {"id": "format-colour-visualizer-tile", "category": "format", "message": "make Orders by City green",
+   "patch": {"visualizer_tile": {"43": {"columns": ["city", "orders_count"], "series_settings": {"COLUMN_2": {"color": "#EF8C8C", "color_name": "accent3"}}}}},
+   "expect": {"kind": "format", "chart_id": 43, "sets": {"color": "#88BF4D"}, "tiles": 1},
+   "ideal": {"tool": "propose_chart_format", "args": {"chart_id": 43, "color": "green"}}}
 ]

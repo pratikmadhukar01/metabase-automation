@@ -62,6 +62,7 @@ PROPOSAL_FIELDS = (
     "tab_name",
     "fingerprint",
     "ops",  # a chart's look: each setting it sets or removes (app/changes/format.py)
+    "tiles",  # the same look on visualizer tiles of that chart (their own settings win over the chart's)
 )
 
 

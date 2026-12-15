@@ -371,3 +371,12 @@ Checked on a copy of dashboard 136 set up as it was: the last chart became full 
   (Gemini must say which item cannot be built and why). A plan item missing from the preview is named in the reply.
   Seen in use: "Revenue by Segment" was planned, "Customers by City" built in its place without a word.
 
+### 38. Colours Metabase saved by name, and visualizer tiles
+- Seen in use: "all charts green" left two charts red. (1) Metabase's editor saves a colour name next to the hex
+  (`"color_name": "accent3"`), and the name wins when it draws (read in Metabase 0.65's code). Setting a colour now
+  removes the name, as Metabase's own picker does; Undo puts it back. (2) The same chart placed again and set up in
+  Metabase's visualizer keeps its own settings on the tile (columns named COLUMN_1, COLUMN_2 ...), which win over
+  the chart's. A change to a chart's look now also changes every such tile (its columns renamed), with the same
+  stale check at Approve and the same Undo.
+- Gemini is told the colour each tile actually draws, so "same colour as X" and "already green" are right.
+

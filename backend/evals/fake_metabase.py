@@ -220,7 +220,9 @@ def reset(patch=None):
     (drop_filters removes filters from dashboard 4; tabs gives it these tabs, every chart on the first unless
     "tab_charts": {"41": "Tab 2"} puts it elsewhere; "texts": [["Q3 Review", "heading"], ...] puts headings and text
     boxes at the top (ids 101, 102 ...), the charts below; "column_filters": ["p-city"] links those filters to the
-    city column instead of the SQL {{city}} variable; "view_only": true = the user may only view dashboard 4)"""
+    city column instead of the SQL {{city}} variable; "view_only": true = the user may only view dashboard 4;
+    "visualizer_tile": {"43": {"columns": ["city", "orders_count"], "series_settings": {...}}} adds a visualizer tile)
+    """
     cards.clear()
     cards.update(copy.deepcopy(CARDS))
     dashboards.clear()
@@ -230,6 +232,15 @@ def reset(patch=None):
         cards[int(cid)].update(fields)
     if (patch or {}).get("view_only"):  # what Metabase says to a user with view access only
         dashboards[4]["can_write"] = False
+    for cid, settings in ((patch or {}).get("visualizer_tile") or {}).items():  # the chart placed again, set up in
+        cid = int(cid)  # Metabase's visualizer: the tile keeps its own settings (its columns named COLUMN_1 ...)
+        settings = copy.deepcopy(settings)  # the case's own patch stays as it is
+        cols = {f"COLUMN_{i}": [{"sourceId": f"card:{cid}", "originalName": n, "name": f"COLUMN_{i}"}]
+                for i, n in enumerate(settings.pop("columns"), 1)}  # fmt: skip
+        dc = _dc(900 + cid, cid, 40, 0, 12, 6, mapped=False)
+        dc["visualization_settings"] = {"visualization": {"display": "bar", "columnValuesMapping": cols,
+                                                          "settings": settings}}  # fmt: skip
+        dashboards[4]["dc"].append(dc)
     names = (patch or {}).get("tabs") or []
     if names:
         dashboards[4]["tabs"] = [{"id": i + 1, "name": n, "position": i} for i, n in enumerate(names)]

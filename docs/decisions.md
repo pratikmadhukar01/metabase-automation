@@ -450,3 +450,13 @@ Checked on a copy of dashboard 136 set up as it was: the last chart became full 
   is offered again. Rejected changes leave the idea where it is. Tips need none of this: they are worked out from
   the dashboard each time.
 
+### 44. A chart is judged as the dashboard draws it
+- Found in a real chat: "make the x axis uppercase for all charts" changed 5 of 6. The sixth chart is saved as a
+  table, but its dashboard tile (set up in Metabase's visualizer) draws it as bars. The assistant was told "table",
+  so it skipped it; the format tool would have refused it too ("a table chart has no axes").
+- Now the chart type the dashboard draws is what counts: the DATA block says "bar (drawn so by its tile; saved as
+  table)", v1's chart list and get_chart say bar, and axis titles, values on bars, goal lines and colours are
+  allowed and judged as drawn (and written to the tile as well). Table-only settings are refused with the reason.
+- A type change on such a chart changes the tile's type (the one shown), with the same checks, backup and Undo as
+  other tile settings; the saved chart is left as it is.
+

@@ -34,7 +34,7 @@ class Context:
             for dc in dash.get("dashcards", []):
                 card = dc.get("card") or {}
                 if card.get("id"):  # skip text/heading boxes
-                    found[card["id"]] = summary(card)
+                    found[card["id"]] = summary(card, dc)
             self._charts[dashboard_id] = found
         return self._charts[dashboard_id]
 
@@ -204,10 +204,16 @@ def tab_rename(ctx: "Context", dashboard_id: int, new_title: str) -> str | None:
     )
 
 
-def summary(card: JsonDict) -> JsonDict:
-    return {
+def summary(card: JsonDict, dc: JsonDict | None = None) -> JsonDict:
+    """id, title, chart type and description. The type is the one the dashboard draws: a tile set up in Metabase's
+    visualizer has its own (a chart saved as a table can be drawn as bars)."""
+    out = {
         "id": card["id"],
         "name": card.get("name"),
         "display": card.get("display"),
         "description": card.get("description"),
     }
+    viz = ((dc or {}).get("visualization_settings") or {}).get("visualization")
+    if isinstance(viz, dict) and viz.get("display") and viz["display"] != card.get("display"):
+        out["display"], out["saved_as"] = viz["display"], card.get("display")
+    return out

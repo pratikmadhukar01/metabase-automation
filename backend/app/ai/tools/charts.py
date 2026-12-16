@@ -3,6 +3,7 @@
 import uuid
 
 from app.ai.tools.context import Context, summary, tab_rename
+from app.ai.tools.format import propose_tile_display
 from app.changes.charts import ALLOWED_DISPLAY, display_warnings
 from app.core.types import ToolResult
 from app.integrations import metabase as m
@@ -19,7 +20,12 @@ def list_charts(ctx: Context, dashboard_id: int) -> ToolResult:
 def get_chart(ctx: Context, chart_id: int) -> ToolResult:
     if not ctx.owns_chart(chart_id):
         return {"error": "That chart is not on one of the user's dashboards."}
-    return summary(m.get_card(chart_id))
+    dashboard_id = ctx.dashboard_of(chart_id)
+    tile = next(
+        (dc for dc in ctx.dashboard(dashboard_id).get("dashcards", []) if (dc.get("card") or {}).get("id") == chart_id),
+        None,
+    ) if dashboard_id is not None else None  # fmt: skip
+    return summary(m.get_card(chart_id), tile)
 
 
 def propose_change(ctx: Context, chart_id: int, field: str, new_value: str | None) -> ToolResult:
@@ -42,6 +48,10 @@ def propose_change(ctx: Context, chart_id: int, field: str, new_value: str | Non
         if guard:
             return {"error": guard}
     card = m.get_card(chart_id)
+    if field == "display":  # a tile set up in Metabase's visualizer draws it with its own type: that one changes
+        on_tile = propose_tile_display(ctx, card, new_value)
+        if on_tile is not None:
+            return on_tile
     old = card.get(field)
     if old == new_value:
         return {"error": f"The chart's {field} is already '{new_value}'."}

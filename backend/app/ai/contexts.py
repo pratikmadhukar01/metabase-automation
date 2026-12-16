@@ -386,15 +386,19 @@ def _snapshot(dash: JsonDict, dashboard_id: int) -> tuple[str, list[JsonDict]]:
                 if pm.get("parameter_id") in params
             }
         )
+        shown = as_drawn(dict(dc, card=card))  # a visualizer tile draws with its own type and settings
+        kind = clean(shown.get("display"), 20)
+        if shown.get("display") != card.get("display"):
+            kind += f" (drawn so by its tile; saved as {clean(card.get('display'), 20)})"
         line = (
-            f"{card['id']} | {clean(card.get('name'))} | {clean(card.get('display'), 20)} | "
+            f"{card['id']} | {clean(card.get('name'))} | {kind} | "
             f"{'SQL' if sql else 'query-builder'} | cols: {cols or '?'} | "
             f"filters: {', '.join(linked) or 'none'} | at row {dc.get('row')}, col {dc.get('col')}, "
             f"size {dc.get('size_x')}x{dc.get('size_y')}"
         )
         if card.get("description"):
             line += f" | about: {clean(card['description'], 100)}"
-        look = look_words(as_drawn(dict(dc, card=card)))  # a visualizer tile draws with its own settings
+        look = look_words(shown)
         if look:
             line += f" | look: {clean(look, 200)}"
         chart_lines.append(line)

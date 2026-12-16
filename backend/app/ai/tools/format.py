@@ -46,6 +46,18 @@ def _chart(ctx: Context, chart_id: Any) -> JsonDict | str:
     return m.get_card(int(chart_id))
 
 
+def drawn(ctx: Context, card: JsonDict) -> JsonDict:
+    """The chart as the user sees it on the dashboard: when a tile set up in Metabase's visualizer draws it, that
+    tile's type and settings (a chart saved as a table can be drawn as bars there). Else the chart itself."""
+    dashboard_id = ctx.dashboard_of(card["id"])
+    for dc in ctx.dashboard(dashboard_id).get("dashcards", []) if dashboard_id is not None else []:
+        if dc.get("card_id") == card["id"] or (dc.get("card") or {}).get("id") == card["id"]:
+            shown = as_drawn(dict(dc, card=card))
+            if shown is not card:
+                return shown
+    return card
+
+
 def _columns(card: JsonDict) -> list[JsonDict]:
     """[{name, label, number}] of the chart's result."""
     meta = card.get("result_metadata") or []
@@ -201,7 +213,12 @@ def _save(
     old = "; ".join(f"{what}: {before}" for what, before, _ in lines)
     new = "; ".join(f"{what}: {after}" for what, _, after in lines)
     if tiles:
-        new += f" (also on {len(tiles)} more tile of this chart on the dashboard)"
+        dashboard_id = ctx.dashboard_of(card["id"])
+        mine = [dc for dc in ctx.dashboard(dashboard_id).get("dashcards", []) if dc.get("card_id") == card["id"]]
+        if all(dc.get("id") in {t["dashcard_id"] for t in tiles} for dc in mine):  # no tile shows it as saved
+            new += " (on the dashboard tile that draws this chart)"
+        else:
+            new += f" (also on {len(tiles)} more tile of this chart on the dashboard)"
     ctx.proposals[pid] = {
         "id": pid,
         "user_id": ctx.user_id,
@@ -227,6 +244,38 @@ def _save(
     }
 
 
+def propose_tile_display(ctx: Context, card: JsonDict, new_display: str) -> ToolResult | None:
+    """A chart type change for a chart that a visualizer tile draws with its own type: the tile decides what the
+    dashboard shows, so the tile's type is changed (with the same checks, backup and Undo as its other settings).
+    None when no tile draws this chart with its own type (then the chart's own type is the one to change)."""
+    dashboard_id = ctx.dashboard_of(card["id"])
+    tiles, before = [], None
+    for dc in ctx.dashboard(dashboard_id).get("dashcards", []) if dashboard_id is not None else []:
+        if (dc.get("card") or {}).get("id") != card["id"] and dc.get("card_id") != card["id"]:
+            continue
+        tvs = dc.get(FIELD) or {}
+        viz = tvs.get("visualization")
+        if not isinstance(viz, dict) or not viz.get("display"):
+            continue
+        before = before or str(viz["display"])
+        o = op(tvs, ["visualization", "display"], new_display)
+        if changes_anything([o]):
+            tiles.append({"dashboard_id": dashboard_id, "dashcard_id": dc["id"], "ops": [o]})
+    if before is None:
+        return None
+    if not tiles:
+        return {"error": f"The dashboard already draws this chart as a {new_display}."}
+    pid = uuid.uuid4().hex[:8]
+    ctx.proposals[pid] = {
+        "id": pid, "user_id": ctx.user_id, "kind": "format", "chart_id": card["id"], "field": FIELD,
+        "dashboard_id": dashboard_id, "chart_name": card.get("name"), "ops": [], "tiles": tiles,
+        "old": f"chart type on the dashboard: {before}", "new": f"chart type on the dashboard: {new_display}",
+        "warnings": [], "status": "pending",
+    }  # fmt: skip
+    return {"status": "proposal_saved", "proposal_id": pid, "chart_id": card["id"], "from": before,
+            "to": new_display, "note": "Nothing has changed. Waiting for the user to approve."}  # fmt: skip
+
+
 def _color(given: Any, palette: dict[str, str]) -> str | None:
     key = str(given or "").strip().lower()
     if key.startswith("#") and len(key) in (4, 7) and all(ch in "0123456789abcdef" for ch in key[1:]):
@@ -245,7 +294,9 @@ def propose_chart_format(
     card = _chart(ctx, chart_id)
     if isinstance(card, str):
         return {"error": card}
-    display = card.get("display")
+    seen = drawn(ctx, card)  # what is allowed and what it shows now: as drawn on the dashboard
+    display = seen.get("display")
+    seen_vs: JsonDict = seen.get(FIELD) or {}
     vs: JsonDict = card.get(FIELD) or {}
     cols = _columns(card)
     measures = _metrics(card, cols)
@@ -307,10 +358,14 @@ def propose_chart_format(
         if display not in VALUE_CHARTS:
             return {"error": f"Values can be shown on bar, line, area, combo and waterfall charts, not on a {display}."}
         on = str(show_values).lower() in ("true", "1", "yes")
-        if bool(vs.get("graph.show_values")) != on:  # not saved means hidden
-            ops.append(op(vs, ["graph.show_values"], on))
+        if bool(vs.get("graph.show_values")) != on or bool(seen_vs.get("graph.show_values")) != on:
+            ops.append(op(vs, ["graph.show_values"], on))  # not saved means hidden; a tile drawing it gets it too
         lines.append(
-            ("values on the chart", "shown" if vs.get("graph.show_values") else "hidden", "shown" if on else "hidden")
+            (
+                "values on the chart",
+                "shown" if seen_vs.get("graph.show_values") else "hidden",
+                "shown" if on else "hidden",
+            )
         )
 
     for axis, title in (("x", x_axis_title), ("y", y_axis_title)):
@@ -320,8 +375,8 @@ def propose_chart_format(
         if display not in GRAPHS:
             return {"error": f"A {display} chart has no axes."}
         text = str(title).strip()[:80]
-        before = vs.get(f"graph.{axis}_axis.title_text") or "default"
-        if vs.get(f"graph.{axis}_axis.labels_enabled") is False:
+        before = seen_vs.get(f"graph.{axis}_axis.title_text") or "default"
+        if seen_vs.get(f"graph.{axis}_axis.labels_enabled") is False:
             before = "hidden"
         if text:
             ops.append(op(vs, [f"graph.{axis}_axis.title_text"], text))
@@ -414,12 +469,14 @@ def chart_colours(card: JsonDict) -> list[tuple[str, str]]:
 
 
 def as_drawn(dc: JsonDict) -> JsonDict:
-    """The chart as this tile draws it: a visualizer tile's own settings (its COLUMN_n named back to the chart's
-    columns) instead of the chart's. Other tiles: the chart itself."""
+    """The chart as this tile draws it: a visualizer tile's own type and settings (its COLUMN_n named back to the
+    chart's columns) instead of the chart's. Other tiles: the chart itself."""
     card: JsonDict = dc.get("card") or {}
     viz = (dc.get(FIELD) or {}).get("visualization")
     if not isinstance(viz, dict) or not isinstance(viz.get("settings"), dict):
         return card
+    if viz.get("display"):  # a chart saved as a table can be drawn as bars on the dashboard
+        card = dict(card, display=viz["display"])
     back = {
         str(col): str(refs[0]["originalName"])
         for col, refs in (viz.get("columnValuesMapping") or {}).items()
@@ -495,7 +552,7 @@ def _color_ops(
 ) -> str | None:  # fmt: skip
     """Colours for any kind of chart: one colour for the whole chart (color), or one per series, slice or part
     (colors: [{"name": "UPI", "color": "blue"}]). Adds ops and preview lines; returns an error text instead."""
-    display = str(card.get("display"))
+    display = str(drawn(ctx, card).get("display"))
     pairs: list[tuple[str, str]] = []
     for item in colors or []:
         if not isinstance(item, dict) or not item.get("name") or not item.get("color"):
@@ -642,9 +699,10 @@ def propose_table_columns(
     card = _chart(ctx, chart_id)
     if isinstance(card, str):
         return {"error": card}
-    if card.get("display") != "table":
+    if drawn(ctx, card).get("display") != "table":  # as the dashboard draws it
         return {
-            "error": "Column settings are for table charts. To show it as a table first: propose_change display table."
+            "error": "Column settings are for table charts, and the dashboard draws this one as a "
+            f"{drawn(ctx, card).get('display')}. To show it as a table first: propose_change display table."
         }
     vs: JsonDict = card.get(FIELD) or {}
     cols = _columns(card)
@@ -715,9 +773,10 @@ def propose_highlight(
         unheard = _said_colours(ctx, [str(color)], ctx.dashboard_of(card["id"]))
         if unheard:
             return {"error": unheard}
-    if card.get("display") in ("scalar", "smartscalar"):
+    shown = drawn(ctx, card).get("display")  # as the dashboard draws it
+    if shown in ("scalar", "smartscalar"):
         return _number_rule(ctx, card, operator, value, color, remove)
-    if card.get("display") != "table":
+    if shown != "table":
         return {
             "error": "Colour rules work on tables and number tiles. Other charts: colour by series (propose_chart_format)."
         }

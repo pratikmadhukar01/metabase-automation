@@ -442,3 +442,60 @@ def test_gemini_sees_the_colour_a_tile_draws(svc, mb, alice):
     dc = fakes.dashcard(9, 40, viz=copy.deepcopy(TILE))
     dc["card"] = mb.cards[40]
     assert look_words(as_drawn(dc)) == "sum colour red"
+
+
+# ---------------------------------------------------------------- a chart saved as a table, drawn as bars by its tile
+DRAWN_AS_BARS = {"visualization": {  # as on a real dashboard: the chart is a table, the tile draws bars
+    "display": "bar",
+    "columnValuesMapping": {"COLUMN_1": [{"sourceId": "card:41", "originalName": "mode", "name": "COLUMN_1"}],
+                            "COLUMN_2": [{"sourceId": "card:41", "originalName": "sum", "name": "COLUMN_2"}]},
+    "settings": {"graph.dimensions": ["COLUMN_1"], "graph.metrics": ["COLUMN_2"]}}}  # fmt: skip
+
+
+@pytest.fixture
+def bars(mb):
+    dc = next(d for d in mb.dashboards[4]["dashcards"] if d["card_id"] == 41)
+    dc["visualization_settings"] = copy.deepcopy(DRAWN_AS_BARS)
+    return lambda: next(d for d in mb.dashboards[4]["dashcards"] if d["card_id"] == 41)  # as saved now
+
+
+def test_axis_titles_work_on_a_table_the_dashboard_draws_as_bars(svc, mb, alice, bars):
+    p = build(svc, alice, "propose_chart_format", chart_id=41, x_axis_title="PAYMENT MODE")
+    assert 'X axis title: "PAYMENT MODE" (on the dashboard tile that draws this chart)' in p["new"]
+    assert len(p["tiles"]) == 1
+    svc.approve(alice, p["id"])
+    tile = bars()["visualization_settings"]["visualization"]
+    assert tile["settings"]["graph.x_axis.title_text"] == "PAYMENT MODE" and tile["display"] == "bar"
+    svc.undo(alice, p["id"])
+    assert bars()["visualization_settings"] == DRAWN_AS_BARS
+
+
+def test_the_assistant_is_told_the_type_the_dashboard_draws(svc, mb, alice, bars):
+    from app.ai import contexts
+    from app.ai.tools import run_tool
+
+    ctx = svc.context(alice, [4])
+    s = contexts.build("v2", svc, alice, 4, ctx).system
+    assert "41 | Revenue table | bar (drawn so by its tile; saved as table) |" in s
+    v1 = contexts.build("v1", svc, alice, 4, svc.context(alice, [4])).system
+    assert '"Revenue table" (bar)' in v1
+    assert run_tool(ctx, "get_chart", {"chart_id": 41})["display"] == "bar"
+
+
+def test_a_type_change_changes_the_tile_that_draws_it(svc, mb, alice, bars):
+    p = build(svc, alice, "propose_change", chart_id=41, field="display", new_value="line")
+    assert p["kind"] == "format" and p["new"] == "chart type on the dashboard: line"
+    svc.approve(alice, p["id"])
+    assert bars()["visualization_settings"]["visualization"]["display"] == "line"
+    assert mb.cards[41]["display"] == "table"  # the saved chart is left as it is: the tile decides what is shown
+    svc.undo(alice, p["id"])
+    assert bars()["visualization_settings"] == DRAWN_AS_BARS
+    assert "already draws this chart as a bar" in expect(
+        400, build, svc, alice, "propose_change", chart_id=41, field="display", new_value="bar"
+    )
+
+
+def test_table_only_settings_are_refused_when_the_dashboard_draws_bars(svc, mb, alice, bars):
+    assert "draws this one as a bar" in expect(
+        400, build, svc, alice, "propose_table_columns", chart_id=41, hide=["count"]
+    )

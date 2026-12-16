@@ -76,16 +76,64 @@ _CLAIMS_CHANGE = re.compile(
 
 def honest_reply(text: str, steps: list[JsonDict]) -> str:
     """Output guardrail: nothing was prepared this turn, so a reply saying a preview is ready (or a change is done)
-    is not true. Say so instead, so the user is never left looking for a preview that does not exist."""
+    is not true. Say so instead, with the real reason when one is known, so the user is never left looking for a
+    preview that does not exist."""
     if not _CLAIMS_CHANGE.search(text or ""):
         return text
+    return stopped_reply(steps)
+
+
+# the last thing that stopped the turn, for when the model gives no usable answer (BUG-07: never a bare "say it again")
+_WHICH_CHART = re.compile(r"ask them which one \((.+?)\)\.?$")
+_FOR_THE_MODEL = re.compile(
+    r"\b(propose_\w+|get_\w+|tell the user|say so|do not|ask them|use exactly|instead:|reply|offer)\b|\(add \"", re.I
+)
+
+
+def stopped_reason(steps: list[JsonDict]) -> str | None:
+    """The last refusal of this turn, in words a user can read: the chart question, else its first sentence when that
+    sentence is about the dashboard (not an instruction written for the model)."""
+    errors = [str(st["error"]) for st in steps if st.get("error") and (st.get("tool") in PROPOSERS or st["tool"] == "preview")]
+    for err in reversed(errors):
+        which = _WHICH_CHART.search(err)
+        if which:
+            names = which.group(1).split(", ")
+            return "Which chart do you mean: " + (", ".join(names[:-1]) + " or " + names[-1] if len(names) > 1 else names[0]) + "?"
+    if not errors:
+        return None
+    first = re.sub(r'^"[^"]{1,80}":\s*', "", errors[-1]).split(". ")[0].strip().rstrip(".")
+    if not first or len(first) > 220 or _FOR_THE_MODEL.search(first):
+        return None
+    return first[0].upper() + first[1:] + "."
+
+
+def stopped_reply(steps: list[JsonDict], ran_out: bool = False) -> str:
+    reason = stopped_reason(steps)
+    if reason and reason.startswith("Which chart"):
+        return f"I need to know the chart first. {reason}"
+    if reason:
+        return f"Sorry, I could not prepare that, so nothing was changed. {reason}"
     tried = any(st.get("tool") in PROPOSERS and st.get("error") for st in steps)
+    if ran_out and not tried:
+        return (
+            "Sorry, I could not finish working that out, so nothing was changed. Could you name the chart and the "
+            "change you want?"
+        )
     return (
-        "Sorry, I could not prepare that change, so there is nothing to approve yet. Could you tell me once more "
-        "what you would like (which charts, and what to change)?"
+        "Sorry, I could not prepare that change, so nothing was changed. Could you tell me which chart and what "
+        "should change?"
         if tried
         else "Sorry, nothing was prepared yet, so there is nothing to approve. Could you say once more what to change?"
     )
+
+
+# sent when nothing was prepared: the model answers the user once more, in words, with the real reason (BUG-07)
+FINAL_NOTE = (
+    "NOTE FROM THE APP (not the user): nothing was prepared for this message and no more tools will run. Answer the "
+    "user now in plain words, 1 to 3 short sentences: what stopped you (the real reason, from the results above) and "
+    "the one question or choice that would let you do it (for example which chart they mean). Do not say a preview "
+    "is ready, and do not name tools, ids or error messages."
+)
 
 
 # the plan the user just said yes to: "Here is my plan:\n1. Customers by Segment: bar chart ..."
@@ -330,6 +378,25 @@ class Agent:
                 ).strip()
             return done(reply=f"{head} {extra}".strip(), proposal=p)
 
+        def final_answer(pending: list[JsonDict] | None) -> str | None:
+            """One more answer from the model, in words, when nothing was prepared: the real reason or question.
+            `pending`: the last round's tool results, still owed to the model (else the note goes as a message)."""
+            try:
+                if pending:
+                    sent = [dict(r, response=dict(r["response"], app_note=FINAL_NOTE)) for r in pending]
+                    last = ask(partial(session.send_results, sent), sent if traced else None)
+                elif hasattr(session, "say"):
+                    last = ask(partial(session.say, FINAL_NOTE), FINAL_NOTE if traced else None)
+                else:
+                    return None
+            except ModelUnavailable:  # busy now: the reason on record is still better than nothing
+                return None
+            steps.append({"tool": "final_answer", "args": {}, "error": None})
+            text = scrub_reply(last.text, charts)
+            return text if text and not _CLAIMS_CHANGE.search(text) else None
+
+        failed_once = lambda: any(st.get("error") for st in steps)  # noqa: E731
+
         for step in range(MAX_STEPS):
             if not turn.calls:
                 if prepared:  # Gemini finished (perhaps asking about one part): preview what it did prepare
@@ -337,8 +404,11 @@ class Agent:
                         return preview(turn.text)
                     except ServiceError as e:
                         return done(reply=f"Sorry, I could not prepare those changes: {e.message}", proposal=None)
+                text = scrub_reply(turn.text, charts)
+                if (not text or _CLAIMS_CHANGE.search(text)) and failed_once():  # no true answer: ask for the reason
+                    text = final_answer(None) or text
                 return done(
-                    reply=honest_reply(scrub_reply(turn.text, charts), steps)
+                    reply=honest_reply(text, steps) or stopped_reason(steps)
                     or "Sorry, I did not catch that. Could you say it another way?",
                     proposal=None,
                 )
@@ -403,7 +473,7 @@ class Agent:
                         {"name": r["name"], "response": {"error": e.message}} if r["name"] in PROPOSERS else r
                         for r in results
                     ]
-            if step == MAX_STEPS - 1:  # no round left: never pay for an answer nobody would read
+            if step == MAX_STEPS - 1:  # no round left: these results are only sent if an answer in words is needed
                 break
             turn = ask(partial(session.send_results, results), results if traced else None)
         if prepared:  # out of rounds, but some changes are ready: show those
@@ -414,7 +484,8 @@ class Agent:
         refused = [st["error"] for st in steps if st["tool"] == "preview" and "permissions" in str(st.get("error"))]
         if refused:  # Metabase's permissions stopped it: say so, never "ask it more simply"
             return done(reply=f"Sorry, I could not do that. {refused[-1]}", proposal=None)
-        return done(reply="Sorry, I could not work that out. Please try asking in a simpler way.", proposal=None)
+        # out of rounds with nothing prepared: the user gets the real reason, never "ask it more simply" (BUG-07)
+        return done(reply=final_answer(results) or stopped_reply(steps, ran_out=True), proposal=None)
 
 
 # ---------------------------------------------------------------- model routing

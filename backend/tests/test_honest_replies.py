@@ -16,7 +16,8 @@ def test_a_preview_claimed_without_a_proposal_is_replaced(svc, store, mb, alice)
     lie = Turn(text="I've prepared a preview of the line chart. Compare Before and After, then Approve or Reject.")
     out, _ = run_agent(svc, store, alice, 4, [failing, lie], "make it a line")
     assert out["proposal"] is None
-    assert "could not prepare that change" in out["reply"] and "preview" not in out["reply"].lower()
+    assert "preview" not in out["reply"].lower() and "once more" not in out["reply"]
+    assert 'Which chart do you mean: "Revenue"' in out["reply"]  # BUG-07: the real question, not "say it again"
 
 
 def test_honest_reply_keeps_real_answers_and_catches_claims():

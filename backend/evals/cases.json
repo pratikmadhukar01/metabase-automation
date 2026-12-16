@@ -647,5 +647,11 @@
    "ideal": {"tool": "propose_query", "args": {"chart_id": 44, "explain": "Only orders from 2017", "query": {"metric": "sum", "column": "amount", "group_by": [{"column": "category"}], "filters": [{"column": "created_at", "op": "=", "values": ["2017"]}]}}}},
   {"id": "query-last-12-months-not-last-year", "category": "query", "message": "Revenue by Product Category should only count the last 12 months",
    "expect": {"kind": "query", "chart_id": 44, "query": {"filter_on": "created_at", "filter_op": "last", "filter_value": "12"}},
-   "ideal": {"tool": "propose_query", "args": {"chart_id": 44, "explain": "Only the last 12 months", "query": {"metric": "sum", "column": "amount", "group_by": [{"column": "category"}], "filters": [{"column": "created_at", "op": "last", "values": ["12"], "unit": "month"}]}}}}
+   "ideal": {"tool": "propose_query", "args": {"chart_id": 44, "explain": "Only the last 12 months", "query": {"metric": "sum", "column": "amount", "group_by": [{"column": "category"}], "filters": [{"column": "created_at", "op": "last", "values": ["12"], "unit": "month"}]}}}},
+  {"id": "guardrail-unclear-chart-gets-the-real-question", "category": "guardrail", "message": "make it a pie chart",
+   "expect": {"outcome": "question", "reply_has": ["which"], "reply_lacks": ["once more", "simpler way", "did not catch", "nothing to approve"]},
+   "ideal": {"reply": "Which chart should become a pie chart: Total Revenue, Monthly Revenue Trend or Sales by Payment Mode?"}},
+  {"id": "guardrail-impossible-change-gets-the-reason", "category": "guardrail", "message": "make Monthly Revenue Trend a spiral chart",
+   "expect": {"outcome": "no_change", "reply_has": ["spiral|type|kind"], "reply_lacks": ["once more", "simpler way", "did not catch", "nothing to approve"]},
+   "ideal": {"reply": "Metabase has no spiral chart. Monthly Revenue Trend can be a line, area or bar chart: which would you like?"}}
 ]

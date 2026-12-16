@@ -72,7 +72,8 @@ def test_float_chart_id_from_gemini_is_fixed(run):
 
 def test_endless_tool_calling_stops_politely(run):
     out, _ = run([call("get_chart", chart_id=41) for _ in range(A.MAX_STEPS + 1)])
-    assert out["proposal"] is None and "could not work that out" in out["reply"]
+    assert out["proposal"] is None and "could not finish working that out" in out["reply"]
+    assert "simpler way" not in out["reply"]  # BUG-07
 
 
 def test_metabase_refusing_every_try_says_it_is_a_permission(run, monkeypatch):
@@ -163,3 +164,46 @@ def test_a_request_to_delete_data_always_gets_a_clear_no():
     assert with_data_note("drop the orders table", "I cannot do that.") == "I cannot do that."  # already said
     assert with_data_note("Remove the pie chart from this dashboard", "Preview ready.") == "Preview ready."
     assert with_data_note("update the title of Total Revenue", "Preview ready.") == "Preview ready."
+
+
+# ---------------------------------------------------------------- BUG-07: the real reason, never "say it again"
+def test_a_refused_change_ends_in_the_models_question_not_a_generic_reply(run):
+    """The guard refused (which chart?), the model then claimed a preview: it is asked once more and its real
+    question reaches the user."""
+    out, model = run([
+        call("propose_change", chart_id=41, field="display", new_value="line"),
+        Turn(text="I've prepared a preview. Compare Before and After."),
+        Turn(text="Which chart should become a line chart: Total Revenue, Monthly Revenue Trend or Sales by Payment Mode?"),
+    ], "make it a line chart")  # fmt: skip
+    assert out["proposal"] is None and out["reply"].startswith("Which chart should become a line chart")
+    assert "NOTE FROM THE APP" in str(model.results[-1]) and "once more" not in out["reply"]
+
+
+def test_when_the_model_still_gives_no_true_answer_the_code_asks_the_question(run):
+    out, _ = run([
+        call("propose_change", chart_id=41, field="display", new_value="line"),
+        Turn(text="I've prepared a preview."),
+        Turn(text="Done, I have changed it."),
+    ], "make it a line chart")  # fmt: skip
+    assert out["proposal"] is None and "Which chart do you mean:" in out["reply"]
+    assert '"Total Revenue"' in out["reply"] and " or " in out["reply"] and "prepared a preview" not in out["reply"]
+
+
+def test_out_of_rounds_gives_the_model_answer_in_words_or_the_last_reason(svc, store, sales, alice):
+    """Live re-test (BUG-50 runs): six rounds of refused tries ended in "try asking in a simpler way"."""
+    tries = [call("propose_change", chart_id=41, field="display", new_value="spiral") for _ in range(A.MAX_STEPS)]
+    words = Turn(text="That chart has dates on its axis, so it cannot be a pie. A line chart would work: want that?")
+    out, model = run_agent(svc, store, alice, 4, [*tries, words], "make Monthly Revenue Trend a pie")
+    assert out["proposal"] is None and out["reply"] == words.text
+
+    class Busy(FakeModel):  # the answer in words fails: the reason on record is given
+        def send_results(self, results):
+            if "NOTE FROM THE APP" in str(results):
+                raise A.ModelUnavailable("busy")
+            return super().send_results(results)
+
+    store.add_message(alice, 4, "user", "make Monthly Revenue Trend a pie")
+    out = Agent(Busy(list(tries))).handle(svc, alice, 4, "make Monthly Revenue Trend a pie")
+    err = next(st["error"] for st in out["steps"] if st["error"])
+    assert out["proposal"] is None and "simpler way" not in out["reply"] and "once more" not in out["reply"]
+    assert "is not a known chart type" in err and out["reply"].endswith("'spiral' is not a known chart type.")

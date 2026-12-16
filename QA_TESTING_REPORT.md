@@ -107,7 +107,7 @@ re-tested in the app the way it was found).
 | BUG-04 | "orange" is drawn yellow | Medium | Open | | |
 | BUG-05 | A change still shows "Applied" after it was undone | Low | Open | | |
 | BUG-06 | A chart named casually ("the signup trend chart") is refused | Medium–High | Open | | |
-| BUG-07 | When a guard refuses, the user gets a generic "tell me once more" | Medium | Open (seen 4 more times in the live re-test, L1 and L3) | | |
+| BUG-07 | When a guard refuses, the user gets a generic "tell me once more" | Medium | **Verified** | When nothing was prepared (a refusal, a false "preview ready", or out of AI rounds), the AI is asked once more for an answer in words with the real reason or question; if it still gives none, the code gives the last refusal ("Which chart do you mean: A, B or C?") | 5 tests, 2 eval cases; live chat: 2 out-of-rounds requests that gave "try asking in a simpler way" now give the real reason; an unclear chart gets "Which chart …?" |
 | BUG-08 | Reply repeats "I've prepared a preview" twice | Low | Open | | |
 | BUG-09 | Splitting a dashboard without tabs into two named tabs fails with a false statement | Medium | Open | | |
 | BUG-10 | A preview opens on the first tab, not on the tab with the change | Low–Medium | Open | | |
@@ -1312,6 +1312,14 @@ the asked-for result cannot be reached or needs several retries; **Low** = cosme
 - Severity: Medium. Reproducibility: about 6 times (T12, T84, T86, T118, T155 comparison tile).
 - Expected: the real question ("Which chart do you mean: A, B, C or D?"). Actual: "Sorry, I could not prepare
   that change ... Could you tell me once more what you would like (which charts, and what to change)?"
+
+- **Fix:** `agent.py`: `final_answer` (one more model call, no tools run, only when nothing was prepared),
+  `stopped_reason`/`stopped_reply` (the code's own fallback from the last refusal). The generic "say it again" and
+  "try asking in a simpler way" are gone.
+- **Status: Verified.** Live chat: "show revenue per product category as a bar chart" (generic reply in the BUG-50
+  re-test) and the follow-up "make it a pie chart" both ran out of rounds and now explain that revenue needs a SQL
+  chart and offer units sold; "change the colour of the chart to purple" → "Which chart would you like to make
+  purple?".
 
 ### BUG-08: Reply repeats "I've prepared a preview" twice
 - Severity: Low. Reproducibility: 1/1 (T13). The code's sentence and the model's own sentence are both shown.

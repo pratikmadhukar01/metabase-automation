@@ -29,7 +29,12 @@ class FakeModel:
 
     def send_results(self, results):
         self.results.append(results)
-        return self.script.pop(0)
+        return self.script.pop(0) if self.script else Turn()
+
+    def say(self, note):
+        """The app's note asking for an answer in words; with nothing scripted left, the model says nothing."""
+        self.results.append([{"name": "say", "response": {"note": note}}])
+        return self.script.pop(0) if self.script else Turn()
 
 
 def call(name, **args):

@@ -262,6 +262,11 @@ class LLMSession:
     def first(self) -> Any:
         return self._ask()
 
+    def say(self, note: str) -> Any:
+        """A note from the app (never the user's words), answered like any message."""
+        self.messages.append({"role": "user", "content": note})
+        return self._ask()
+
     def send_results(self, results: list[JsonDict]) -> Any:
         """Each tool result goes back under the id of the call it answers (in order; by name if the count differs)."""
         ids = list(self.call_ids)

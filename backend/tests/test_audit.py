@@ -146,11 +146,15 @@ def test_a_bad_model_price_is_ignored(monkeypatch):
 
 
 # ---------------------------------------------------------------- agent rounds and usage
-def test_no_gemini_call_is_made_after_the_last_round(svc, store, sales, alice):
+def test_after_the_last_round_only_one_answer_in_words_is_asked(svc, store, sales, alice):
+    """Out of rounds with nothing prepared: one more call, for the reason in words (BUG-07); its tools never run."""
     script = [call("list_charts", dashboard_id=4) for _ in range(agent_module.MAX_STEPS)]
+    script.append(Turn(text="I kept looking at the charts but could not tell which one you mean. Which one?",
+                       calls=[{"name": "list_charts", "args": {}}]))  # fmt: skip
     out, model = run_agent(svc, store, alice, 4, script)
-    assert len(model.results) == agent_module.MAX_STEPS - 1  # the answer to the last round's tools is never asked
-    assert out["proposal"] is None
+    assert len(model.results) == agent_module.MAX_STEPS and "NOTE FROM THE APP" in str(model.results[-1])
+    assert out["proposal"] is None and out["reply"].startswith("I kept looking")
+    assert [st["tool"] for st in out["steps"]].count("list_charts") == agent_module.MAX_STEPS
 
 
 def test_tokens_of_a_failed_turn_are_still_counted(svc, store, sales, alice, monkeypatch):

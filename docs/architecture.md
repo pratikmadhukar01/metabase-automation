@@ -114,7 +114,7 @@ Each feature has two files with the same name: the **tool** Gemini calls to prop
 1. **Gemini cannot write.** Its tools only read or propose. There is no delete, run-SQL or settings tool.
 2. **Ownership on every call.** The service checks the dashboard, and every tool checks the chart.
    Gemini is only ever shown the dashboard that is open.
-3. **SQL checks** (`safety/sqlcheck.py`): one SELECT only, only tables already used on the dashboard, no dangerous
+3. **SQL checks** (`safety/sqlcheck.py`): one SELECT only, only tables the user may see in Metabase (`ai/tools/tables.py`), no dangerous
    functions, `{{variables}}` kept, LIMIT capped. Then the SQL is **test-run on the draft** before the user sees it.
    Query-builder changes are checked column by column (`integrations/mbql.py`) and test-run the same way.
    Behind that, Metabase reads the business data as `metabase_reader`, a database login that can only read.

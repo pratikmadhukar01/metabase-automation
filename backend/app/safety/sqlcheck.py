@@ -3,7 +3,7 @@
 The rules (all must hold):
   1. one statement, and it is a SELECT (a WITH ... SELECT is fine)
   2. nothing that writes or changes anything (INSERT, UPDATE, DELETE, DROP, ...), no SELECT ... INTO
-  3. only tables that are already used on the user's dashboard
+  3. only tables the user may see in Metabase (named as SQL names them: orders, kaggle.orders)
   4. no dangerous database functions (pg_sleep, pg_read_file, dblink, ...)
   5. every {{variable}} the chart had is still there, and no new ones (the dashboard filter is wired to them)
 A read-only database user is a second lock; these checks are the first.
@@ -73,6 +73,15 @@ def tables_in(sql: str, engine: str = "postgres") -> set[str]:
     return {t.name.lower() for tree in trees for t in _real_tables(tree, exp)}
 
 
+def table_refs(sql: str, engine: str = "postgres") -> set[str]:
+    """The tables a query reads, as written: 'orders' or 'kaggle.orders' (lower case). Empty if it does not parse."""
+    trees, err = _parse(sql, engine)
+    if err or not trees:
+        return set()
+    _, exp = _sqlglot()
+    return {(f"{t.db}.{t.name}" if t.db else t.name).lower() for tree in trees for t in _real_tables(tree, exp)}
+
+
 def _real_tables(tree: Any, exp: Any) -> list[Any]:
     """The table references that are real tables. A name is a CTE only when it is not schema-qualified and is not
     used inside that same CTE's own body ("WITH payroll AS (SELECT * FROM payroll)" reads the real payroll)."""
@@ -90,10 +99,6 @@ def _real_tables(tree: Any, exp: Any) -> list[Any]:
         if t.db or t.catalog or name not in ctes or name in inside:
             real.append(t)
     return real
-
-
-def _schemas(tree: Any, exp: Any) -> set[str]:
-    return {f"{t.catalog}.{t.db}".lower().strip(".") for t in tree.find_all(exp.Table) if t.db or t.catalog}
 
 
 FORBIDDEN = (
@@ -151,16 +156,17 @@ def check(new_sql: str, old_sql: str, allowed_tables: set[str], engine: str = "p
         if BAD_FUNCS.match(str(a.name or "")):
             return f"The database function {a.name} is not allowed."
     allowed = {t.lower() for t in allowed_tables}
-    old_trees, _ = _parse(old_sql or "", engine)
-    old_schemas = set().union(*(_schemas(t, exp) for t in old_trees or [] if t is not None))
     for t in _real_tables(tree, exp):
-        name = t.name.lower()
-        schema = f"{t.catalog}.{t.db}".lower().strip(".")
-        if name not in allowed:
-            shown = ", ".join(sorted(allowed)) or "none"
-            return f"The table '{t.name}' is not used on this dashboard, so it cannot be used here. Allowed tables: {shown}."
-        if schema and schema not in old_schemas:
-            return f"The schema '{schema}' is not used by this chart, so it cannot be used here."
+        if t.catalog:
+            return f"Name tables as schema.table, without a database in front ({t.sql()})."
+        key = f"{t.db}.{t.name}".lower() if t.db else t.name.lower()
+        if key not in allowed:
+            shown = sorted(allowed)
+            more = f" and {len(shown) - 40} more" if len(shown) > 40 else ""
+            return (
+                f"The table '{key}' is not one this user may see in Metabase, so it cannot be used. "
+                f"Tables: {', '.join(shown[:40]) or 'none'}{more}."
+            )
     for lim in tree.find_all(exp.Limit):
         try:
             if int(lim.expression.name) > MAX_LIMIT:

@@ -68,10 +68,10 @@ and only after **Approve** is it applied. A backup is saved first and **Undo** r
 **More documentation** (in the `docs/` folder):
 | Doc | Read it to learn |
 |---|---|
-| [architecture.md](../docs/architecture.md) | the parts, how one chat message flows through them, where new code goes. **Start here** |
-| [database.md](../docs/database.md) | every table, proposal statuses, migrations, useful queries |
-| [evals.md](../docs/evals.md) | how Gemini's choices are measured, how to add a case, the score history |
-| [decisions.md](../docs/decisions.md) | why things are built this way |
+| [architecture.md](docs/architecture.md) | the parts, how one chat message flows through them, where new code goes. **Start here** |
+| [database.md](docs/database.md) | every table, proposal statuses, migrations, useful queries |
+| [evals.md](docs/evals.md) | how Gemini's choices are measured, how to add a case, the score history |
+| [decisions.md](docs/decisions.md) | why things are built this way |
 
 ## Run it
 All commands run from the `backend/` folder.
@@ -133,13 +133,13 @@ SELECT created_at, outcome, latency_ms, message, error FROM agent_traces ORDER B
 | Suggestions | When a dashboard opens: up to 4 **tips** worked out by our code (a pie over time -> line, bars over time -> area, a filter no chart follows, charts a filter misses, no headline numbers, no trend, too many charts for one page, an empty dashboard) and up to 4 **business ideas** from Gemini (from the columns, never data rows; one call, saved until the dashboard changes, at most every 6 hours, 10 per user per day). "Try it" sends the request to the chat as usual; x hides it for 30 days. **Next steps**: with every change (v3), Gemini also gives 2-3 next steps in the same call (a required field on its change tools); once the change is approved they show first in the box (on the new dashboard for a new or copied one), with no extra call | (opens with the dashboard; after an approve) | test_ideas |
 | Copy a chart | Add a copy to the dashboard (new title or type) | "Copy the pie as a bar chart" | test_duplicate |
 | Copy a dashboard | Full copy as a new dashboard | "Make a copy of this dashboard" | test_duplicate |
-| Chart data (SQL charts) | Top N, grouping, extra columns, what is counted | "Show only the top 5 payment modes" | test_sql |
+| Chart data (SQL charts) | Top N, grouping, extra columns, what is counted; joins to any table the user may see in Metabase | "Show only the top 5 payment modes" | test_sql |
 | New filter / connect filter | List of values (text, number) or date range on a column; linked to query-builder charts on that table and SQL charts with a matching {{variable}} | "Add a filter for payment mode" | test_build |
 | Tabs, headings, notes | New tab (charts moved onto it, or the same charts shown there as well: "same", "also", "copy" keep them where they are, enforced in code), heading or text box at the top or bottom; change or remove one already there (the rows it leaves free close up) | "Add a tab called Trends", "New tab with the same charts", "Change the heading to Q4" | test_build, test_text_and_filter_settings |
 | Filter settings | Several values or one; how it matches (text: is, contains, starts with ...; number: equal to, between, at least ...; date: single date, range, relative ...). The default is kept when it fits, cut to one value, or cleared. Refused for filters on SQL variables | "Let people pick several cities" | test_text_and_filter_settings |
 | Chart look | Number format (₹ or other currency, percent, decimals, lakhs / crores / thousands / millions as "12.5 L"), colours (whole chart; each series of a split bar/line/area/row/combo chart; pie slices, also kept in step with saved `pie.rows`; waterfall increase/decrease/total; progress bar; number tile; gauge ranges), values on the chart, axis titles (or hide them), goal line (kept at the same amount when the unit changes). A percent stored as 25 gets a "%" sign, one stored as 0.25 Metabase's percent. Undo puts back only the settings that changed, and is refused when one of them changed since | "Show Revenue in lakhs", "Make the bars green" | test_chart_format |
 | Table columns and colour rules | Hide, show, rename, reorder a table's columns; colour a column's cells or whole rows by a rule (<, >, =, at least ...), or a number tile below / above a value; or remove the rules. Renaming a column never renames the chart (enforced in code) | "Hide the Count column", "Rows red below 1 lakh" | test_chart_format |
-| New chart / new dashboard | Built from a table with metric, group by, filters, sort, top N; a new dashboard gets up to 6 charts, filters and a heading | "Build me a dashboard for payments" | test_build |
+| New chart / new dashboard | Built from any table the user may see in Metabase (Metabase's data permissions decide; tables an admin hid are left out), with metric, group by, filters, sort, top N; a new dashboard gets up to 6 charts, filters and a heading | "Build me a dashboard for payments" | test_build |
 | Chart data (query-builder charts) | Metric (count, sum, average, min, max, distinct), group by (dates by day to year), filters, sort, top N | "Show total amount per city, top 2 only" | test_query |
 | New chart | Copy of a SQL chart with new SQL and title; wired to the same filters | "Add a chart with count of payment modes" | test_sql |
 | Dashboard-first UI | One slim top bar; the dashboard fills the rest. The assistant, History and Help open in a side panel beside it. Review is a full-screen view with Approve / Reject always visible; dashboard previews use a **Now / After** switch | (manual) |
@@ -152,7 +152,7 @@ Every change goes through: **preview (draft copy) -> approve or reject -> backup
 |---|---|
 | Gemini can only read or propose. Only backend code writes, and only after Approve | app/ai/agent.py, app/changes/ |
 | Ownership checked on every request (a user reaches only their own dashboards and charts) | app/services/service.py, app/ai/tools/ |
-| SQL checks: one SELECT only, no INSERT/UPDATE/DELETE/DROP/INTO, only tables already on the dashboard, no dangerous functions, `{{variables}}` kept, LIMIT capped | app/safety/sqlcheck.py |
+| SQL checks: one SELECT only, no INSERT/UPDATE/DELETE/DROP/INTO, only tables the user may see in Metabase (named as `orders` or `kaggle.orders`), SQL only where Metabase lets the user write SQL, no dangerous functions, `{{variables}}` kept, LIMIT capped | app/safety/sqlcheck.py |
 | SQL is test-run on the draft copy first; a failing query never reaches the user | app/changes/sql.py |
 | Metabase reads the business data (`analytics_db`) as `metabase_reader`, a login that can only read: no insert, update, delete, drop or create, every transaction read-only, queries stopped after 60 s, no access to the app's own database | Postgres role; password in `.env` (`METABASE_READER_PASSWORD`) |
 | Gemini never writes Metabase's query format: it sends a simple description (metric, group by, filters) that is checked against the table's columns, then the backend builds the query | app/integrations/mbql.py |
@@ -177,7 +177,7 @@ Every change goes through: **preview (draft copy) -> approve or reject -> backup
 | Chart look, table columns and colour rules | Done (2026-12-15) | Tested on a copy of dashboard 136: ₹ in lakhs, green bars with values, axis titles, goal line, table columns renamed and reordered, red rows and green cells; seen in Metabase, exact Undo of all 10. Colours on every chart kind checked the same way (split bars, pie slices, number tile by value, waterfall). Legend and Indian comma grouping are not possible |
 | Several changes in one message | Done (2026-12-11) | Up to 6, one preview, all or nothing, untick to drop some. Tested on a copy of dashboard 4 (6 changes: preview, approve, exact undo). Real Gemini not tried yet (quota) |
 | New chart or dashboard from scratch | Done (2026-12-11) | Query-builder charts on tables the dashboard already uses; up to 6 charts per new dashboard |
-| New charts or dashboards on tables the dashboard does not use | Not built | Needs a rule for which tables each user may see |
+| New charts or dashboards on tables the dashboard does not use | Done (2026-12-16) | Any table Metabase shows the user. Tested on the real Metabase with the Kaggle Olist tables (schema kaggle). A new filter still uses a table the dashboard's charts read |
 | Delete a chart or dashboard everywhere | Off on purpose | Only "remove from this dashboard" |
 | Update the architecture docs and manager deck (REST design, filters, layout, copy, SQL) | Parked | |
 | Move the front end to React | Later | Plain HTML/CSS/JS for now |
@@ -314,7 +314,7 @@ python evals/run_evals.py --model anthropic/claude-haiku-5-5   # compare models 
 ```
 After each run it prints why runs failed (by type), behaviour scores and what changed since the last run; with
 `PHOENIX_URL` set, the run is also an experiment in Phoenix (`evals/phoenix_upload.py` uploads saved runs).
-Run it before any change to the prompt, the tools or the model. Do not let the score drop. Details: [docs/evals.md](../docs/evals.md).
+Run it before any change to the prompt, the tools or the model. Do not let the score drop. Details: [docs/evals.md](docs/evals.md).
 Results are saved in `evals/results/` (not committed).
 
 | Date | Model | Score | Notes |

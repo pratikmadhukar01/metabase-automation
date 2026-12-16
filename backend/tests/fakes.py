@@ -55,6 +55,9 @@ class FakeMetabase:
         self.dashboards = copy.deepcopy(dashboards)
         self.param_values = param_values or {}  # filter id -> list of values
         self.metadata = metadata or {"tables": []}  # what /api/database/<id>/metadata returns
+        # what /api/database returns: the databases the user may see (SQL allowed, default schema)
+        self.databases = [{"id": 2, "name": "Analytics DB", "engine": "postgres", "native_permissions": "write",
+                           "default_schema": "public"}]  # fmt: skip
         self.rows = rows  # rows a chart query returns
         self.log, self.writes, self.embedding_calls = [], [], []
         self.created = []  # ('card' or 'dashboard', id) made with POST
@@ -93,7 +96,12 @@ class FakeMetabase:
         if method != "GET" and not is_query:
             self.writes.append((method, path))
         if p[1] == "database":
-            return copy.deepcopy(self.metadata) if len(p) > 3 else {"id": 2, "engine": "postgres"}
+            if len(p) == 2:
+                return {"data": copy.deepcopy(self.databases)}
+            db = next((d for d in self.databases if str(d["id"]) == p[2]), None)
+            if db is None:
+                raise m.MetabaseError("You don't have permissions to do that.")
+            return copy.deepcopy(self.metadata) if len(p) > 3 else copy.deepcopy(db)
         if p[1] in ("card", "dashboard") and len(p) == 2 and method == "POST":  # create a new chart / dashboard
             new = {"id": self._new("id"), "description": None, **copy.deepcopy(j)}
             if p[1] == "card":

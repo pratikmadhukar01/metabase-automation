@@ -93,7 +93,20 @@ def mb(monkeypatch):
                     {"name": "payment_mode", "base_type": "type/Text"},
                 ],
             },
-            {"name": "secret_table", "fields": [{"name": "password", "base_type": "type/Text"}]},
+            # hidden by the Metabase admin: never listed or usable
+            {
+                "name": "secret_table",
+                "visibility_type": "hidden",
+                "fields": [{"name": "password", "base_type": "type/Text"}],
+            },
+            # not on the dashboard, but the user may see it in Metabase: usable, joins too
+            {
+                "name": "customers",
+                "schema": "public",
+                "fields": [{"name": "id", "base_type": "type/BigInteger"}, {"name": "city", "base_type": "type/Text"}],
+            },
+            # the same name in another schema: always named kaggle.customers
+            {"name": "customers", "schema": "kaggle", "fields": [{"name": "customer_id", "base_type": "type/Text"}]},
         ]
     }
     return fakes.use(monkeypatch, fakes.FakeMetabase(cards, dashboards, metadata=metadata))
@@ -199,7 +212,8 @@ def test_gemini_reads_sql_and_columns_but_never_data_rows(svc, mb, alice):
     assert tools.run_tool(ctx, "get_sql", {"chart_id": 42})["variables"] == ["city"]
     assert "query builder" in tools.run_tool(ctx, "get_sql", {"chart_id": 44})["error"]
     schema = tools.run_tool(ctx, "get_schema", {"dashboard_id": 4})
-    assert [t["table"] for t in schema["tables"]] == ["orders"]  # secret_table is not on the dashboard
+    # every table the user may see in Metabase, named as SQL names it; the hidden one never
+    assert [t["table"] for t in schema["tables"]] == ["orders", "customers", "kaggle.customers"]
     assert {"name": "amount", "type": "Float"} in schema["tables"][0]["columns"]
     assert tools.run_tool(ctx, "get_schema", {"dashboard_id": 6})["error"]
     assert "rows" not in json.dumps(schema)
@@ -305,3 +319,61 @@ def test_dashboard_with_dashboard_questions_uses_a_deep_draft_copy(svc, store, m
     assert new_card in mb.card_ids(7)
     svc.undo(alice, q["id"])
     assert set(mb.cards) == BASE
+
+
+# ---------------------------------------------------------------- every table the user may see in Metabase
+JOIN = (
+    "SELECT c.city, COUNT(*) AS orders_count FROM orders o JOIN customers c ON c.id = o.id "
+    "WHERE 1=1 [[AND o.city = {{city}}]] GROUP BY 1"
+)
+
+
+def test_sql_may_join_any_table_metabase_shows_the_user(svc, mb, alice):
+    """Reported: a join to a table no chart used yet was refused. Metabase decides what may be read, not the
+    dashboard."""
+    p = svc.propose_sql(alice, 4, 42, JOIN, "orders by customer city")
+    assert p["new"] == JOIN
+    svc.reject(alice, p["id"])
+    p = svc.propose_sql(alice, 4, 42, JOIN.replace("JOIN customers c", "JOIN kaggle.customers c"), "other schema")
+    svc.reject(alice, p["id"])
+
+
+@pytest.mark.parametrize("sql, words", [
+    (JOIN.replace("customers c", "secret_table c"), "not one this user may see"),  # hidden in Metabase
+    (JOIN.replace("customers c", "payroll c"), "not one this user may see"),  # Metabase does not show it
+    (JOIN.replace("customers c", "hr.customers c"), "not one this user may see"),  # another schema, not shown
+    (JOIN.replace("customers c", "otherdb.public.customers c"), "schema.table"),  # another database
+    (JOIN.replace("customers c", "public.secret_table c"), "not one this user may see"),
+])  # fmt: skip
+def test_tables_metabase_does_not_show_are_refused(svc, mb, alice, sql, words):
+    assert words in expect(400, svc.propose_sql, alice, 4, 42, sql, "x")
+    assert set(mb.cards) == BASE
+
+
+def test_no_sql_where_metabase_does_not_let_the_user_write_sql(svc, mb, alice):
+    mb.databases[0]["native_permissions"] = "none"
+    assert "does not let this user write SQL" in expect(400, svc.propose_sql, alice, 4, 42, TOP5, "x")
+    ctx = svc.context(alice, [4])
+    assert "does not let this user write SQL" in tools.run_tool(ctx, "get_schema", {"dashboard_id": 4})["error"]
+    assert "does not let this user write SQL" in expect(
+        400, svc.propose_duplicate_chart, alice, 4, 42, "x", None, "", TOP5, "x"
+    )
+    assert set(mb.cards) == BASE
+
+
+def test_a_database_metabase_does_not_show_gives_no_tables(svc, mb, alice):
+    mb.databases = []  # the user has no access to it in Metabase
+    assert expect(400, svc.propose_sql, alice, 4, 42, TOP5, "x")
+    ctx = svc.context(alice, [4])
+    assert tools.run_tool(ctx, "get_schema", {"dashboard_id": 4})["error"]
+
+
+def test_many_tables_come_as_names_then_columns_on_request(svc, mb, alice):
+    mb.metadata["tables"] += [
+        {"name": f"t{i}", "fields": [{"name": f"c{j}", "base_type": "type/Text"} for j in range(30)]} for i in range(20)
+    ]
+    ctx = svc.context(alice, [4])
+    out = tools.run_tool(ctx, "get_schema", {"dashboard_id": 4})
+    assert "call again" in out["note"] and {"table": "t3", "columns": 30} in out["tables"]
+    out = tools.run_tool(ctx, "get_schema", {"dashboard_id": 4, "tables": ["t3", "kaggle.customers", "nope"]})
+    assert [t["table"] for t in out["tables"]] == ["t3", "kaggle.customers"] and out["unknown"] == ["nope"]

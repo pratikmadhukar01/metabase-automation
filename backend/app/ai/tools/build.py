@@ -1,15 +1,17 @@
 """Gemini tools for building: add a filter, connect a filter, add a tab, add a heading/text, a new chart from scratch,
 a new dashboard from scratch. All only save a proposal; app/changes/dashboard.py and build.py do the work.
 
-Tables: only tables the open dashboard already uses (by its SQL or query-builder charts) may be used.
+Tables: new charts and dashboards may use every table the user may see in Metabase (tables.py). A new filter uses
+a column of a table the dashboard's charts read (a filter on another table would connect to nothing).
 """
 
 import re
 import uuid
 from typing import Any
 
+from app.ai.tools import tables as _tables
 from app.ai.tools.context import Context, agrees, mentioned
-from app.ai.tools.sql import dashboard_tables
+from app.ai.tools.sql import engine_of
 from app.changes.charts import ALLOWED_DISPLAY
 from app.changes.dashboard import (
     FILTER_TYPES,
@@ -31,7 +33,8 @@ from app.changes.layout import signature
 from app.core.types import JsonDict, ToolResult
 from app.integrations import mbql
 from app.integrations import metabase as m
-from app.integrations.shapes import dashcard_for_chart, database_of
+from app.integrations.shapes import dashcard_for_chart, database_of, native_sql
+from app.safety import sqlcheck
 
 MAX_NEW_CHARTS = 6
 MAX_TEXT = 500
@@ -45,22 +48,28 @@ _CHANGE_TEXT = re.compile(
 _ADD_WORDS = re.compile(r"\b(add|new|another|insert|create|put)\b", re.I)
 
 
-# ---------------------------------------------------------------- tables the dashboard uses
+# ---------------------------------------------------------------- tables
 def dashboard_table_list(ctx: Context, dashboard_id: int) -> list[JsonDict]:
-    """[{database_id, table_id, name, fields}] for every table a chart on this dashboard reads."""
-    wanted: dict[int, set[Any]] = {}  # database -> table ids and lower-case names
+    """[{database_id, table_id, name, fields}] for every table a chart on this dashboard reads (that the user may
+    see in Metabase): where a new filter's column comes from."""
+    ids: dict[int, set[Any]] = {}  # database -> table ids (query-builder charts)
+    refs: dict[int, set[str]] = {}  # database -> tables as the SQL writes them
     for cid in ctx.charts_on(dashboard_id):
         card = m.get_card(cid)
-        db, table = database_of(card), mbql.table_of(card)
-        if db is not None and table is not None:
-            wanted.setdefault(db, set()).add(table)
-    for db, names in dashboard_tables(ctx, dashboard_id).items():
-        wanted.setdefault(db, set()).update(names)
+        db, table, sql = database_of(card), mbql.table_of(card), native_sql(card)
+        if db is None:
+            continue
+        if table is not None:
+            ids.setdefault(db, set()).add(table)
+        if sql:
+            refs.setdefault(db, set()).update(sqlcheck.table_refs(sql, engine_of(db)))
     out = []
-    for db, keys in wanted.items():
-        for t in m.db_metadata(db).get("tables", []):
-            if t.get("id") in keys or (t.get("name") or "").lower() in keys:
-                out.append({"database_id": db, "table_id": t["id"], "name": t["name"], "fields": t.get("fields") or []})
+    for db in sorted(set(ids) | set(refs)):
+        for t in _tables.tables_in(ctx, db):
+            plain = t["name"].split(".")[-1].lower()
+            names = {t["name"].lower(), f"{t['schema']}.{plain}".lower() if t["schema"] else plain}
+            if t["table_id"] in ids.get(db, set()) or names & refs.get(db, set()):
+                out.append(t)
     return out
 
 
@@ -69,22 +78,31 @@ def _columns(t: JsonDict) -> list[JsonDict]:
 
 
 def _find_table(ctx: Context, dashboard_id: int, table: str | None) -> JsonDict | str:
-    tables = dashboard_table_list(ctx, dashboard_id)
+    """A table for a new chart: any table the user may see in Metabase."""
+    tables = _tables.table_list(ctx, dashboard_id)
     if not tables:
-        return "This dashboard's charts use no tables I can read, so nothing new can be built here."
+        return "Metabase shows this user no tables, so nothing new can be built. An admin can give data access."
     if not table and len(tables) == 1:
         return tables[0]
-    found = next((t for t in tables if t["name"].lower() == str(table or "").lower()), None)
-    return found or f"Unknown table '{table}'. Use one of: {', '.join(t['name'] for t in tables)}."
+    found = _tables.find(tables, table)
+    if found is not None:
+        return found
+    names = [t["name"] for t in tables]
+    more = f" and {len(names) - 60} more (get_tables)" if len(names) > 60 else ""
+    return f"Unknown table '{table}'. Use one of: {', '.join(names[:60])}{more}."
 
 
-def _find_column(ctx: Context, dashboard_id: int, column: str | None, table: str | None) -> JsonDict | str:
-    """column_info for a column of a dashboard table (searching every table if none is named)."""
-    tables = dashboard_table_list(ctx, dashboard_id)
+def _find_column(
+    ctx: Context, dashboard_id: int, column: str | None, table: str | None, among: list[JsonDict] | None = None
+) -> JsonDict | str:
+    """column_info for a column of the tables the dashboard's charts read, or of `among` (a new dashboard's
+    tables), searching every one of them if no table is named."""
+    tables = dashboard_table_list(ctx, dashboard_id) if among is None else among
     if table:
-        t = _find_table(ctx, dashboard_id, table)
-        if isinstance(t, str):
-            return t
+        t = _tables.find(tables, table)
+        if t is None:
+            shown = ", ".join(x["name"] for x in tables) or "none"
+            return f"A filter can only use a table the charts read: {shown} (not '{table}')."
         tables = [t]
     for t in tables:
         f = next((f for f in t["fields"] if f["name"].lower() == str(column or "").strip().lower()), None)
@@ -110,13 +128,17 @@ def _filter_column(ctx: Context, dashboard_id: int, prm: JsonDict, column: str |
     return _find_column(ctx, dashboard_id, column or prm.get("slug") or prm.get("name"), None)
 
 
-def get_tables(ctx: Context, dashboard_id: int) -> ToolResult:
+def get_tables(ctx: Context, dashboard_id: int, tables: list[Any] | None = None) -> ToolResult:
+    """Every table the user may see in Metabase (for new charts and dashboards), with column names and kinds, and
+    which of them the dashboard's charts already read (new filters use those)."""
     if dashboard_id not in ctx.dashboard_ids:
         return {"error": "The user does not have access to that dashboard."}
-    tables = dashboard_table_list(ctx, dashboard_id)
-    if not tables:
-        return {"error": "This dashboard's charts use no tables I can read."}
-    return {"tables": [{"table": t["name"], "columns": _columns(t)} for t in tables]}
+    found = _tables.table_list(ctx, dashboard_id)
+    if not found:
+        return {"error": "Metabase shows this user no tables, so nothing new can be built. An admin can give access."}
+    out = _tables.listing(found, tables, lambda f: {"name": f["name"], "kind": mbql.kind_of(f)})
+    out["on_this_dashboard"] = [t["name"] for t in dashboard_table_list(ctx, dashboard_id)]
+    return out
 
 
 def _save(ctx: Context, dashboard_id: int, **fields: Any) -> ToolResult:
@@ -804,7 +826,8 @@ def propose_new_dashboard(
     new_filters = []
     for f in filters or []:
         column = f.get("column") if isinstance(f, dict) else f
-        col = _find_column(ctx, dashboard_id, column, f.get("table") if isinstance(f, dict) else None)
+        among = [t for s in specs for t in _tables.table_list(ctx, dashboard_id) if t["table_id"] == s["table_id"]]
+        col = _find_column(ctx, dashboard_id, column, f.get("table") if isinstance(f, dict) else None, among)
         if isinstance(col, str):
             return {"error": col}
         label = (f.get("label") if isinstance(f, dict) else None) or col["name"].replace("_", " ").capitalize()
@@ -861,9 +884,18 @@ _DASH = {"type": "integer", "description": "The dashboard (always the open one).
 DECLARATIONS = [
     {
         "name": "get_tables",
-        "description": "List the tables this dashboard's charts use (SQL and query-builder), with column names and kinds "
-        "(text, number, date). New filters, charts and dashboards can only use these.",
-        "parameters": {"type": "object", "properties": {"dashboard_id": _DASH}, "required": ["dashboard_id"]},
+        "description": "List every table the user may see in Metabase, with column names and kinds (text, number, "
+        "date): new charts and dashboards may use any of them, named as listed. on_this_dashboard: the tables the "
+        "dashboard's charts already read (a new filter must use one of those). With many tables only names come back: "
+        "call again with tables=[...] for their columns.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "dashboard_id": _DASH,
+                "tables": {"type": "array", "items": {"type": "string"}, "description": "Only these tables (optional)."},
+            },
+            "required": ["dashboard_id"],
+        },
     },
     {
         "name": "propose_add_filter",
@@ -1057,7 +1089,7 @@ DECLARATIONS = [
     },
     {
         "name": "propose_new_chart",
-        "description": "Propose a brand NEW chart on this dashboard, built from a table in get_tables (no SQL needed). "
+        "description": "Propose a brand NEW chart on this dashboard, built from any table in get_tables (no SQL needed). "
         "If the user has not said what it should show, ask first.",
         "parameters": {
             "type": "object",

@@ -268,6 +268,13 @@ def get_database(database_id: int) -> JsonDict:
     return mb("GET", f"/api/database/{database_id}")
 
 
+def databases() -> list[JsonDict]:
+    """The databases the current user may see, with whether they may write SQL there (native_permissions) and the
+    default schema. Connection details in the answer are never passed on."""
+    found = mb("GET", "/api/database")
+    return list(found.get("data", []) if isinstance(found, dict) else found or [])
+
+
 def db_metadata(database_id: int) -> JsonDict:
     """Tables and their columns (names and types only, never data rows)."""
     return mb("GET", f"/api/database/{database_id}/metadata")

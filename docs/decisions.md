@@ -105,7 +105,7 @@ charts say so, and their title, type and layout can still be changed.
 turns that into the dashboard Metabase should save, and the same function runs on the draft copy and on the live
 dashboard, so the preview and the result always match. A new filter connects itself: to query-builder charts on the
 same table (by column) and to SQL charts that have a `{{variable}}` with the column's name. New charts are
-query-builder charts, built only from tables the dashboard already uses.
+query-builder charts, built only from tables the dashboard already uses (changed in #41: any table Metabase shows the user).
 **Cost:** SQL charts without a matching variable are not filtered (the preview says which). Metabase deletes a tab
 together with its cards, so Undo of a new tab moves the cards back first, then removes the tab.
 
@@ -405,4 +405,21 @@ Checked on a copy of dashboard 136 set up as it was: the last chart became full 
   model.
 - The preview names what happens: "Main (all current charts), Overview (also showing ...; they stay where they are
   too)" or "Main (the other charts), Overview (with ... moved there)": never "all current charts" when some move.
+
+### 41. Any table the user may see in Metabase, not only the dashboard's
+- Before, new charts and SQL could only use tables the open dashboard's charts already read: a safe stand-in while
+  the app had no rule of its own for who may see which table. Since #36 Metabase signs users in, and Metabase already
+  has that rule (data permissions). Tested with real data (Kaggle Olist, 9 tables): a join to a table no chart used
+  yet was refused, which made the assistant hardly usable on a new dataset.
+- Now `ai/tools/tables.py` asks Metabase, as the user, for their databases and tables. Only those are listed or
+  usable: new charts and dashboards, and SQL (joins included). Tables a Metabase admin hid (hidden, technical, cruft)
+  are left out even for SQL. SQL is only written where Metabase lets the user write SQL ("native" permission).
+  Metabase's demo database is only offered when a chart already uses it.
+- Tables are named as SQL names them: `orders` in the default schema (public), `kaggle.orders` in another, so two
+  tables called orders are never mixed up; a name from another database (`db.schema.table`) is refused.
+- A new filter still uses a table the dashboard's charts read: on any other table it would connect to nothing.
+- Many tables: the model is sent their names; columns come from get_tables / get_schema (with tables=[...] when
+  there are more than 400 columns).
+- To keep a table away from the assistant: take the user's access away in Metabase, or hide the table in Metabase's
+  Table Metadata.
 

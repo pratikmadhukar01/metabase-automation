@@ -236,7 +236,7 @@ def snapshot(dashboard_id: int) -> tuple[str, str, JsonDict, dict[str, list[tupl
         sql = native_sql(card) if card.get("id") else None
         if sql:
             sqls.append((database_of(card), sql))
-    tables = contexts._tables(dashboard_id, sqls)
+    tables, _ = contexts._tables(sqls, set())  # ideas come from the tables the dashboard already reads
     return text, hashlib.sha256(text.encode()).hexdigest(), dash, tables
 
 

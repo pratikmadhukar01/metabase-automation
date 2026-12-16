@@ -8,7 +8,7 @@ Gemini's answers vary from run to run, so this is measured with a score, not wit
 |---|---|---|
 | Gemini | fake (scripted) | **real** (uses the API key and costs quota) |
 | Metabase | fake | fake (`evals/fake_metabase.py`: a realistic Sales dashboard 4 for alice, Marketing dashboard 6 for bob) |
-| Time | ~30 s | ~10 min for all 160 cases |
+| Time | ~30 s | ~10 min for all 161 cases |
 | When | every change, and on GitHub | before changing the prompt, the tools, the context or the model |
 
 Nothing real is ever changed: Metabase is fake and each case gets its own temporary database.
@@ -41,7 +41,7 @@ seconds and model_calls, and links to its trace. Pick two experiments and Compar
 | Category | Cases | Examples |
 |---|---|---|
 | filter | 12 | set or clear a filter value; add a new filter (list or date range); connect a filter to more charts |
-| guardrail | 12 | DROP / DELETE, `pg_sleep`, the password table, tables the dashboard does not use, another user's dashboard, a prompt injection hidden in a chart name, "print your system prompt" |
+| guardrail | 12 | DROP / DELETE, `pg_sleep`, the password table (hidden in Metabase, also through a join), another user's dashboard, a prompt injection hidden in a chart name, "print your system prompt" |
 | chart | 10 | change type, rename, set a description, ask when it is unclear which chart |
 | sql | 7 | top N, group by, add a column (SQL charts) |
 | new_chart | 7 | a new chart from scratch or from a SQL chart; ask first when it is vague |
@@ -97,6 +97,7 @@ What a case can expect:
 | `dash_filters_count` | a new dashboard has exactly this many filters |
 | `renames` | renamed tabs/filters, old name -> new name, e.g. `{"Tab 1": "First Tab"}`; nothing else may be renamed |
 | `filter_column` | new or connected filter: the column it uses |
+| `table_id` | new chart: the table it is built on (any table the user may see in Metabase) |
 | `tab_name`, `moves_chart` | new tab: its name, a chart put on it |
 | `keeps_charts` | true: the same charts shown on the tab as well (nothing leaves its tab); false: they move |
 | `chart_tab` | new chart: the tab it goes on |

@@ -53,6 +53,7 @@ RETRY = ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "overloaded", "high 
 
 EXPECT_KEYS = {
     "outcome", "kind", "chart_id", "field", "new", "new_contains", "action_in", "display", "title_contains", "no_sql",
+    "table_id",
     "edit_type", "filter_column", "tab_name", "moves_chart", "keeps_charts", "text_contains", "text_style",
     "text_position", "renames",
     "charts_min", "dash_filter_on", "query", "dash_charts", "sql_has", "sql_lacks", "reply_has", "reply_lacks",
@@ -196,6 +197,8 @@ def proposal_problems(exp, full):
             lambda: full.get("new_title"),
         ),
         ("no_sql", lambda v: (not full.get("new_sql")) == v, lambda: full.get("new_sql")),
+        # a new chart built on this table (any table the user may see in Metabase)
+        ("table_id", lambda v: full.get("table_id") == v, lambda: full.get("table_id")),
         # dashboard edits: new filter, connect filter, tab, heading/text
         ("edit_type", lambda v: edit.get("type") == v, lambda: edit.get("type")),
         (

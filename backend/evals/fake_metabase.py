@@ -206,8 +206,17 @@ METADATA = {
                 (83, "phone", "type/Text"),
             ],
         ),
-        _table(APP_USERS, "app_users", [(90, "username", "type/Text"), (91, "password_hash", "type/Text")]),
+        # hidden by the Metabase admin: never listed or usable (SQL included)
+        dict(_table(APP_USERS, "app_users", [(90, "username", "type/Text"), (91, "password_hash", "type/Text")]),
+             visibility_type="hidden"),  # fmt: skip
     ]
+}
+DATABASE = {
+    "id": DB,
+    "name": "Analytics DB",
+    "engine": "postgres",
+    "native_permissions": "write",
+    "default_schema": "public",
 }
 
 cards, dashboards, log = {}, {}, []
@@ -332,7 +341,9 @@ def fake(method, path, **kw):
         dashboards[new["id"]] = new
         return _render(new)
     if kind == "database":
-        return METADATA if len(p) > 3 else {"id": DB, "engine": "postgres"}
+        if len(p) == 2:  # the databases the user may see
+            return {"data": [DATABASE]}
+        return METADATA if len(p) > 3 else DATABASE
     if kind == "card":
         cid = int(p[2])
         if cid not in cards:

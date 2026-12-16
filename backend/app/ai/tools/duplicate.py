@@ -3,7 +3,7 @@
 import uuid
 
 from app.ai.tools.context import Context
-from app.ai.tools.sql import QB_NEW_CHART, dashboard_tables, engine_of
+from app.ai.tools.sql import QB_NEW_CHART, engine_of, sql_rules
 from app.changes.charts import ALLOWED_DISPLAY, display_warnings
 from app.changes.layout import signature
 from app.core.types import ToolResult
@@ -47,8 +47,8 @@ def propose_duplicate_chart(
         if old is None:
             return {"error": QB_NEW_CHART}
         db = database_of(card)
-        allowed = dashboard_tables(ctx, dashboard_id).get(db, set()) if db is not None else set()
-        err = sqlcheck.check(new_sql, old, allowed, engine_of(db))
+        allowed, err = sql_rules(ctx, db)
+        err = err or sqlcheck.check(new_sql, old, allowed, engine_of(db))
         if err:
             return {"error": err}
     dash = ctx.dashboard(dashboard_id)
@@ -131,7 +131,7 @@ DECLARATIONS = [  # what Gemini is told about these tools
                     "description": (
                         "Optional. Only for a SQL chart: the complete new SQL for the copy, which makes it a NEW "
                         "chart with different data. Same rules as propose_sql (one SELECT, keep the {{variables}}, "
-                        "only tables from get_schema)."
+                        "only tables from get_schema, named as listed there)."
                     ),
                 },
                 "explain": {"type": "string", "description": "One short plain sentence: what the new chart shows."},

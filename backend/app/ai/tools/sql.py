@@ -1,7 +1,9 @@
 """Gemini tools: read a chart's SQL and the tables it may use, propose new SQL."""
 
 import uuid
+from typing import Any
 
+from app.ai.tools import tables as _tables
 from app.ai.tools.context import Context
 from app.core.types import ToolResult
 from app.integrations import metabase as m
@@ -24,15 +26,22 @@ def engine_of(database_id: int | None) -> str:
         return "postgres"
 
 
-def dashboard_tables(ctx: Context, dashboard_id: int) -> dict[int, set[str]]:
-    """{database_id: set of lower-case table names} used by the SQL charts on this dashboard."""
-    found: dict[int, set[str]] = {}
+def sql_databases(ctx: Context, dashboard_id: int) -> list[int]:
+    """The databases this dashboard's SQL charts run on (new SQL always runs where its chart runs)."""
+    found: set[int] = set()
     for cid in ctx.charts_on(dashboard_id):
         card = m.get_card(cid)
-        sql, db = native_sql(card), database_of(card)
-        if sql and db:
-            found.setdefault(db, set()).update(sqlcheck.tables_in(sql, engine_of(db)))
-    return found
+        db = database_of(card)
+        if native_sql(card) and db is not None:
+            found.add(db)
+    return sorted(found)
+
+
+def sql_rules(ctx: Context, database_id: int | None) -> tuple[set[str], str | None]:
+    """(table names SQL may use on this database, an error when the user may not write SQL there)."""
+    if database_id is None or not _tables.can_write_sql(ctx, database_id):
+        return set(), _tables.no_sql_message(ctx, database_id)
+    return _tables.sql_allowed(ctx, database_id), None
 
 
 def get_sql(ctx: Context, chart_id: int) -> ToolResult:
@@ -45,25 +54,24 @@ def get_sql(ctx: Context, chart_id: int) -> ToolResult:
     return {"id": chart_id, "name": card.get("name"), "sql": sql, "variables": sorted(sqlcheck.tags_in(sql))}
 
 
-def get_schema(ctx: Context, dashboard_id: int) -> ToolResult:
+def get_schema(ctx: Context, dashboard_id: int, tables: list[Any] | None = None) -> ToolResult:
+    """Every table the user may see in Metabase on the database(s) of this dashboard's SQL charts, with column names
+    and types (never data). Names are written as the SQL must write them (orders, kaggle.orders)."""
     if dashboard_id not in ctx.dashboard_ids:
         return {"error": "The user does not have access to that dashboard."}
-    out = []
-    for db, names in dashboard_tables(ctx, dashboard_id).items():
-        for t in m.db_metadata(db).get("tables", []):
-            if (t.get("name") or "").lower() in names:
-                out.append(
-                    {
-                        "table": t["name"],
-                        "columns": [
-                            {"name": f.get("name"), "type": str(f.get("base_type", "")).replace("type/", "")}
-                            for f in t.get("fields", [])
-                        ],
-                    }
-                )
-    if not out:
-        return {"error": "No SQL charts on this dashboard, so there are no tables to list."}
-    return {"dashboard_id": dashboard_id, "tables": out}
+    dbs = sql_databases(ctx, dashboard_id)
+    if not dbs:
+        return {"error": "No SQL charts on this dashboard: new charts are built with get_tables and propose_new_chart."}
+    writable = [db for db in dbs if _tables.can_write_sql(ctx, db)]
+    if not writable:
+        return {"error": _tables.no_sql_message(ctx, dbs[0])}
+    found = [t for db in writable for t in _tables.tables_in(ctx, db)]
+    if not found:
+        return {"error": "Metabase shows this user no tables in this chart's database."}
+    out = _tables.listing(
+        found, tables, lambda f: {"name": f.get("name"), "type": str(f.get("base_type", "")).replace("type/", "")}
+    )
+    return {"dashboard_id": dashboard_id, **out}
 
 
 def propose_sql(ctx: Context, chart_id: int, new_sql: str | None, explain: str | None = None) -> ToolResult:
@@ -78,8 +86,8 @@ def propose_sql(ctx: Context, chart_id: int, new_sql: str | None, explain: str |
     if new_sql == old.strip():
         return {"error": "That is the same SQL the chart already has."}
     db = database_of(card)
-    allowed = dashboard_tables(ctx, dashboard_id).get(db, set()) if db is not None else set()
-    err = sqlcheck.check(new_sql, old, allowed, engine_of(db))
+    allowed, err = sql_rules(ctx, db)
+    err = err or sqlcheck.check(new_sql, old, allowed, engine_of(db))
     if err:
         return {"error": err}
     pid = uuid.uuid4().hex[:8]
@@ -120,12 +128,20 @@ DECLARATIONS = [  # what Gemini is told about these tools
     {
         "name": "get_schema",
         "description": (
-            "List the database tables this dashboard's charts use, with their column names and types (no data). "
-            "Only these tables may be used in new SQL."
+            "List the database tables new SQL may use: every table the user may see in Metabase on the SQL charts' "
+            "database, with column names and types (no data). Write table names exactly as listed (orders, "
+            "kaggle.orders). With many tables only names come back: call again with tables=[...] for their columns."
         ),
         "parameters": {
             "type": "object",
-            "properties": {"dashboard_id": {"type": "integer", "description": "The dashboard to look at."}},
+            "properties": {
+                "dashboard_id": {"type": "integer", "description": "The dashboard to look at."},
+                "tables": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Only these tables (optional).",
+                },
+            },
             "required": ["dashboard_id"],
         },
     },
@@ -134,7 +150,8 @@ DECLARATIONS = [  # what Gemini is told about these tools
         "description": (
             "Propose a NEW SQL query for one SQL chart (for example: top 5 only, a different grouping, an extra column). "
             "Read the current SQL with get_sql and the columns with get_schema first. Write ONE complete SELECT statement, "
-            "keep every {{variable}} and [[optional clause]] the chart already has, and use only tables from get_schema. "
+            "keep every {{variable}} and [[optional clause]] the chart already has, and use only tables from get_schema "
+            "(named exactly as listed; joins between them are fine). "
             "Nothing changes until the user approves."
         ),
         "parameters": {

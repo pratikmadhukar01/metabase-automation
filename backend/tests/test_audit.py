@@ -13,6 +13,7 @@ from app.services.service import ServiceError
 from tests.helpers import FakeModel, call, expect, run_agent
 
 OLD = "SELECT city, SUM(amount) FROM public.orders WHERE 1=1 [[AND city = {{city}}]] GROUP BY 1"
+ALLOWED = {"orders", "public.orders"}  # what tables.sql_allowed gives for public.orders (public: the default schema)
 
 
 # ---------------------------------------------------------------- SQL checker
@@ -30,7 +31,7 @@ OLD = "SELECT city, SUM(amount) FROM public.orders WHERE 1=1 [[AND city = {{city
     ],
 )
 def test_sql_tricks_are_refused(sql):
-    assert sqlcheck.check(sql, OLD, {"orders"})
+    assert sqlcheck.check(sql, OLD, ALLOWED)
 
 
 def test_normal_ctes_and_the_same_schema_still_pass():
@@ -38,8 +39,8 @@ def test_normal_ctes_and_the_same_schema_still_pass():
         "WITH t AS (SELECT city, amount FROM orders) "
         "SELECT city, SUM(amount) FROM t WHERE 1=1 [[AND city = {{city}}]] GROUP BY 1"
     )
-    assert sqlcheck.check(cte, OLD, {"orders"}) is None
-    assert sqlcheck.check(OLD.replace("SUM", "AVG"), OLD, {"orders"}) is None
+    assert sqlcheck.check(cte, OLD, ALLOWED) is None
+    assert sqlcheck.check(OLD.replace("SUM", "AVG"), OLD, ALLOWED) is None
 
 
 # ---------------------------------------------------------------- two clicks at once

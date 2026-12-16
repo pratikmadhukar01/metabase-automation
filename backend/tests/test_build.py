@@ -5,6 +5,7 @@ import copy
 
 import pytest
 
+from app.ai import tools
 from app.ai.agent import Turn
 from app.integrations import mbql
 from app.integrations.shapes import native_sql
@@ -572,3 +573,55 @@ def test_a_date_filter_named_unlike_its_column_connects_to_the_only_date_column(
     )
     p = build(svc, alice, "propose_connect_filter", filter_name="Order Date")
     assert p["edit"]["column"]["name"] == "created_at"
+
+
+# ---------------------------------------------------------------- every table the user may see in Metabase
+CUSTOMERS = [{"id": 90, "name": "customer_state", "base_type": "type/Text"},
+             {"id": 91, "name": "signup_date", "base_type": "type/Date"}]  # fmt: skip
+
+
+@pytest.fixture
+def more_tables(mb):
+    mb.metadata["tables"] += [
+        {"id": 20, "name": "customers", "schema": "kaggle", "fields": CUSTOMERS},
+        {"id": 21, "name": "payroll", "schema": "public", "visibility_type": "hidden", "fields": CUSTOMERS},
+    ]
+    return mb
+
+
+def test_a_new_chart_may_use_any_table_metabase_shows(svc, more_tables, alice):
+    q = {"metric": "count", "group_by": ["customer_state"]}
+    for name in ("kaggle.customers", "customers"):  # its full name, or its plain one when no other has it
+        p = build(svc, alice, "propose_new_chart", title="Customers by state", display="bar", table=name, query=q)
+        assert p["table_id"] == 20 and p["database_id"] == 2
+        svc.reject(alice, p["id"])
+    assert "Unknown table 'payroll'" in expect(  # hidden by the Metabase admin
+        400, build, svc, alice, "propose_new_chart", title="x", display="bar", table="payroll", query=q
+    )
+
+
+def test_get_tables_lists_every_visible_table_and_the_dashboards_own(svc, more_tables, alice):
+    ctx = svc.context(alice, [4])
+    out = tools.run_tool(ctx, "get_tables", {"dashboard_id": 4})
+    assert [t["table"] for t in out["tables"]] == ["orders", "kaggle.customers"]
+    assert out["on_this_dashboard"] == ["orders"]
+
+
+def test_a_new_filter_stays_on_the_tables_the_charts_read(svc, more_tables, alice):
+    """A filter on a table no chart reads would connect to nothing: it is refused, not guessed."""
+    assert "only use a table the charts read" in expect(
+        400, build, svc, alice, "propose_add_filter", column="customer_state", table="kaggle.customers"
+    )
+
+
+def test_the_same_table_name_in_two_databases_is_told_apart(svc, more_tables, alice):
+    more_tables.databases.append({"id": 3, "name": "Warehouse", "engine": "postgres", "default_schema": "public"})
+    ctx = svc.context(alice, [4])
+    names = [t["table"] for t in tools.run_tool(ctx, "get_tables", {"dashboard_id": 4})["tables"]]
+    assert "Analytics DB: orders" in names and "Warehouse: orders" in names  # the fake answers the same tables
+
+
+def test_metabases_demo_database_is_only_offered_when_the_dashboard_uses_it(svc, more_tables, alice):
+    more_tables.databases.append({"id": 1, "name": "Sample Database", "engine": "h2", "is_sample": True})
+    ctx = svc.context(alice, [4])
+    assert all(":" not in t["table"] for t in tools.run_tool(ctx, "get_tables", {"dashboard_id": 4})["tables"])

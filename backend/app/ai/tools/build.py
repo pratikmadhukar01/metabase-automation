@@ -10,16 +10,17 @@ import uuid
 from typing import Any
 
 from app.ai.tools import tables as _tables
-from app.ai.tools.context import Context, agrees, mentioned
+from app.ai.tools.context import Context, agrees, ask_for_names, mentioned, named_by_user
 from app.ai.tools.sql import engine_of
 from app.changes.charts import ALLOWED_DISPLAY
 from app.changes.dashboard import (
     FILTER_TYPES,
+    FIRST_TAB,
     column_info,
     filter_kind,
     filter_links,
     filter_with,
-    first_tab_name,
+    first_tab_name as default_first_tab,
     linkable,
     new_param,
     picks_several,
@@ -288,15 +289,18 @@ def _keep_check(ctx: Context, keep: bool, has_charts: bool) -> str | None:
 
 def propose_add_tab(
     ctx: Context, dashboard_id: int | None = None, name: str | None = None, chart_ids: list[int] | None = None,
-    keep_original: bool = False,
+    keep_original: bool = False, first_tab_name: str | None = None,
 ) -> ToolResult:  # fmt: skip
     dash = _owned(ctx, dashboard_id)
     if dash is None or dashboard_id is None:
         return {"error": "The user does not have access to that dashboard."}
     name = str(name or "").strip()[:40]
     if not name:
-        return {"error": "The new tab needs a name."}
+        return {"error": "The new tab needs a name. Ask the user what to call it."}
     tabs = [t.get("name") for t in dash.get("tabs") or []]
+    first = str(first_tab_name or "").strip()[:40] if not tabs else ""
+    if first and first.lower() == name.lower():
+        return {"error": "The first tab and the new tab need different names."}
     if any(str(t).lower() == name.lower() for t in tabs):
         return {
             "error": f"There is already a tab called {name}. To put charts on it use propose_move_to_tab "
@@ -316,11 +320,16 @@ def propose_add_tab(
         if dc is None:
             return {"error": f"Chart {cid} is not on this dashboard."}
         moved.append((dc.get("card") or {}).get("name") or "a chart")
+    unnamed = [n for n in (name, first) if n and not named_by_user(ctx, n)]
+    if unnamed:
+        return {"error": ask_for_names("new tab", unnamed) + (
+            "" if tabs else f" The current charts go on a first tab, called {FIRST_TAB} unless the user names it."
+        )}  # fmt: skip
     edit: JsonDict = {"type": "add_tab", "name": name, "move_chart_ids": ids}
     if keep and ids:
         edit["keep"] = True
-    if not tabs:  # the current charts go on a first tab, never named like the new one
-        edit["first_tab"] = first_tab_name(name)
+    if not tabs:  # the current charts go on a first tab (as the user named it), never named like the new one
+        edit["first_tab"] = first or default_first_tab(name)
     old = "Tabs: " + ", ".join(map(str, tabs)) if tabs else "No tabs"
     left = "all current charts" if keep or not moved else "the other charts"
     new = "Tabs: " + ", ".join(map(str, tabs or [f"{edit['first_tab']} ({left})"])) + f", {name}"
@@ -503,13 +512,14 @@ def propose_rename(ctx: Context, dashboard_id: int | None = None, renames: list[
         items, key = lists[what], str(r.get("name") or "").strip()
         new = str(r.get("new_name") or "").strip()[: 40 if what == "tab" else 60]
         found = next((x for x in items if str(x.get("name", "")).lower() == key.lower()), None)
-        if found is None and key.isdigit() and 1 <= int(key) <= len(items):  # "the second tab" = 2
-            found = items[int(key) - 1]
-        if found is None:
-            names = ", ".join(f'"{x.get("name")}"' for x in items) or "none"
-            return {"error": f"No {what} called '{key}'. The {what}s are: {names}."}
+        if found is None:  # never by number: "2" could be the 2nd tab or one called "Tab 2"
+            order = ("1st", "2nd", "3rd") + tuple(f"{i}th" for i in range(4, 40))
+            names = ", ".join(f'"{x.get("name")}" ({order[i]})' for i, x in enumerate(items)) or "none"
+            return {"error": f"No {what} called '{key}'. Use the {what}'s exact name; the {what}s are: {names}."}
         if not new:
-            return {"error": f'What should the {what} "{found.get("name")}" be called?'}
+            return {"error": f'What should the {what} "{found.get("name")}" be called? Ask the user.'}
+        if new != found.get("name") and not named_by_user(ctx, new):
+            return {"error": ask_for_names(what, [new])}
         if new != found.get("name"):
             out.append({"what": what, "id": found["id"], "old": found.get("name"), "new": new})
     if not out:
@@ -944,13 +954,19 @@ DECLARATIONS = [
         "name": "propose_add_tab",
         "description": (
             "Propose a new tab on the dashboard, optionally with charts on it: moved there, or (keep_original) "
-            "the same charts shown there as well."
+            "the same charts shown there as well. The name comes from the user: if they gave none, ask first (you "
+            "may suggest names and wait for a yes)."
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "dashboard_id": _DASH,
-                "name": {"type": "string"},
+                "name": {"type": "string", "description": "The name the user gave."},
+                "first_tab_name": {
+                    "type": "string",
+                    "description": "Only for a dashboard without tabs: the name the user gave the tab the current "
+                    "charts go on (left out: Overview).",
+                },
                 "chart_ids": {
                     "type": "array",
                     "items": {"type": "integer"},

@@ -213,8 +213,8 @@ def _save(
     old = "; ".join(f"{what}: {before}" for what, before, _ in lines)
     new = "; ".join(f"{what}: {after}" for what, _, after in lines)
     if tiles:
-        dashboard_id = ctx.dashboard_of(card["id"])
-        mine = [dc for dc in ctx.dashboard(dashboard_id).get("dashcards", []) if dc.get("card_id") == card["id"]]
+        dash = ctx.dashboard(int(tiles[0]["dashboard_id"]))
+        mine = [dc for dc in dash.get("dashcards", []) if dc.get("card_id") == card["id"]]
         if all(dc.get("id") in {t["dashcard_id"] for t in tiles} for dc in mine):  # no tile shows it as saved
             new += " (on the dashboard tile that draws this chart)"
         else:

@@ -146,10 +146,10 @@ def _two_tabs(mb):
         dc["dashboard_tab_id"] = 7
 
 
-def test_rename_tabs_by_position_then_undo(svc, mb, alice):
+def test_rename_tabs_by_name_then_undo(svc, mb, alice):
     _two_tabs(mb)
     renames = [
-        {"what": "tab", "name": "1", "new_name": "First Tab"},
+        {"what": "tab", "name": "tab 1", "new_name": "First Tab"},
         {"what": "tab", "name": "Tab 2", "new_name": "Second Tab"},
     ]
     p = build(svc, alice, "propose_rename", renames=renames)
@@ -287,10 +287,10 @@ def test_same_charts_onto_an_existing_tab_or_a_whole_tab_as_well(svc, mb, alice)
 
 
 @pytest.mark.parametrize("said, keep, words", [
-    ("can you please add new tab with same charts as this?", False, "SAME charts"),
-    ("put these charts on a new tab as well", False, "SAME charts"),
-    ("copy all charts to a new tab", False, "SAME charts"),
-    ("move these charts to a new tab", True, "MOVE the charts"),
+    ("can you please add new tab Overview with same charts as this?", False, "SAME charts"),
+    ("put these charts on a new tab as well, call it Overview", False, "SAME charts"),
+    ("copy all charts to a new tab named overview", False, "SAME charts"),
+    ("move these charts to a new tab Overview", True, "MOVE the charts"),
 ])  # fmt: skip
 def test_the_tab_tool_must_do_what_the_user_said_move_or_keep(svc, store, mb, alice, said, keep, words):
     res, model = run_agent(svc, store, alice, 4, [
@@ -391,11 +391,13 @@ def test_remove_filter_refusals(svc, mb, alice, names, words):
 
 
 RENAME_REFUSALS = {
-    "no such tab": ([{"what": "tab", "name": "Sales", "new_name": "X"}], 'The tabs are: "Tab 1"'),
-    "duplicate": ([{"what": "tab", "name": "1", "new_name": "trends"}], "same name"),
+    "no such tab": ([{"what": "tab", "name": "Sales", "new_name": "X"}], 'the tabs are: "Tab 1" (1st)'),
+    # never by number: "2" could be the 2nd tab ("Tab 1") or the one called "Tab 2", the reported mix-up
+    "by number": ([{"what": "tab", "name": "2", "new_name": "X"}], "Use the tab's exact name"),
+    "duplicate": ([{"what": "tab", "name": "Tab 1", "new_name": "trends"}], "same name"),
     "chart": ([{"what": "chart", "name": "Revenue", "new_name": "X"}], "propose_change"),
     "nothing": ([], "Nothing to rename"),
-    "no new name": ([{"what": "tab", "name": "1", "new_name": " "}], "What should"),
+    "no new name": ([{"what": "tab", "name": "Tab 1", "new_name": " "}], "What should"),
 }
 
 
@@ -625,3 +627,125 @@ def test_metabases_demo_database_is_only_offered_when_the_dashboard_uses_it(svc,
     more_tables.databases.append({"id": 1, "name": "Sample Database", "engine": "h2", "is_sample": True})
     ctx = svc.context(alice, [4])
     assert all(":" not in t["table"] for t in tools.run_tool(ctx, "get_tables", {"dashboard_id": 4})["tables"])
+
+
+# ---------------------------------------------------------------- names come from the user (the reported chat)
+def _three_tabs(mb):
+    """The reported dashboard: Overview, Tab 1, Tab 2 (as the assistant had named them)."""
+    _two_tabs(mb)
+    mb.dashboards[4]["tabs"] = [{"id": 7, "name": "Overview", "position": 0}, {"id": 8, "name": "Tab 1", "position": 1},
+                                {"id": 9, "name": "Tab 2", "position": 2}]  # fmt: skip
+
+
+def test_two_tabs_without_names_are_asked_for_not_invented(svc, store, mb, alice):
+    """Reported: "add two tabs with no charts on it" -> tabs "Tab 1" and "Tab 2", never asked."""
+    res, model = run_agent(svc, store, alice, 4, [
+        Turn(calls=[{"name": "propose_add_tab", "args": {"name": "Tab 1"}},
+                    {"name": "propose_add_tab", "args": {"name": "Tab 2"}}]),
+        Turn(text="What should the two new tabs be called?"),
+    ], "can you please add two tabs with no charts on it ?")  # fmt: skip
+    errors = [r["response"].get("error", "") for r in model.results[0]]
+    assert all("Names come from the user" in e for e in errors)
+    assert res["proposal"] is None and not mb.writes
+
+
+@pytest.mark.parametrize("said", [
+    "add two tabs Sales and Ops",
+    "add a tab, call it whatever you like",  # left to the assistant
+    "add 2 tabs, you choose the names",
+])  # fmt: skip
+def test_named_or_left_to_the_assistant_tabs_are_made(svc, store, mb, alice, said):
+    res, _ = run_agent(svc, store, alice, 4, [
+        Turn(calls=[{"name": "propose_add_tab", "args": {"name": "Sales"}},
+                    {"name": "propose_add_tab", "args": {"name": "Ops"}}]),
+        Turn(text="ok"),
+    ], said)  # fmt: skip
+    assert res["proposal"] is not None
+
+
+def test_a_yes_to_suggested_tab_names_counts_as_the_users(svc, store, mb, alice):
+    store.add_message(alice, 4, "user", "add a tab")
+    store.add_message(alice, 4, "assistant", "What should it be called? Maybe Customer Insights?")
+    res, _ = run_agent(svc, store, alice, 4, [
+        Turn(calls=[{"name": "propose_add_tab", "args": {"name": "Customer Insights"}}]), Turn(text="ok"),
+    ], "yes")  # fmt: skip
+    assert res["proposal"]["edit"]["name"] == "Customer Insights"
+
+
+def test_the_current_charts_tab_gets_the_users_name(svc, store, mb, alice):
+    res, _ = run_agent(svc, store, alice, 4, [
+        Turn(calls=[{"name": "propose_add_tab", "args": {"name": "Ops", "first_tab_name": "Sales"}}]), Turn(text="ok"),
+    ], "add a tab Ops, and call the current one Sales")  # fmt: skip
+    svc.approve(alice, res["proposal"]["id"])
+    assert [t["name"] for t in mb.dashboards[4]["tabs"]] == ["Sales", "Ops"]
+
+
+def test_a_rename_by_number_is_refused_with_each_tabs_name_and_place(svc, store, mb, alice):
+    """Reported: "1" and "2" were taken as positions, so Overview and Tab 1 were renamed instead of Tab 1 and Tab 2."""
+    _three_tabs(mb)
+    store.add_message(alice, 4, "user", "suggest charts for both tabs")
+    store.add_message(alice, 4, "assistant", "For Tab 1 (Customer & Geographic Insights): ...\n"
+                                             "For Tab 2 (Product & Shipping Operations): ...")  # fmt: skip
+    wrong = [{"what": "tab", "name": "1", "new_name": "Customer & Geographic Insights"},
+             {"what": "tab", "name": "2", "new_name": "Product & Shipping Operations"}]  # fmt: skip
+    right = [{"what": "tab", "name": "Tab 1", "new_name": "Customer & Geographic Insights"},
+             {"what": "tab", "name": "Tab 2", "new_name": "Product & Shipping Operations"}]  # fmt: skip
+    res, model = run_agent(svc, store, alice, 4, [
+        call("propose_rename", renames=wrong), call("propose_rename", renames=right), Turn(text="ok"),
+    ], "add suggested names to both tabs respectively")  # fmt: skip
+    assert '"Overview" (1st), "Tab 1" (2nd), "Tab 2" (3rd)' in model.results[0][0]["response"]["error"]
+    svc.approve(alice, res["proposal"]["id"])
+    names = [t["name"] for t in mb.dashboards[4]["tabs"]]
+    assert names == ["Overview", "Customer & Geographic Insights", "Product & Shipping Operations"]
+
+
+def test_an_invented_new_tab_name_is_refused(svc, store, mb, alice):
+    _three_tabs(mb)
+    res, model = run_agent(svc, store, alice, 4, [
+        call("propose_rename", renames=[{"what": "tab", "name": "Tab 1", "new_name": "Customer Insights"}]),
+        Turn(text="What should Tab 1 be called?"),
+    ], "rename Tab 1")  # fmt: skip
+    assert "Names come from the user" in model.results[0][0]["response"]["error"] and res["proposal"] is None
+
+
+def test_a_yes_to_charts_for_named_tabs_also_names_the_tabs(svc, store, mb, alice):
+    """Reported: the reply offered "Tab 1 (Customer Insights)"; "yes please" built the charts and left the names."""
+    _three_tabs(mb)
+    store.add_message(alice, 4, "user", "suggest charts for both tabs")
+    store.add_message(
+        alice,
+        4,
+        "assistant",
+        "**For Tab 1 (Customer Insights):**\n1. **Revenue by city**\n"
+        "**For Tab 2 (Shipping):**\n1. **Orders by payment**\nShall I add them?",
+    )
+    chart = {"table": "orders", "display": "bar", "title": "Orders by city", "tab": "Tab 1",
+             "query": {"metric": "count", "group_by": ["city"]}}  # fmt: skip
+    renames = [{"what": "tab", "name": "Tab 1", "new_name": "Customer Insights"},
+               {"what": "tab", "name": "Tab 2", "new_name": "Shipping"}]  # fmt: skip
+    res, model = run_agent(svc, store, alice, 4, [
+        call("propose_new_chart", **chart), call("propose_rename", renames=renames), Turn(text="ok"),
+    ], "yes please")  # fmt: skip
+    assert '"Tab 1" -> "Customer Insights"' in model.results[0][0]["response"]["todo"]
+    assert res["proposal"]["kind"] == "bundle" and len(res["proposal"]["items"]) == 2
+
+
+def test_offered_tab_names_left_out_are_said_in_the_reply(svc, store, mb, alice):
+    _three_tabs(mb)
+    store.add_message(alice, 4, "user", "suggest charts for both tabs")
+    store.add_message(alice, 4, "assistant", "For Tab 1 (Customer Insights): Orders by city. Add it?")
+    chart = {"table": "orders", "display": "bar", "title": "Orders by city", "tab": "Tab 1",
+             "query": {"metric": "count", "group_by": ["city"]}}  # fmt: skip
+    res, _ = run_agent(svc, store, alice, 4, [
+        call("propose_new_chart", **chart), Turn(text="Here it is."), Turn(text="Here it is."),
+    ], "yes")  # fmt: skip
+    assert 'the tab names Tab 1 -> "Customer Insights"' in res["reply"]
+
+
+def test_offered_names_need_a_yes_and_skip_chart_counts():
+    from app.ai.agent import offered_names
+
+    reply = "Tab 1 (Customer Insights), Overview (all current charts), Tab 2 (empty), Sales (3 charts)"
+    tabs = ["Overview", "Tab 1", "Tab 2", "Sales"]
+    assert offered_names(reply, "yes", tabs) == {"Tab 1": "Customer Insights"}
+    assert offered_names(reply, "what about the filters?", tabs) == {}

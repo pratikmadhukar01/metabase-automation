@@ -126,7 +126,9 @@ def test_a_new_chart_and_a_tab_for_it_in_one_bundle(svc, store, mb, alice):
         ),
     )
     before = snapshot(mb)
-    p = run_agent(svc, store, alice, 4, [turn])[0]["proposal"]
+    p = run_agent(svc, store, alice, 4, [turn], "a Trends tab with Avg by city, and a chart of orders by payment")[0][
+        "proposal"
+    ]
     assert p["kind"] == "bundle"
     svc.approve(alice, p["id"])
     tabs = [t["name"] for t in mb.dashboards[4]["tabs"]]
@@ -149,7 +151,7 @@ def test_a_first_tab_called_overview_gets_the_new_charts_and_the_old_charts_go_o
             dict(chart, title="Orders by payment", query={"metric": "count", "group_by": ["payment_mode"]}),
         ),
     )
-    p = run_agent(svc, store, alice, 4, [turn])[0]["proposal"]
+    p = run_agent(svc, store, alice, 4, [turn], "add a new tab Overview with two charts")[0]["proposal"]
     assert "Main (all current charts), Overview (empty)" in str(p["items"][0]["new"])
     svc.approve(alice, p["id"])
     dash = mb.dashboards[4]
@@ -275,7 +277,7 @@ def test_new_charts_go_on_the_tab_added_in_the_same_message(svc, store, mb, alic
         ),
         _chart("Orders by Payment Mode", "pie", {"metric": "count", "group_by": ["payment_mode"]}, "Sales Breakdown"),
     )
-    p = run_agent(svc, store, alice, 4, [turn])[0]["proposal"]
+    p = run_agent(svc, store, alice, 4, [turn], "add a few charts on a new tab Sales Breakdown")[0]["proposal"]
     assert 'on the "Sales Breakdown" tab' in public(p)["summary"]
     svc.approve(alice, p["id"])
     d = mb.dashboards[4]
@@ -378,8 +380,8 @@ def test_renaming_a_chart_when_the_tabs_were_asked_is_sent_back(svc, store, mb, 
     store.add_message(alice, 4, "user", "can you remane the tabs?")
     store.add_message(alice, 4, "assistant", "Which tab would you like to rename, and what should the new name be?")
     wrong = calls(("propose_change", {"chart_id": 41, "field": "name", "new_value": "First Tab"}))
-    right = calls(("propose_rename", {"renames": [{"what": "tab", "name": "1", "new_name": "First Tab"},
-                                                  {"what": "tab", "name": "2", "new_name": "Second Tab"}]}))  # fmt: skip
+    right = calls(("propose_rename", {"renames": [{"what": "tab", "name": "Tab 1", "new_name": "First Tab"},
+                                                  {"what": "tab", "name": "Tab 2", "new_name": "Second Tab"}]}))  # fmt: skip
     out, model = run_agent(
         svc, store, alice, 4, [wrong, right], "first should be First Tab second should be Second Tab", version
     )

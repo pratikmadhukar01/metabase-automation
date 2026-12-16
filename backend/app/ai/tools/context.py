@@ -60,6 +60,48 @@ def agrees(said: str) -> bool:
     return bool(_AGREES.search(said or ""))
 
 
+# names put on the dashboard (tabs, filters) come from the user. These words leave the naming to the assistant ...
+_LEAVES_NAMING = re.compile(
+    r"\b(you (choose|pick|decide|name)|any names?|whatever( name)?|(name|call) (it|them) yourself|default names?|"
+    r"your choice|up to you|suitable names?|good names?|some names?)\b",
+    re.I,
+)
+# ... and these point back at names the assistant suggested earlier ("add the suggested names")
+_EARLIER_NAMES = re.compile(
+    r"\b(suggest\w*|recommend\w*|propos\w*|offered|mentioned|you (said|gave|wrote)|those|these|the same names?|"
+    r"as (you said|above|before)|respectively)\b",
+    re.I,
+)
+
+
+def _name_words(text: Any) -> set[str]:
+    return {w[:-1] if len(w) > 3 and w.endswith("s") else w for w in _WORD.findall(str(text or "").lower())}
+
+
+def named_by_user(ctx: "Context", name: Any) -> bool:
+    """A name for the dashboard (a tab, a filter) must come from the user: said now or in their previous message,
+    offered by the assistant and agreed to ("yes"), an earlier suggestion they point back at ("add the suggested
+    names"), or left to the assistant in words ("you choose"). Outside a chat there is nothing to check."""
+    if not ctx.said:
+        return True
+    asked = f"{ctx.said} {ctx.last_ask}"
+    if _LEAVES_NAMING.search(asked):
+        return True
+    heard = asked + (f" {ctx.last_reply}" if agrees(ctx.said) else "")
+    if _EARLIER_NAMES.search(ctx.said):
+        heard += f" {ctx.earlier}"
+    want = _name_words(name)
+    return bool(want) and want <= _name_words(heard)
+
+
+def ask_for_names(what: str, names: list[str]) -> str:
+    return (
+        f"The user did not give the name{'s' if len(names) > 1 else ''} {', '.join(repr(n) for n in names)} for "
+        f"the {what}. Names come from the user: ask what to call {'them' if len(names) > 1 else 'it'} (you may "
+        "suggest names and wait for a yes), and propose nothing for it until then."
+    )
+
+
 _WORD = re.compile(r"[a-z0-9]+")
 _GENERIC = {"the", "and", "for", "by", "of", "filter", "chart", "total", "number", "count", "new", "per"}
 # "it", "this one", "this chart": points at one chart. Not "this dashboard", "this tab", "all charts".

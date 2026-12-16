@@ -128,6 +128,32 @@ def off_plan(call: str, args: JsonDict, plan: list[str], said: str) -> str | Non
     )
 
 
+def offered_names(last_reply: str, said: str, tabs: list[str]) -> dict[str, str]:
+    """{tab: name} the assistant's last reply gave existing tabs ("Tab 1 (Customer Insights)"), when the user now
+    says yes to it: a yes means those names too."""
+    if not agrees(said):
+        return {}
+    out = {}
+    for tab in tabs:
+        found = re.search(rf"(?<!\w){re.escape(tab)}(?!\w)\**\s*\(\s*\**([^()\n]{{2,40}}?)\**\s*\)", last_reply, re.I)
+        label = found.group(1).strip(" *\"'") if found else ""
+        if label and label.lower() != tab.lower() and not re.search(r"\d|\b(charts?|empty|tab)\b", label, re.I):
+            out[tab] = label
+    return out
+
+
+def names_left_out(offered: dict[str, str], prepared: list[JsonDict]) -> dict[str, str]:
+    """The offered tab names nothing prepared puts on (a rename, or a new tab of that name)."""
+    given = set()
+    for p in prepared:
+        for item in p.get("items") or [p]:
+            edit = item.get("edit") or {}
+            given |= {str(r.get("new")).lower() for r in edit.get("renames") or [] if r.get("what") == "tab"}
+            if edit.get("type") == "add_tab":
+                given.add(str(edit.get("name")).lower())
+    return {tab: name for tab, name in offered.items() if name.lower() not in given}
+
+
 def missing_from_plan(plan: list[str], prepared: list[JsonDict]) -> list[str]:
     """Plan items that nothing in the preview matches (said in the reply, never left out silently)."""
     names = [
@@ -261,6 +287,9 @@ class Agent:
         turn = ask(session.first, {"system": built.system, "history": built.history} if traced else None)
         steps: list[JsonDict] = []  # every tool call, for evals and traces
         plan = plan_items(ctx.last_reply, message)  # the plan the user just said yes to (else [])
+        tab_names = [str(t.get("name")) for t in ctx.dashboard(dashboard_id).get("tabs") or []]
+        offered = offered_names(ctx.last_reply, message, tab_names)  # tab names the user just said yes to
+        reminded = False  # told Gemini once about offered names it left out
         prepared: list[JsonDict] = []  # changes Gemini asked for, waiting to be previewed together
         next_steps: list[Any] = []  # next_steps given with the propose calls: what the analyst could do after
 
@@ -286,6 +315,13 @@ class Agent:
             missing = missing_from_plan(plan, prepared)
             if missing:  # never left out silently: say which planned charts are not in this preview
                 extra = f"{extra} Not in this preview from the plan: {'; '.join(missing)}.".strip()
+            unnamed = names_left_out(offered, prepared)
+            if unnamed:  # never left out silently either
+                extra = (
+                    f"{extra} Not in this preview: the tab names "
+                    + "; ".join(f'{t} -> "{n}"' for t, n in unnamed.items())
+                    + "."
+                ).strip()
             if left_out:
                 extra = (
                     f"{extra} A copied or new dashboard is made on its own, so I left out: {'; '.join(left_out)}. "
@@ -347,7 +383,16 @@ class Agent:
                 - {p.get("chart_id") for p in prepared}
                 - {"get_tables" if any(p.get("kind") in ("new_chart", "new_dashboard") for p in prepared) else None}
             )
-            if prepared and not failed and not unread:  # everything asked for is prepared: no extra round needed
+            left = names_left_out(offered, prepared) if prepared and not failed and not unread else {}
+            if left and not reminded:  # a yes to the last reply covers the names it offered too: one more round
+                reminded = True
+                note = (
+                    "The user said yes to your last reply, which also named tabs: "
+                    + "; ".join(f'"{t}" -> "{n}"' for t, n in left.items())
+                    + ". Propose those renames too (propose_rename), in this reply."
+                )
+                results = [dict(r, response=dict(r["response"], todo=note)) for r in results]
+            elif prepared and not failed and not unread:  # everything asked for is prepared: no extra round needed
                 try:
                     return preview(turn.text)  # Gemini may also have asked about a part it could not do
                 except ServiceError as e:  # e.g. the combination does not work: let Gemini fix it or explain

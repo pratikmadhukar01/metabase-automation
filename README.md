@@ -25,10 +25,10 @@ and only after **Approve** is it applied. A backup is saved first and **Undo** r
 - **Move a chart** up, down, left or right.
 - **Resize a chart**, or make it **full width**.
 - **Remove a chart from the dashboard** (the chart itself stays saved in Metabase).
-- **Add a tab**, and move charts onto it, or put new charts on it. Example: "Add a Breakdown tab with a bar chart of revenue by city".
+- **Add a tab**, and move charts onto it, or put new charts on it. Example: "Add a Breakdown tab with a bar chart of revenue by city" The assistant asks for tab names you did not give (or you say "you choose"); a yes to names it suggested counts.
 - **Move charts to a tab that already exists, or remove a tab** (its charts move to another tab; no chart is deleted). Example: "Move all charts from the second tab to the first and delete the second tab".
 - **Remove filters**, several at once; the charts stay. Example: "Remove the City and Payment Mode filters".
-- **Rename tabs or filters**, several at once; tabs can be named by position. Example: "Rename the first tab to Summary and the City filter to Town".
+- **Rename tabs or filters**, several at once ("the first tab" works too: the assistant uses the tab's exact name, never a number). Example: "Rename the first tab to Summary and the City filter to Town".
 - **Add a heading or a note**. Example: "Add a heading at the top: Sales at a glance".
 - **Change or remove a heading or note that is already there** (new words, or heading <-> plain text). Example: "Change the heading to Q4 Sales Review", "Remove the note about lakhs".
 - **Change how a chart looks**: numbers in ₹, percent, decimals, in lakhs or crores; colours on any chart (the whole chart, or each series, pie slice, waterfall part); values printed on the bars; axis titles; a goal line. Example: "Show Revenue in rupees, in lakhs", "Make UPI blue and Card green", "Add a target line at 50 lakh". Colours are only ones the user named: "change the colours" asks which charts and colours first.

@@ -460,3 +460,14 @@ Checked on a copy of dashboard 136 set up as it was: the last chart became full 
 - A type change on such a chart changes the tile's type (the one shown), with the same checks, backup and Undo as
   other tile settings; the saved chart is left as it is.
 
+
+### 45. Names come from the user, and a yes means everything offered
+- Found in a real chat: "add two tabs" made "Tab 1" and "Tab 2" without asking; a "yes" to charts offered for
+  "Tab 1 (Customer Insights)" built the charts but not the names; "add the suggested names" then renamed by number,
+  and "1", "2" were read as positions, so Overview and Tab 1 got the names meant for Tab 1 and Tab 2.
+- New tab names, a first tab's name and new names in renames must come from the user: said now or in their last
+  message, offered and agreed to with a yes, an earlier suggestion they point back at ("the suggested names"), or
+  left to the assistant in words ("you choose"). Otherwise the tool refuses and the assistant asks.
+- Tabs and filters are found by exact name only, never by number; the refusal lists each name with its place.
+- A yes to a reply that offered names for tabs also covers those names: if Gemini leaves them out it gets one more
+  round to add them, and the reply says any that are still missing.

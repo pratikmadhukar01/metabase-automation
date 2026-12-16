@@ -749,3 +749,172 @@ def test_offered_names_need_a_yes_and_skip_chart_counts():
     tabs = ["Overview", "Tab 1", "Tab 2", "Sales"]
     assert offered_names(reply, "yes", tabs) == {"Tab 1": "Customer Insights"}
     assert offered_names(reply, "what about the filters?", tabs) == {}
+
+
+# ---------------------------------------------------------------- BUG-47: the same table name in two schemas
+@pytest.fixture
+def twin_orders(mb):
+    """Dashboard 4 reads the default schema's 'orders' (id 9). Another data set has its own kaggle.orders."""
+    mb.metadata["tables"] += [
+        {"id": 22, "name": "orders", "schema": "kaggle", "fields": [dict(f, id=f["id"] + 100) for f in FIELDS]},
+        {"id": 20, "name": "customers", "schema": "kaggle", "fields": CUSTOMERS},
+    ]
+    return mb
+
+
+def test_a_new_chart_uses_the_orders_table_the_dashboard_uses_not_its_namesake(svc, store, twin_orders, alice):
+    """Reported (QA T136): on the Kaggle dashboard a new tile counted the demo 'orders' table."""
+    q = {"metric": "count"}
+    res, model = run_agent(svc, store, alice, 4, [
+        Turn(calls=[{"name": "propose_new_chart", "args": {"title": "Orders", "display": "scalar",
+                                                           "table": "kaggle.orders", "query": q}}]),
+        Turn(calls=[{"name": "propose_new_chart", "args": {"title": "Orders", "display": "scalar",
+                                                           "table": "orders", "query": q}}]),
+        Turn(text="Here it is."),
+    ], "add a number tile with the total orders")  # fmt: skip
+    err = model.results[0][0]["response"]["error"]
+    assert "not the table this dashboard uses" in err and '"orders"' in err
+    assert res["proposal"]["table_id"] == 9
+    svc.reject(alice, res["proposal"]["id"])
+    # the user asked for the other data set by name: allowed
+    res, _ = run_agent(svc, store, alice, 4, [
+        Turn(calls=[{"name": "propose_new_chart", "args": {"title": "Kaggle orders", "display": "scalar",
+                                                           "table": "kaggle.orders", "query": q}}]),
+        Turn(text="ok"),
+    ], "add a tile counting the kaggle orders")  # fmt: skip
+    assert res["proposal"]["table_id"] == 22
+
+
+def test_a_join_by_bare_name_stays_in_the_charts_own_schema(svc, twin_orders, alice):
+    ctx = svc.context(alice, [4])
+    from app.ai.tools import tables
+
+    assert tables.lookup(ctx, 2, 20)("orders")["table_id"] == 22  # from kaggle.customers: kaggle.orders
+    assert tables.lookup(ctx, 2, 9)("customers")["table_id"] == 20  # only one customers: found anywhere
+    assert tables.lookup(ctx, 2, 22)("orders")["table_id"] == 22
+    assert tables.lookup(ctx, 2)("orders")["table_id"] == 9  # no chart table given: the name as written
+
+
+# ---------------------------------------------------------------- BUG-50: "revenue" from a catalogue table
+@pytest.fixture
+def shop(mb):
+    """products is a list (order_items points to it); orders points to customers, so it is an order table."""
+    mb.metadata["tables"][0]["fields"] = FIELDS + [
+        {"id": 77, "name": "customer_id", "base_type": "type/Integer", "fk_target_field_id": 80}]
+    mb.metadata["tables"] += [
+        {"id": 30, "name": "products", "fields": [
+            {"id": 300, "name": "id", "base_type": "type/Integer", "semantic_type": "type/PK"},
+            {"id": 301, "name": "category", "base_type": "type/Text"},
+            {"id": 302, "name": "price", "base_type": "type/Decimal"}]},
+        {"id": 31, "name": "order_items", "fields": [
+            {"id": 310, "name": "order_id", "base_type": "type/Integer", "fk_target_field_id": 72},
+            {"id": 311, "name": "product_id", "base_type": "type/Integer", "fk_target_field_id": 300},
+            {"id": 312, "name": "quantity", "base_type": "type/Integer"},
+            {"id": 313, "name": "unit_price", "base_type": "type/Decimal"}]},
+        {"id": 32, "name": "customers", "fields": [{"id": 80, "name": "id", "base_type": "type/Integer"}]},
+    ]  # fmt: skip
+    return mb
+
+
+def _new_chart(svc, store, alice, said, table, query, title="Revenue by category"):
+    res, model = run_agent(svc, store, alice, 4, [
+        Turn(calls=[{"name": "propose_new_chart", "args": {"title": title, "display": "bar", "table": table,
+                                                           "query": query}}]),
+        Turn(text="ok"),
+    ], said)  # fmt: skip
+    if res["proposal"]:
+        svc.reject(alice, res["proposal"]["id"])
+    return res["proposal"], model.results[0][0]["response"].get("error") if model.results else None
+
+
+def test_revenue_is_never_a_sum_of_catalogue_prices(svc, store, shop, alice):
+    """Reported (QA T152): "revenue by product category" summed products.price."""
+    by_cat = {"metric": "sum", "column": "price", "group_by": ["category"]}
+    p, err = _new_chart(svc, store, alice, "add a chart of revenue by product category", "products", by_cat)
+    assert p is None and "list table" in err and '"order_items"' in err and "SQL" in err
+    # the same through a join from the sales table: the joined catalogue price is refused too
+    joined = {"metric": "sum", "column": "products.price", "group_by": ["products.category"],
+              "joins": [{"table": "products", "left": "product_id", "right": "id"}]}  # fmt: skip
+    p, err = _new_chart(svc, store, alice, "sales by category please", "order_items", joined)
+    assert p is None and "list table" in err
+    # the sales table's unit price alone ignores quantity: refused, with the honest way out
+    per_unit = dict(joined, column="unit_price")
+    p, err = _new_chart(svc, store, alice, "sales by category please", "order_items", per_unit)
+    assert p is None and "quantity × unit_price" in err and "propose_duplicate_chart" in err  # may write SQL here
+    assert "SUM(quantity * unit_price)" in err
+    # units sold, or a line total, is a fair sum
+    p, err = _new_chart(svc, store, alice, "units sold by category", "order_items", dict(joined, column="quantity"),
+                        title="Units sold by category")  # fmt: skip
+    assert p is not None and err is None
+
+
+def test_catalogue_sums_without_a_sales_word_and_order_totals_are_left_alone(svc, store, shop, alice):
+    by_cat = {"metric": "sum", "column": "price", "group_by": ["category"]}
+    p, _ = _new_chart(svc, store, alice, "total list price of the catalogue by category", "products", by_cat,
+                      title="Catalogue value by category")  # fmt: skip
+    assert p is not None
+    by_city = {"metric": "sum", "column": "amount", "group_by": ["city"]}  # orders points to customers
+    p, _ = _new_chart(svc, store, alice, "revenue by city", "orders", by_city, title="Revenue by city")
+    assert p is not None
+    avg = {"metric": "avg", "column": "price", "group_by": ["category"]}  # an average price is a fair question
+    p, _ = _new_chart(svc, store, alice, "average selling price by category", "products", avg, title="Avg price")
+    assert p is not None
+
+
+def test_without_sql_rights_a_calculated_revenue_is_refused_never_swapped(svc, store, shop, alice):
+    """Live re-test: "revenue by category" became "Quantity sold by category" without a word. Without SQL rights the
+    model is told to say so and only ask about another measure."""
+    shop.rights = {1: {"view-data": "unrestricted", "create-queries": "query-builder"}}
+    joined = {"metric": "sum", "column": "unit_price", "group_by": ["products.category"],
+              "joins": [{"table": "products", "left": "product_id", "right": "id"}]}  # fmt: skip
+    p, err = _new_chart(svc, store, alice, "revenue by category", "order_items", joined)
+    assert p is None and "Do NOT build a different measure" in err and "propose_duplicate_chart" not in err
+
+
+def test_the_sql_route_is_offered_only_from_a_sql_chart_on_this_dashboard(svc, store, shop, alice):
+    """Live re-test: the SQL route named a SQL chart of another dashboard, and the model then failed."""
+    shop.dashboards[4]["dashcards"] = [dc for dc in shop.dashboards[4]["dashcards"] if dc.get("card_id") == 50]
+    shop.dashboards[6]["dashcards"] = [fakes.dashcard(9, 42)]  # a SQL chart, but on another dashboard
+    joined = {"metric": "sum", "column": "unit_price", "group_by": ["products.category"],
+              "joins": [{"table": "products", "left": "product_id", "right": "id"}]}  # fmt: skip
+    p, err = _new_chart(svc, store, alice, "revenue by category", "order_items", joined)
+    assert p is None and "Do NOT build a different measure" in err and "propose_duplicate_chart" not in err
+
+
+def test_after_a_refused_revenue_no_other_chart_stands_in_for_it(svc, store, shop, alice):
+    """Live re-test: after "revenue" was refused, the model proposed "Quantity Sold by Product Category"."""
+    shop.rights = {1: {"view-data": "unrestricted", "create-queries": "query-builder"}}
+    joined = {"metric": "sum", "column": "unit_price", "group_by": ["products.category"],
+              "joins": [{"table": "products", "left": "product_id", "right": "id"}]}  # fmt: skip
+    units = dict(joined, column="quantity")
+    res, model = run_agent(svc, store, alice, 4, [
+        Turn(calls=[{"name": "propose_new_chart", "args": {"title": "Revenue by category", "display": "bar",
+                                                           "table": "order_items", "query": joined}}]),
+        Turn(calls=[{"name": "propose_new_chart", "args": {"title": "Quantity sold by category", "display": "bar",
+                                                           "table": "order_items", "query": units}}]),
+        Turn(calls=[{"name": "propose_new_chart", "args": {"title": "Revenue by category", "display": "bar",
+                                                           "table": "order_items", "query": units}}]),
+        Turn(text="Revenue needs a SQL chart here. Would units sold by category help?"),
+    ], "add a chart of revenue by product category")  # fmt: skip
+    errors = [r[0]["response"].get("error") or "" for r in model.results]
+    assert "quantity × unit_price" in errors[0]
+    assert "Do not propose a different chart" in errors[1] and "counts units, not money" in errors[2]
+    assert res["proposal"] is None and "Would units sold" in res["reply"]
+    # asked for plainly, units sold is fine
+    p, err = _new_chart(svc, store, alice, "add a chart of units sold by category", "order_items", units,
+                        title="Units sold by category")  # fmt: skip
+    assert p is not None and err is None
+
+
+def test_a_new_date_filter_default_is_the_period_named_and_shown_in_words(svc, store, mb, alice):
+    """BUG-38 live re-test: the value was right but the preview read "Default: past12months"."""
+    res, model = run_agent(svc, store, alice, 4, [
+        Turn(calls=[{"name": "propose_add_filter", "args": {"column": "created_at", "label": "Order Date",
+                                                            "default": "lastyear"}}]),
+        Turn(calls=[{"name": "propose_add_filter", "args": {"column": "created_at", "label": "Order Date",
+                                                            "default": "past12months"}}]),
+        Turn(text="ok"),
+    ], "add an order date filter with the default set to the last 12 months")  # fmt: skip
+    assert "asked for the last 12 months" in model.results[0][0]["response"]["error"]
+    p = res["proposal"]
+    assert p["edit"]["param"]["default"] == "past12months" and "Default: the last 12 months" in p["new"]

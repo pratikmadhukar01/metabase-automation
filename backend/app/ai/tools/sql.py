@@ -44,6 +44,12 @@ def sql_rules(ctx: Context, database_id: int | None) -> tuple[set[str], str | No
     return _tables.sql_allowed(ctx, database_id), None
 
 
+def _sql_twin(ctx: Context, dashboard_id: int, database_id: int | None, sql: str) -> str | None:
+    from app.ai.tools.build import sql_twin_error  # build imports this module
+
+    return sql_twin_error(ctx, dashboard_id, database_id, sql)
+
+
 def get_sql(ctx: Context, chart_id: int) -> ToolResult:
     if not ctx.owns_chart(chart_id):
         return {"error": "That chart is not on one of the user's dashboards."}
@@ -87,7 +93,7 @@ def propose_sql(ctx: Context, chart_id: int, new_sql: str | None, explain: str |
         return {"error": "That is the same SQL the chart already has."}
     db = database_of(card)
     allowed, err = sql_rules(ctx, db)
-    err = err or sqlcheck.check(new_sql, old, allowed, engine_of(db))
+    err = err or sqlcheck.check(new_sql, old, allowed, engine_of(db)) or _sql_twin(ctx, dashboard_id, db, new_sql)
     if err:
         return {"error": err}
     pid = uuid.uuid4().hex[:8]

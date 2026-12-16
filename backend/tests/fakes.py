@@ -114,6 +114,7 @@ class FakeMetabase:
             if p[1] == "card":
                 new.setdefault("visualization_settings", {})
                 self.cards[new["id"]] = new
+                self._show_in_dashboard(new)
             else:
                 new.update(parameters=[], dashcards=[], tabs=[])
                 self.dashboards[new["id"]] = new
@@ -127,6 +128,15 @@ class FakeMetabase:
             return self._dashboard(method, int(p[2]), p[3:], j)
         raise m.MetabaseError(f"{method} {path} -> HTTP 404: the fake does not know this endpoint")
 
+    def _show_in_dashboard(self, card):
+        """Metabase adds a chart saved inside a dashboard (a Dashboard Question) to that dashboard straight away."""
+        d = self.dashboards.get(card.get("dashboard_id"))
+        if d is not None:
+            d.setdefault("dashcards", []).append(
+                {"id": self._new("id"), "card_id": card["id"], "row": 99, "col": 0, "size_x": 6, "size_y": 4,
+                 "dashboard_tab_id": None, "parameter_mappings": [], "visualization_settings": {}}
+            )
+
     def _card(self, method, cid, action, j):
         if cid not in self.cards:
             raise m.MetabaseError(f"card {cid} -> HTTP 404: Not found.")
@@ -137,10 +147,11 @@ class FakeMetabase:
             if cols is None:
                 return {"status": "failed", "error": 'column "badcol" does not exist'}
             return {"data": {"cols": [{"name": x} for x in cols], "rows": [[1] * len(cols)] * self.rows}}
-        if action == "copy":
+        if action == "copy":  # like Metabase: a Dashboard Question's copy stays in (and shows on) its dashboard
             new = copy.deepcopy(c)
             new["id"] = self._new("id")
             self.cards[new["id"]] = new
+            self._show_in_dashboard(new)
             return copy.deepcopy(new)
         if method == "GET":
             return copy.deepcopy(c)

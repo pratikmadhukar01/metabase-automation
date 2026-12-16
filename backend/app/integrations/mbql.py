@@ -28,6 +28,7 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
+from app.core import periods
 from app.core.types import JsonDict
 
 METRICS = ("count", "sum", "avg", "min", "max", "distinct", "rows")
@@ -365,12 +366,38 @@ def _check_join(
             f"'{left['name']}' ({kind_of(left)}) cannot be joined to '{right['name']}' ({kind_of(right)}): "
             "join columns must hold the same kind of value (usually an id)."
         )
+    if _is_key(left) and _is_key(right) and not _linked(left, right):  # orders.id = products.id: unrelated numbers
+        points = [g["name"] for g in t["fields"] if g.get("fk_target_field_id")]
+        raise QueryError(
+            f"'{left['name']}' and {t['name']}.{right['name']} are id columns that do not belong together, so this "
+            f"join would match unrelated rows. Join on a column that points to {t['name']} (a foreign key such as "
+            f"{_singular(t['name'])}_id → {t['name']}.{right['name']}). If the chart's table has none, start the chart "
+            f"from the table that links them (the one with a {_singular(t['name'])}_id column)"
+            + (f"; {t['name']} itself points on through: {', '.join(points)}." if points else ".")
+        )
     for f in t["fields"]:
         by_name[f"{alias}.{f['name']}".lower()] = dict(f, name=f"{alias}.{f['name']}")
     for written in _table_names(t["name"]) | {alias.lower()}:
         prefixes.setdefault(written, alias.lower())  # the first join of a table answers to its name
     return {"table": t["name"], "table_id": t["table_id"], "alias": alias, "left": left["name"],
             "right": right["name"]}  # fmt: skip
+
+
+def _is_key(f: JsonDict) -> bool:
+    """An id column, as Metabase knows it: a table's own key or a link to another table's key."""
+    return f.get("semantic_type") in ("type/PK", "type/FK") or bool(f.get("fk_target_field_id"))
+
+
+def _linked(a: JsonDict, b: JsonDict) -> bool:
+    """Metabase records that these two columns belong together: one points to the other, or both point to the same
+    key (order_items.order_id and order_payments.order_id)."""
+    ta, tb = a.get("fk_target_field_id"), b.get("fk_target_field_id")
+    return bool((ta and ta == b.get("id")) or (tb and tb == a.get("id")) or (ta and ta == tb))
+
+
+def _singular(table: str) -> str:
+    name = table.split(".")[-1]
+    return name[:-3] + "y" if name.endswith("ies") else name[:-1] if name.endswith("s") else name
 
 
 def _check_filter(flt: Any, col: Any) -> JsonDict:
@@ -404,6 +431,16 @@ def _check_filter(flt: Any, col: Any) -> JsonDict:
         return item
     if not values:
         raise QueryError(f"The filter on '{f['name']}' needs a value.")
+    if kind == "date" and op in ("=", "between") and values:  # "2017", "March 2018", "Q3 2017": that whole period
+        p = periods.read(values[0] if len(values) == 1 else f"{values[0]} to {values[1]}")
+        if p is not None and p["kind"] == "range":
+            if p["start"] == p["end"] and op == "=":
+                values = [p["start"]]
+            else:
+                op, values = "between", [p["start"], p["end"]]
+            item["op"] = op
+        elif p is not None:  # "last 12 months" given as a value: the relative filter it means
+            return {"column": f["name"], "values": [], **periods.to_filter(p)}
     if op == "between" and len(values) != 2:
         raise QueryError("'between' needs exactly two values: from and to.")
     if op in (">", ">=", "<", "<=", "contains") and len(values) != 1:
@@ -530,6 +567,10 @@ def _filter_words(f: JsonDict) -> str:
     if op == "this":
         return f"{f['column']} is in this {f['unit']}"
     if op == "between":
+        p = periods.of_filter(f)
+        shown = periods.words(p) if p is not None else ""
+        if shown and " to " not in shown:  # a whole year, month or quarter
+            return f"{f['column']} is in {shown}"
         return f"{f['column']} is between {vals[0]} and {vals[1]}"
     if op in ("is-empty", "not-empty"):
         return f"{f['column']} {_OP_WORDS[op]}"

@@ -3,6 +3,7 @@
 from typing import Any
 
 from app.changes.drafts import discard_draft, no_backup
+from app.core import periods
 from app.core.types import BackupFn, JsonDict, Proposal
 from app.integrations import metabase as m
 
@@ -25,6 +26,21 @@ DATE_VALUES = {
 }
 
 
+DATE_HELP = (
+    "For a date filter give the period the user named: a year (2017), a month (March 2018), a quarter (Q3 2017), "
+    "two dates (2017-01-01 to 2017-06-30), the last N days/weeks/months/years (the last 12 months), this or last "
+    "week/month/quarter/year, today or yesterday."
+)
+
+
+def date_default(value: str, param_type: Any = None) -> tuple[Any, str | None]:
+    """A date filter's stored value for the period named (app/core/periods.py), in the form this filter type takes."""
+    p = periods.read(value)
+    if p is None:
+        return None, f"'{value}' is not a period this app can read. {DATE_HELP}"
+    return periods.to_param(p, str(param_type or "date/all-options"))
+
+
 CLEAR_WORDS = {"", "all", "none", "clear", "nothing", "no filter", "remove", "reset"}
 
 
@@ -33,6 +49,9 @@ def default_text(param: JsonDict) -> str | None:
     d = param.get("default")
     if d is None or d == [] or d == "":
         return None
+    if isinstance(d, str):  # a date filter's stored period ("past12months"): in words, like the user said it
+        p = periods.read(d)
+        return periods.words(p) if p is not None else d
     return ", ".join(str(x) for x in d) if isinstance(d, list) else str(d)
 
 
@@ -58,10 +77,7 @@ def build_default(dashboard_id: int, param: JsonDict, new_value: str | None) -> 
     if value.lower() in CLEAR_WORDS:
         return None, None
     if is_date(param):
-        key = value.lower().replace(" ", "").replace("_", "").replace("-", "")
-        if key not in DATE_VALUES:
-            return None, f"For a date filter use one of: {', '.join(sorted(DATE_VALUES))}."
-        return DATE_VALUES[key], None
+        return date_default(value, param.get("type"))
     if is_number(param):
         try:
             num = float(value)

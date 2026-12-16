@@ -211,15 +211,41 @@ def update_card(card_id: int, fields: JsonDict) -> Any:
     return mb("PUT", f"/api/card/{card_id}", json=fields)
 
 
+COPY_FIELDS = (
+    "name",
+    "description",
+    "display",
+    "type",
+    "dataset_query",
+    "visualization_settings",
+    "parameters",
+    "parameter_mappings",
+    "result_metadata",
+    "collection_id",
+)
+
+
 def copy_card(card_id: int) -> JsonDict:
-    """Copy a chart. On a local test database the id counter can be behind; retrying moves it on."""
+    """Copy a chart into its collection, never into a dashboard. Metabase's own copy keeps a Dashboard Question
+    inside its dashboard, which shows the copy on that live dashboard at once: a preview draft would then be seen
+    by everyone before anyone approved it. So the copy is made from the chart's fields, without its dashboard.
+    On a local test database the id counter can be behind; retrying moves it on."""
+    src = get_card(card_id)
+    body = {k: src[k] for k in COPY_FIELDS if src.get(k) is not None}
+    body.setdefault("visualization_settings", {})
     for _ in range(5):
         try:
-            return mb("POST", f"/api/card/{card_id}/copy")
+            made = mb("POST", "/api/card", json=body)
+            break
         except MetabaseError as e:
             if "primary key violation" not in str(e).lower():
                 raise
-    raise MetabaseError("Copy kept hitting an id clash")
+    else:
+        raise MetabaseError("Copy kept hitting an id clash")
+    if made.get("dashboard_id"):  # never expected: a copy inside a dashboard would show there unapproved
+        delete_card(made["id"])
+        raise MetabaseError("Metabase put the chart copy inside a dashboard; it was deleted again.")
+    return made
 
 
 def card_row_count(card_id: int) -> int | None:

@@ -4,7 +4,8 @@ import uuid
 
 from app.ai.tools.context import Context
 from app.changes.dashboard import picks_several, type_name
-from app.changes.filters import DATE_VALUES, build_default, default_text, find_param, is_date, is_number
+from app.changes.filters import DATE_HELP, build_default, default_text, find_param, is_date, is_number
+from app.core import periods
 from app.core.types import ToolResult
 from app.integrations import metabase as m
 
@@ -38,6 +39,10 @@ def propose_filter(ctx: Context, dashboard_id: int, filter_name: str, new_value:
     default, err = build_default(dashboard_id, param, new_value)
     if err:
         return {"error": err}
+    if is_date(param) and default is not None:  # BUG-20/38: the period the user named, never the nearest preset
+        wrong = periods.mismatch(ctx.said, periods.read(default), lambda p: f'new_value "{periods.words(p)}"')
+        if wrong:
+            return {"error": wrong}
     old = default_text(param)
     new = default_text({"default": default})
     if old == new:
@@ -82,7 +87,7 @@ DECLARATIONS = [  # what Gemini is told about these tools
         "description": (
             "Propose a new DEFAULT value for one dashboard filter (for example City = Mumbai). Nothing changes until the "
             "user approves. Use list_filters first to find the exact filter name. Use new_value 'all' to clear the filter. "
-            "For date filters use one of: " + ", ".join(sorted(DATE_VALUES)) + "."
+            + DATE_HELP
         ),
         "parameters": {
             "type": "object",

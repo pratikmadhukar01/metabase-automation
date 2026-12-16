@@ -145,13 +145,26 @@ def table_list(ctx: Context, dashboard_id: int) -> list[JsonDict]:
     return [dict(t, name=f"{names[t['database_id']]}: {t['name']}") if twice[t["name"].lower()] > 1 else t for t in out]
 
 
-def lookup(ctx: Context | None, database_id: int) -> Callable[[Any], JsonDict | None]:
-    """For joins: another table of the same database that the user may query, by name or by id."""
+def plain_name(t: JsonDict) -> str:
+    """'orders' for 'orders', 'kaggle.orders' and 'Analytics DB: kaggle.orders'."""
+    return t["name"].lower().split(": ")[-1].split(".")[-1]
+
+
+def lookup(ctx: Context | None, database_id: int, near: Any = None) -> Callable[[Any], JsonDict | None]:
+    """For joins: another table of the same database that the user may query, by name or by id. A bare name that
+    two schemas have ('orders' in public and in kaggle) means the one in the schema of `near` (the chart's own
+    table, by id): a join never wanders into another data set because its name happens to be the default one."""
 
     def find_one(key: Any) -> JsonDict | None:
         found = tables_in(ctx, database_id)
         if isinstance(key, int):
             return next((t for t in found if t["table_id"] == key), None)
+        base = next((t for t in found if t["table_id"] == near), None) if near is not None else None
+        want = str(key or "").strip().lower()
+        if base is not None and want and "." not in want:
+            same = [t for t in found if plain_name(t) == want and t["schema"] == base["schema"]]
+            if len(same) == 1:
+                return same[0]
         return find(found, key)
 
     return find_one

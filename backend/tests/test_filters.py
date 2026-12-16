@@ -51,7 +51,7 @@ def test_filters_listed_and_bad_requests_refused(svc, mb, alice, bob):
     assert "no filter called" in error("Region", "x")
     assert "not a value" in error("City", "Atlantis")
     assert "already" in error("City", "all")
-    assert "use one of" in error("Date", "someday")
+    assert "not a period this app can read" in error("Date", "someday")
     assert "not a number" in error("Min Qty", "lots")
 
 
@@ -187,3 +187,32 @@ def test_undo_puts_back_only_this_filter(svc, mb, alice):
     svc.undo(alice, p["id"])
     assert mb.default_of(4, "p-city") is None
     assert mb.default_of(4, "p-qty") == [5]
+
+
+# ---------------------------------------------------------------- BUG-20 / BUG-38: the period the user named
+def test_last_12_months_is_never_saved_as_last_year(svc, store, mb, alice):
+    """Reported (QA T85, T155): "default the last 12 months" became "lastyear", twice."""
+    res, model = run_agent(svc, store, alice, 4, [
+        Turn(calls=[{"name": "propose_filter", "args": {"dashboard_id": 4, "filter_name": "Date", "new_value": "lastyear"}}]),
+        Turn(calls=[{"name": "propose_filter", "args": {"dashboard_id": 4, "filter_name": "Date", "new_value": "past 12 months"}}]),
+        Turn(text="ok"),
+    ], "set the date filter default to the last 12 months")  # fmt: skip
+    err = model.results[0][0]["response"]["error"]
+    assert "asked for the last 12 months" in err and "the last year" in err
+    p = res["proposal"]
+    assert mb.default_of(p["draft_id"], "p-date") == "past12months" and p["new"] == "the last 12 months"
+
+
+def test_a_named_year_or_month_is_saved_as_that_period(svc, store, mb, alice):
+    for said, value, stored, shown in [
+        ("show only 2017 by default", "2017", "2017-01-01~2017-12-31", "2017"),
+        ("default to March 2018", "March 2018", "2018-03-01~2018-03-31", "March 2018"),
+    ]:
+        res, model = run_agent(svc, store, alice, 4, [
+            Turn(calls=[{"name": "propose_filter", "args": {"dashboard_id": 4, "filter_name": "Date", "new_value": "thisyear"}}]),
+            Turn(calls=[{"name": "propose_filter", "args": {"dashboard_id": 4, "filter_name": "Date", "new_value": value}}]),
+            Turn(text="ok"),
+        ], said)  # fmt: skip
+        assert f"asked for {shown}" in model.results[0][0]["response"]["error"]
+        assert mb.default_of(res["proposal"]["draft_id"], "p-date") == stored and res["proposal"]["new"] == shown
+        svc.reject(alice, res["proposal"]["id"])

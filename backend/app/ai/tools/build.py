@@ -29,7 +29,8 @@ from app.changes.dashboard import (
     text_boxes,
     type_name,
 )
-from app.changes.filters import DATE_VALUES, default_text, find_param
+from app.changes.filters import date_default, default_text, find_param
+from app.core import periods
 from app.changes.layout import signature
 from app.core.types import JsonDict, ToolResult
 from app.integrations import mbql
@@ -91,6 +92,135 @@ def _find_table(ctx: Context, dashboard_id: int, table: str | None) -> JsonDict 
     names = [t["name"] for t in tables]
     more = f" and {len(names) - 60} more (get_tables)" if len(names) > 60 else ""
     return f"Unknown table '{table}'. Use one of: {', '.join(names[:60])}{more}."
+
+
+def _twin_in_use(ctx: Context, dashboard_id: int, t: JsonDict) -> str | None:
+    """BUG-47: two schemas can hold a table of the same name (demo 'orders' and 'kaggle.orders'). A new chart on a
+    dashboard whose charts read one of them must not quietly use the other: that counts a different data set under
+    the same words. Allowed only when the user named that table's schema themselves."""
+    def key(x: JsonDict) -> tuple[Any, str, str]:
+        return x["database_id"], str(x.get("schema") or "").lower(), _tables.plain_name(x)
+
+    used = dashboard_table_list(ctx, dashboard_id)
+    if any(key(u) == key(t) for u in used):
+        return None
+    twins = [u for u in used if key(u)[0] == key(t)[0] and key(u)[2] == key(t)[2]]
+    if not twins:
+        return None
+    said = f"{ctx.said} {ctx.earlier}"
+    if t.get("schema") and mentioned(str(t["schema"]), said):
+        return None
+    return (
+        f'"{t["name"]}" is not the table this dashboard uses: its charts read "{twins[0]["name"]}" (same name, other '
+        f'schema "{twins[0].get("schema")}", different data). Use "{twins[0]["name"]}" instead.'
+    )
+
+
+_SALES_WORDS = re.compile(
+    r"\b(revenue|sales?|sold|selling|turnover|gmv|income|earnings|takings|bikri|kamai)\b", re.I
+)
+
+
+def chart_period_error(ctx: Context, spec: JsonDict) -> str | None:
+    """BUG-20: "only show 2017" became "this year". When the user names one period, the chart's date filter must be
+    exactly that period (and must be there)."""
+    if periods.find(ctx.said) is None:
+        return None
+    dated = [p for f in spec.get("filters") or [] if (p := periods.of_filter(f)) is not None]
+    chosen = next((p for p in dated if periods.same(p, periods.find(ctx.said))), dated[0] if dated else None)
+
+    def write(p: JsonDict) -> str:
+        f = periods.to_filter(p)
+        return f'a filter on the date column with op "{f["op"]}"' + (
+            f', unit "{f["unit"]}"' if "unit" in f else ""
+        ) + (f", values {f['values']}" if f["values"] else "")
+
+    return periods.mismatch(ctx.said, chosen, write)
+
+
+_QUANTITY = re.compile(r"(^|_)(quantity|qty|units|count)($|_)", re.I)  # not "unit" (unit_price)
+_PRICE = re.compile(r"(^|_)(unit_?)?price($|_)|(^|_)rate($|_)|(^|_)mrp($|_)", re.I)
+
+
+def list_table_sum(ctx: Context, dashboard_id: int, base: JsonDict, spec: JsonDict, title: str) -> str | None:
+    """BUG-50: "revenue by product category" summed products.price, the catalogue's list prices. A table that other
+    tables point to and that points to none itself (products, sellers: each item listed once) holds no sales; a sum
+    of its numbers under a sales word is the wrong measure. Order tables that point to customers are not caught."""
+    if ctx.refused_measure and not re.search(rf"\b{re.escape(ctx.refused_measure)}", title, re.I):
+        return (  # live re-test: "revenue" refused, then "Quantity sold" proposed under the user's request
+            f'The user asked for {ctx.refused_measure}, which cannot be built here (see the earlier answer). Do not '
+            "propose a different chart in its place. Reply in words: say why, and ASK whether another chart (for "
+            "example units sold) would help."
+        )
+    if spec.get("metric") != "sum" or not spec.get("column") or not _SALES_WORDS.search(f"{title} {ctx.said}"):
+        return None
+    found = _tables.tables_in(ctx, base["database_id"])
+    table, column = base, str(spec["column"])
+    if "." in column:  # a joined table's column: "products.price"
+        alias, _, column = column.partition(".")
+        j = next((j for j in spec.get("joins") or [] if str(j.get("alias")).lower() == alias.lower()), None)
+        table = next((t for t in found if j and t["table_id"] == j.get("table_id")), None) or base
+    if _QUANTITY.search(column) and re.search(r"\b(revenue|turnover|gmv|income|earnings|takings|kamai)\b", title, re.I):
+        return (  # units sold shown as money
+            f'"{column}" counts units, not money, so it cannot be shown as "{title}". Name the chart for what it '
+            "counts, and only if the user asked for that."
+        )
+    own = {f.get("id") for f in table["fields"]} - {None}
+    word = _SALES_WORDS.search(f"{ctx.said} {title}").group(0).lower()  # type: ignore[union-attr]
+    qty = next((f["name"] for f in table["fields"] if _QUANTITY.search(f["name"])), None)
+    if qty and _PRICE.search(column) and not _QUANTITY.search(column):  # unit price × quantity, not the price alone
+        ctx.refused_measure = word
+        return (
+            f'"{column}" is a price per unit and "{table["name"]}" also has "{qty}", so {word} is {qty} × {column}, '
+            f"a calculation a chart without SQL cannot make. {_calculated_way(ctx, dashboard_id, table, f'SUM({qty} * {column})')}"
+        )
+    if any(f.get("fk_target_field_id") for f in table["fields"]):  # it points to others: an event or order table
+        return None
+    referrers = [t for t in found if any(f.get("fk_target_field_id") in own for f in t["fields"])]
+    if not own or not referrers:
+        return None
+    names = ", ".join(f'"{t["name"]}"' for t in referrers)
+    ctx.refused_measure = word
+    return (
+        f'"{table["name"]}" is a list table (each row listed once; {names} point to it), so a sum of its '
+        f'"{column}" adds up list values, not {word}. Sales '
+        f"are rows of {names}: sum a number column of that table and join \"{table['name']}\" for its details "
+        "(for example the category). If the amount must be calculated (quantity × price): "
+        + _calculated_way(ctx, dashboard_id, table, "SUM(quantity * price)")
+    )
+
+
+def _calculated_way(ctx: Context, dashboard_id: int, table: JsonDict, formula: str) -> str:
+    """What to do with a measure only SQL can calculate, for this user: build it in SQL when they may, else say so.
+    Never a different measure quietly built in its place (live re-test: "revenue" became "quantity sold")."""
+    sql_chart = next(
+        (c for cid, c in ctx.charts_on(dashboard_id).items()  # a new SQL chart starts from one on this dashboard
+         if native_sql(m.get_card(cid)) and database_of(m.get_card(cid)) == table["database_id"]),
+        None,
+    )  # fmt: skip
+    if sql_chart is not None and _tables.can_write_sql(ctx, table["database_id"]):
+        return (
+            f'Build it as a new SQL chart instead: propose_duplicate_chart from "{sql_chart.get("name")}" with '
+            f"is_new_chart and new_sql using {formula}."
+        )
+    return (
+        "Tell the user plainly that this needs a SQL chart, which you cannot make here. Do NOT build a different "
+        "measure under their words; you may ASK whether another chart (for example units sold) would help."
+    )
+
+
+def sql_twin_error(ctx: Context, dashboard_id: int, database_id: int | None, sql: str) -> str | None:
+    """The same rule for SQL: an unqualified 'FROM orders' reads the default schema's table; on a dashboard built on
+    'kaggle.orders' that is the wrong data set."""
+    if database_id is None:
+        return None
+    found = _tables.tables_in(ctx, database_id)
+    for ref in sorted(sqlcheck.table_refs(sql, engine_of(database_id))):
+        t = next((x for x in found if x["name"].lower() == ref), None)
+        err = _twin_in_use(ctx, dashboard_id, t) if t is not None else None
+        if err:
+            return err.replace(" instead.", " instead (write the schema in the SQL).")
+    return None
 
 
 def _find_column(
@@ -198,11 +328,11 @@ def propose_add_filter(
         return {"error": f"There is already a filter called {name}. To change its value use propose_filter."}
     value: Any = None
     if default not in (None, ""):
-        if col["kind"] == "date":
-            key = str(default).lower().replace(" ", "").replace("_", "").replace("-", "")
-            if key not in DATE_VALUES:
-                return {"error": f"For a date filter use one of: {', '.join(sorted(DATE_VALUES))}."}
-            value = DATE_VALUES[key]
+        if col["kind"] == "date":  # the new filter takes any date option (dashboard.PARAM_TYPES)
+            value, err = date_default(str(default), None)
+            wrong = err or periods.mismatch(ctx.said, periods.read(value), lambda p: f'default "{periods.words(p)}"')
+            if wrong:
+                return {"error": wrong}
         else:
             value = [str(default)]
     yes, no = linkable(dash, col)
@@ -216,7 +346,7 @@ def propose_add_filter(
         ctx, dashboard_id, dash, {"type": "add_filter", "param": prm, "column": col}, "New filter",
         f"No {name} filter",
         f'A "{name}" filter ({kind}), connected to {len(yes)} of {len(yes) + len(no)} charts: {_names(yes)}'
-        + (f". Default: {default}" if value is not None else ""),
+        + (f". Default: {default_text({'default': value}) or default}" if value is not None else ""),
     )  # fmt: skip
     if no:
         ctx.proposals[out["proposal_id"]]["warnings"] = [
@@ -779,10 +909,17 @@ def _chart_spec(ctx: Context, dashboard_id: int, item: Any) -> JsonDict | str:
     display = str(item.get("display") or "bar").lower()
     if display not in ALLOWED_DISPLAY:
         return f"Unknown chart type '{display}'. Use one of: {', '.join(ALLOWED_DISPLAY)}."
-    try:  # joins: only other tables of the same database that the user may query
-        spec = mbql.check(item.get("query"), t["fields"], _tables.lookup(ctx, t["database_id"]), t["name"])
+    twin = _twin_in_use(ctx, dashboard_id, t)
+    if twin:
+        return f'"{title}": {twin}'
+    try:  # joins: only other tables of the same database that the user may query (same schema first)
+        lookup = _tables.lookup(ctx, t["database_id"], t["table_id"])
+        spec = mbql.check(item.get("query"), t["fields"], lookup, t["name"])
     except mbql.QueryError as e:
         return f'"{title}": {e}'
+    wrong = list_table_sum(ctx, dashboard_id, t, spec, title) or chart_period_error(ctx, spec)
+    if wrong:
+        return f'"{title}": {wrong}'
     if display in SPLIT_DISPLAYS and not spec["group_by"]:  # a pie of one number shows nothing useful
         return (
             f'"{title}": a {display} chart needs something to split by or plot over. Add group_by (for example '

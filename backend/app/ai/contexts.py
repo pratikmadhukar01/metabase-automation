@@ -27,7 +27,7 @@ from app.ai.tools import tables as table_rules
 from app.ai.tools.sql import engine_of
 from app.changes.charts import column_kind
 from app.changes.dashboard import picks_several, text_boxes, type_name
-from app.changes.filters import DATE_VALUES, default_text, is_date, is_number
+from app.changes.filters import DATE_HELP, default_text, is_date, is_number
 from app.core.types import JsonDict
 from app.integrations import metabase as m
 from app.integrations.shapes import database_of, native_sql
@@ -248,9 +248,7 @@ V2_TOOL_NAMES = (
 )
 V2_DESCRIPTIONS = {
     "propose_change": "Propose a new chart type (display), title (name) or description for one chart.",
-    "propose_filter": "Propose a new default value for one filter. new_value 'all' clears it. Date filters: "
-    + ", ".join(sorted(DATE_VALUES))
-    + ".",
+    "propose_filter": "Propose a new default value for one filter. new_value 'all' clears it. " + DATE_HELP,
     "propose_layout": "Propose one layout step for ONE chart: move, resize, or remove from this dashboard.",
     "propose_move_to_tab": "Propose moving charts (chart_ids, or all of from_tab) onto a tab that already exists, or with keep_original showing them there too.",
     "propose_remove_tab": "Propose removing a tab; its charts move to move_to (default the first other tab).",

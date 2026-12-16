@@ -13,12 +13,7 @@ def prepare_duplicate_chart(p: Proposal, live: JsonDict) -> JsonDict:
     if dashcard_for_chart(live, p["chart_id"]) is None:
         raise m.MetabaseError("That chart is no longer on the dashboard.")
     card = m.copy_card(p["chart_id"])
-    p["new_card_id"] = card["id"]
-    if card.get("dashboard_id"):  # a copy of a Dashboard Question stays inside its dashboard: move it out
-        try:
-            m.update_card(card["id"], {"dashboard_id": None, "collection_id": live.get("collection_id")})
-        except m.MetabaseError:
-            pass
+    p["new_card_id"] = card["id"]  # copy_card never puts the copy inside a dashboard
     src_card = m.get_card(p["chart_id"])
     fields = {"name": p["new_title"]}
     if p["new_display"] and p["new_display"] != src_card.get("display"):

@@ -21,6 +21,7 @@ class Context:
         self.earlier = ""  # the chat before it and recent changes: what "it" can point to
         self.last_ask = ""  # the user's previous message ("rename the tabs" -> "the first two")
         self.last_reply = ""  # the assistant's previous message (what a "yes" agrees to)
+        self.refused_measure = ""  # a measure refused this turn ("revenue"): nothing else may stand in for it
 
     def dashboard(self, dashboard_id: int) -> JsonDict:
         if dashboard_id not in self._dash:

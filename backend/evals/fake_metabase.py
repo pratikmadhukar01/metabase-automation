@@ -17,6 +17,8 @@ CITY_TAG = {"id": "t-city", "name": "city", "display-name": "City", "type": "tex
 OPT = "WHERE 1=1 [[AND city = {{city}}]]"
 ORDERS, CUSTOMERS, APP_USERS = 7, 8, 9  # table ids
 KAGGLE_ITEMS, KAGGLE_SELLERS = 10, 11  # in schema kaggle: named kaggle.order_items, kaggle.sellers
+KAGGLE_ORDERS = 12  # kaggle.orders: the same name as the dashboard's own orders, another data set (BUG-47)
+PRODUCTS, ORDER_ITEMS = 13, 14  # a catalogue (each product once) and the sales lines that point to it (BUG-50)
 
 
 def _classic(sql):
@@ -179,7 +181,15 @@ PARAM_VALUES = {"p-city": ["Mumbai", "Delhi", "Pune", "Bengaluru"], "p-ch": ["Em
 
 
 def _table(tid, name, fields):
-    return {"id": tid, "name": name, "fields": [{"id": i, "name": n, "base_type": t} for i, n, t in fields]}
+    """fields: (id, name, type) or (id, name, type, id of the field it points to), like Metabase's foreign keys."""
+    return {
+        "id": tid,
+        "name": name,
+        "fields": [
+            {"id": f[0], "name": f[1], "base_type": f[2], **({"fk_target_field_id": f[3]} if len(f) > 3 else {})}
+            for f in fields
+        ],
+    }
 
 
 METADATA = {
@@ -194,7 +204,7 @@ METADATA = {
                 (72, "city", "type/Text"),
                 (73, "payment_mode", "type/Text"),
                 (74, "status", "type/Text"),
-                (75, "customer_id", "type/BigInteger"),
+                (75, "customer_id", "type/BigInteger", 80),
                 (76, "created_at", "type/DateTime"),
             ],
         ),
@@ -208,7 +218,14 @@ METADATA = {
                 (83, "phone", "type/Text"),
             ],
         ),
-        dict(_table(KAGGLE_ITEMS, "order_items", [(100, "order_id", "type/Text"), (101, "seller_id", "type/Text"),
+        _table(PRODUCTS, "products", [(130, "id", "type/BigInteger"), (131, "name", "type/Text"),
+                                      (132, "category", "type/Text"), (133, "price", "type/Decimal")]),
+        _table(ORDER_ITEMS, "order_items", [(140, "id", "type/BigInteger"), (141, "order_id", "type/BigInteger", 69),
+                                            (142, "product_id", "type/BigInteger", 130),
+                                            (143, "quantity", "type/Integer"), (144, "unit_price", "type/Decimal")]),
+        dict(_table(KAGGLE_ORDERS, "orders", [(120, "order_id", "type/Text"), (121, "order_status", "type/Text"),
+                                              (122, "order_purchase_timestamp", "type/DateTime")]), schema="kaggle"),
+        dict(_table(KAGGLE_ITEMS, "order_items", [(100, "order_id", "type/Text", 120), (101, "seller_id", "type/Text", 110),
                                                   (102, "price", "type/Decimal")]), schema="kaggle"),
         dict(_table(KAGGLE_SELLERS, "sellers", [(110, "seller_id", "type/Text"), (111, "seller_city", "type/Text"),
                                                 (112, "seller_state", "type/Text")]), schema="kaggle"),

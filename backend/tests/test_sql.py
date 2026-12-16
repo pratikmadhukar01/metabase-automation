@@ -441,3 +441,22 @@ def test_metabase_refusing_the_preview_says_it_is_a_permission(svc, mb, alice, m
     monkeypatch.setattr(changes, "preview", refuse)
     msg = expect(403, svc.propose_sql, alice, 4, 42, TOP5, "x")
     assert "permissions do not allow writing SQL" in msg and "HTTP" not in msg
+
+
+def test_sql_preview_of_a_dashboard_question_stays_off_the_live_dashboard(svc, mb, alice):
+    """BUG-54 for SQL charts: the test-run draft must not appear on the dashboard."""
+    mb.cards[42]["dashboard_id"] = 4
+    before = [dc.get("card_id") for dc in mb.dashboards[4]["dashcards"]]
+    p = svc.propose_sql(alice, 4, 42, TOP5, "top 5")
+    assert not mb.cards[p["draft_id"]].get("dashboard_id")
+    assert [dc.get("card_id") for dc in mb.dashboards[4]["dashcards"]] == before
+
+
+def test_sql_on_the_namesake_of_the_dashboards_table_is_refused(svc, mb, alice):
+    """BUG-47 for SQL: the dashboard reads public 'customers' through a chart; SQL on kaggle.customers (or the
+    other way round) is a different data set and needs the user to name it."""
+    mb.cards[42]["dataset_query"] = copy.deepcopy(mb.cards[42]["dataset_query"])
+    mb.cards[42]["dataset_query"]["native"]["query"] = JOIN  # reads orders and public customers
+    other = JOIN.replace("JOIN customers c", "JOIN kaggle.customers c")
+    err = expect(400, svc.propose_sql, alice, 4, 42, other, "x")
+    assert "not the table this dashboard uses" in err and "kaggle.customers" in err

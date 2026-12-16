@@ -6,6 +6,7 @@ Gemini never sees or writes Metabase's own query format; app/integrations/mbql.p
 import uuid
 
 from app.ai.tools import tables as _tables
+from app.ai.tools.build import chart_period_error, list_table_sum
 from app.ai.tools.context import Context
 from app.changes import query as query_changes
 from app.changes.query import table_fields
@@ -71,11 +72,17 @@ def propose_query(ctx: Context, chart_id: int, query: dict | None, explain: str 
     if isinstance(found, dict):
         return found
     card, (table_id, fields), old = found
-    lookup = _tables.lookup(ctx, database_of(card) or 0)  # joins: only tables the user may query
+    lookup = _tables.lookup(ctx, database_of(card) or 0, table_id)  # joins: tables the user may query, same schema
     try:
         new = mbql.check(query, fields, lookup, (lookup(table_id) or {}).get("name"))
     except mbql.QueryError as e:
         return {"error": str(e), "columns": _columns(fields, query if isinstance(query, dict) else None, lookup)}
+    base = lookup(table_id)
+    wrong = (list_table_sum(ctx, dashboard_id, base, new, str(card.get("name") or "")) if base else None) or chart_period_error(
+        ctx, new
+    )
+    if wrong:
+        return {"error": wrong}
     old_text, new_text = mbql.describe(old), mbql.describe(new)
     if old_text == new_text:
         return {"error": "That is the same query the chart already has."}

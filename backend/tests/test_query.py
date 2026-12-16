@@ -467,3 +467,60 @@ def test_joins_may_be_listed_before_the_join_they_build_on():
     with pytest.raises(mbql.QueryError, match="Unknown column 'nobody.id'"):
         mbql.check({"metric": "count", "joins": [{"table": "customers", "left": "nobody.id", "right": "id"}]},
                    ORDERS_WITH_CUSTOMER, lookup)  # fmt: skip
+
+
+# ---------------------------------------------------------------- BUG-20: "only show 2017" on a chart
+def test_only_2017_is_that_year_never_this_year(svc, store, mb, alice):
+    """Reported (QA T40, T155): "only show 2017" became "created_at is in this year"."""
+    from app.ai.agent import Turn
+    from tests.helpers import run_agent
+
+    this_year = {"metric": "sum", "column": "amount", "group_by": ["city"],
+                 "filters": [{"column": "created_at", "op": "this", "unit": "year"}]}  # fmt: skip
+    in_2017 = dict(this_year, filters=[{"column": "created_at", "op": "=", "values": ["2017"]}])
+    res, model = run_agent(svc, store, alice, 4, [
+        Turn(calls=[{"name": "propose_query", "args": {"chart_id": 50, "query": this_year}}]),
+        Turn(calls=[{"name": "propose_query", "args": {"chart_id": 50, "query": in_2017}}]),
+        Turn(text="ok"),
+    ], "in Avg by city only show 2017")  # fmt: skip
+    err = model.results[0][0]["response"]["error"]
+    assert "asked for 2017" in err and "uses this year" in err and '"between"' in err
+    assert res["proposal"]["new"] == "Sum of amount by city, where created_at is in 2017"
+    draft = mbql.read(mb.cards[res["proposal"]["draft_id"]]["dataset_query"], FIELDS)
+    assert draft["filters"] == [{"column": "created_at", "op": "between", "values": ["2017-01-01", "2017-12-31"]}]
+
+
+# ---------------------------------------------------------------- joins must follow a real link (live test, BUG-50)
+def test_a_join_of_two_unrelated_ids_is_refused_and_real_links_pass():
+    """Found in the live re-test: "revenue by product category" joined orders.id = products.id (an order number to a
+    product number). Metabase knows which id columns belong together; others are refused."""
+    orders = [{"id": 1, "name": "id", "base_type": "type/Integer", "semantic_type": "type/PK"},
+              {"id": 2, "name": "amount", "base_type": "type/Decimal"},
+              {"id": 3, "name": "customer_id", "base_type": "type/Integer", "fk_target_field_id": 9}]  # fmt: skip
+    tables = {
+        "products": {"table_id": 5, "name": "products", "fields": [
+            {"id": 10, "name": "id", "base_type": "type/Integer", "semantic_type": "type/PK"},
+            {"id": 11, "name": "category", "base_type": "type/Text"}]},
+        "order_items": {"table_id": 6, "name": "order_items", "fields": [
+            {"id": 20, "name": "order_id", "base_type": "type/Integer", "fk_target_field_id": 1},
+            {"id": 21, "name": "product_id", "base_type": "type/Integer", "fk_target_field_id": 10}]},
+        "payments": {"table_id": 7, "name": "payments", "fields": [
+            {"id": 30, "name": "order_id", "base_type": "type/Integer", "fk_target_field_id": 1}]},
+        "notes": {"table_id": 8, "name": "notes", "fields": [{"id": 40, "name": "ref", "base_type": "type/Integer"}]},
+    }  # fmt: skip
+
+    def spec(table, left, right, group):
+        return {"metric": "sum", "column": "amount", "group_by": [group],
+                "joins": [{"table": table, "left": left, "right": right}]}  # fmt: skip
+
+    with pytest.raises(mbql.QueryError, match="do not belong together.*product_id"):
+        mbql.check(spec("products", "id", "id", "products.category"), orders, tables.get, "orders")
+    # one points to the other (either way round), or both point to the same key: fine
+    mbql.check(spec("order_items", "id", "order_id", "order_items.product_id"), orders, tables.get, "orders")
+    items = tables["order_items"]["fields"]
+    mbql.check({"metric": "count", "group_by": ["products.category"],
+                "joins": [{"table": "products", "left": "product_id", "right": "id"}]}, items, tables.get, "order_items")
+    mbql.check({"metric": "count", "joins": [{"table": "payments", "left": "order_id", "right": "order_id"}]},
+               items, tables.get, "order_items")  # fmt: skip
+    # Metabase knows no keys on one side (text codes, plain numbers): left to the model
+    mbql.check(spec("notes", "id", "ref", "notes.ref"), orders, tables.get, "orders")

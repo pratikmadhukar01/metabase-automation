@@ -140,3 +140,24 @@ def test_chat_is_saved_and_foreign_or_empty_requests_refused(svc, store, sales, 
     expect(403, svc.charts, alice, 6)
     assert [x["role"] for x in svc.messages(alice, 4)][:2] == ["user", "assistant"]
     expect(403, svc.messages, alice, 6)
+
+
+def _on_dashboard(mb, dashboard_id):
+    return sorted(dc.get("card_id") for dc in mb.dashboards[dashboard_id]["dashcards"] if dc.get("card_id"))
+
+
+def test_preview_of_a_dashboard_question_never_shows_on_the_live_dashboard(svc, store, sales, alice):
+    """BUG-54: a chart saved inside its dashboard (a Dashboard Question) was copied with Metabase's own copy, which
+    keeps the copy in that dashboard, so the preview draft showed on the live dashboard before any approval."""
+    for cid in (40, 41):
+        sales.cards[cid]["dashboard_id"] = 4
+    before = _on_dashboard(sales, 4)
+    t = svc.propose(alice, 4, 40, "display", "table", "show it as a table")
+    assert t["status"] == "pending" and not sales.cards[t["draft_id"]].get("dashboard_id")  # in the collection only
+    assert _on_dashboard(sales, 4) == before  # nothing new on the live dashboard while it waits
+    p = svc.propose(alice, 4, 41, "name", "City Count", "rename it")
+    assert not sales.cards[p["draft_id"]].get("dashboard_id") and _on_dashboard(sales, 4) == before
+    svc.approve(alice, p["id"])
+    assert _on_dashboard(sales, 4) == before and sales.cards[41]["name"] == "City Count"  # renamed, not added
+    dup = svc.propose_duplicate_chart(alice, 4, 41, "City Count (line)", "line", "copy it as a line")
+    assert not sales.cards[dup["new_card_id"]].get("dashboard_id") and _on_dashboard(sales, 4) == before

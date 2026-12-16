@@ -3,10 +3,12 @@ bars, axis titles, goal line; and a table's columns (hide, show, rename, order) 
 Each saves a proposal of kind "format" (app/changes/format.py): a list of exact settings, so Undo puts back only
 those. The key names were taken from a chart formatted in Metabase 0.65's own editor."""
 
+import difflib
 import re
 import uuid
 from typing import Any
 
+from app.ai.tools.colours import CSS
 from app.ai.tools.context import Context, agrees
 from app.changes.format import FIELD, changes_anything, column_key, get_path, op
 from app.core.types import JsonDict, ToolResult
@@ -306,10 +308,27 @@ def propose_tile_display(ctx: Context, card: JsonDict, new_display: str) -> Tool
 
 
 def _color(given: Any, palette: dict[str, str]) -> str | None:
-    key = str(given or "").strip().lower()
+    """A colour's #hex: a #hex as it is, a name from the palette (Metabase's own shades), else any CSS colour name
+    ("white", "navy", "light blue")."""
+    key = re.sub(r"\s+", " ", str(given or "").strip().lower())
     if key.startswith("#") and len(key) in (4, 7) and all(ch in "0123456789abcdef" for ch in key[1:]):
         return key.upper()
-    return palette.get(key)
+    return palette.get(key) or (CSS.get(key.replace(" ", "")) if palette is COLORS else None)
+
+
+_COLOUR_WORDS = sorted(
+    {*COLORS, *CSS, *(n.replace("light", "light ").replace("dark", "dark ") for n in CSS)}, key=len, reverse=True
+)
+_COLOUR_SAID = re.compile(r"#[0-9a-f]{6}\b|#[0-9a-f]{3}\b|\b(" + "|".join(map(re.escape, _COLOUR_WORDS)) + r")\b", re.I)
+# the user leaves the colour to the assistant: "or any other", "you choose", "any colour"
+_ANY_COLOUR = re.compile(
+    r"\b(any (other|colou?r)|you (choose|pick|decide)|your choice|up to you|whatever( colou?r)?|anything)\b", re.I
+)
+
+
+def colours_said(text: str) -> list[str]:
+    """Colour names and #hex codes in the text, in order, once each."""
+    return list(dict.fromkeys(m_.group(0).lower() for m_ in _COLOUR_SAID.finditer(text or "")))
 
 
 # ---------------------------------------------------------------- the tools
@@ -488,7 +507,7 @@ def _quoted(title: Any) -> str:
 def _color_name(hex_color: Any) -> str:
     if not isinstance(hex_color, str):
         return "default"
-    return next((n for n, h in COLORS.items() if h.lower() == hex_color.lower()), hex_color)
+    return next((n for n, h in [*COLORS.items(), *CSS.items()] if h.lower() == hex_color.lower()), hex_color)
 
 
 # "same colour as the first two", "match the pie": the colour is copied from a chart already on the dashboard
@@ -564,20 +583,29 @@ def _said_colours(ctx: Context, wanted: list[str], dashboard_id: int | None = No
             for what, colour in chart_colours(as_drawn(dc)):
                 on_dashboard.setdefault(colour.upper(), f'"{card.get("name")}" ({what})')
 
+    said = colours_said(heard)
+    said_hex = {_color(w, COLORS) for w in said}
+
     def ok(w: str) -> bool:
         hexcode = _color(w, COLORS)
         return (
-            str(w).strip().lower() in heard
-            or (hexcode is not None and _color_name(hexcode).lower() in heard)
+            str(w).strip().lower() in said
+            or (hexcode is not None and hexcode in said_hex)
             or (hexcode is not None and hexcode.upper() in on_dashboard)
         )
 
-    if all(ok(w) for w in wanted):
+    if all(ok(w) for w in wanted) or (_ANY_COLOUR.search(f"{ctx.said} {ctx.last_ask}") and said):
         return None
     if _SAME.search(ctx.said) or _SAME.search(ctx.last_ask):
         found = "; ".join(f"{where}: {_colour_word(c)}" for c, where in on_dashboard.items())
         return "The user wants the same colour as another chart. Use that chart's exact colour" + (
             f" (colours on this dashboard: {found})." if found else ": none of its charts has a colour set, so ask."
+        )
+    if said:  # they did say colours: name the ones swapped in, so the model uses theirs
+        wrong = ", ".join(f'"{w}"' for w in wanted if not ok(w))
+        return (
+            f"The user did not say {wrong}. The colours they said: {', '.join(said)}. Use exactly those, matched "
+            "to what they said each is for (any colour name or #hex works, white and black included)."
         )
     return (
         "The user has not said which colour (or which charts). Do not choose for them: ask which charts and "
@@ -586,10 +614,17 @@ def _said_colours(ctx: Context, wanted: list[str], dashboard_id: int | None = No
 
 
 def _match(name: Any, keys: list[str]) -> str | None:
+    """The series or slice meant: the same name, else the first that holds it, else the one spelled nearly the same
+    ("cancelled" for "canceled") when only one is that close."""
     key = str(name or "").strip().lower()
-    return next((k for k in keys if k.lower() == key), None) or next(
+    found = next((k for k in keys if k.lower() == key), None) or next(
         (k for k in keys if key and key in k.lower()), None
     )
+    if found is None and key:
+        lowered = {k.lower(): k for k in keys}
+        close = difflib.get_close_matches(key, list(lowered), n=2, cutoff=0.75)
+        found = lowered[close[0]] if len(close) == 1 else None
+    return found
 
 
 def _split_by(card: JsonDict, cols: list[JsonDict]) -> str | None:
@@ -621,7 +656,7 @@ def _color_ops(
     hexes = {c: _color(c, COLORS) for c in asked}
     bad = [c for c, h in hexes.items() if h is None]
     if bad:
-        return f"Unknown colour '{bad[0]}'. Use a name ({', '.join(c for c in COLORS if c != 'gray')}) or a #hex code."
+        return f"Unknown colour '{bad[0]}'. Use a colour name (blue, white, navy, light green ...) or a #hex code."
 
     if display in _NO_COLOURS:
         return _NO_COLOURS[display]
@@ -964,8 +999,8 @@ DECLARATIONS = [
                 "unit": {"type": "string", "enum": [*UNITS, "none"], "description": "lakhs: 12.5 L; crores: 3.2 Cr."},
                 "color": {
                     "type": "string",
-                    "description": "One colour for the whole chart (every series): a name (blue, green, red ...) or "
-                    "#hex. Only a colour the user said.",
+                    "description": "One colour for the whole chart (every series): any colour name (blue, white, "
+                    "navy ...) or #hex. Only a colour the user said, as they said it.",
                 },
                 "colors": {
                     "type": "array",

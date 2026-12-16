@@ -540,3 +540,63 @@ def test_get_chart_says_what_the_axes_show(svc, mb, alice):
 
     out = run_tool(svc.context(alice, [4]), "get_chart", {"chart_id": 40})
     assert out["axis_titles"] == {"x": "City", "y": "Sum of Amount"}
+
+
+# ---------------------------------------------------------------- the reported pie chat
+def _pie_statuses(split, monkeypatch):
+    monkeypatch.setattr(m, "column_values", lambda card_id, column: ["delivered", "shipped", "canceled"])
+
+
+def test_the_users_pie_colours_are_used_white_black_and_a_misspelt_slice(svc, split, alice, monkeypatch):
+    """Reported: "delivered: green, shipped: white, cancelled: black or any other" -> nothing prepared, then a reply
+    saying a preview was ready. White was not a known colour and "cancelled" did not match the slice "canceled"."""
+    from app.ai import tools
+
+    _pie_statuses(split, monkeypatch)
+    ctx = svc.context(alice, [4])
+    ctx.said = "delivered : green, shipped : white, cancelled : black or any other"
+    out = tools.run_tool(ctx, "propose_chart_format", {"chart_id": 42, "colors": [
+        {"name": "delivered", "color": "green"}, {"name": "shipped", "color": "white"},
+        {"name": "cancelled", "color": "black"}]})  # fmt: skip
+    p = ctx.proposals[out["proposal_id"]]
+    assert "shipped slice colour: default" in p["old"] and "shipped slice colour: white" in p["new"]
+    assert "canceled slice colour: black" in p["new"]
+
+
+def test_a_colour_swapped_in_is_refused_naming_it_and_the_users_colours(svc, split, alice, monkeypatch):
+    from app.ai import tools
+
+    _pie_statuses(split, monkeypatch)
+    ctx = svc.context(alice, [4])
+    ctx.said = "delivered : green, shipped : white, cancelled : black"
+    out = tools.run_tool(ctx, "propose_chart_format", {"chart_id": 42, "colors": [
+        {"name": "delivered", "color": "green"}, {"name": "shipped", "color": "yellow"},
+        {"name": "canceled", "color": "red"}]})  # fmt: skip
+    assert 'did not say "yellow", "red"' in out["error"] and "green, white, black" in out["error"]
+
+
+def test_any_other_colour_leaves_the_choice_to_the_assistant(svc, split, alice, monkeypatch):
+    from app.ai import tools
+
+    _pie_statuses(split, monkeypatch)
+    ctx = svc.context(alice, [4])
+    ctx.said = "delivered green, the rest any other colour"
+    out = tools.run_tool(ctx, "propose_chart_format", {"chart_id": 42, "colors": [
+        {"name": "delivered", "color": "green"}, {"name": "shipped", "color": "blue"}]})  # fmt: skip
+    assert "proposal_id" in out
+
+
+@pytest.mark.parametrize("name, hexcode", [("white", "#FFFFFF"), ("navy", "#000080"), ("light blue", "#ADD8E6"),
+                                           ("green", "#88BF4D")])  # fmt: skip
+def test_any_css_colour_name_works_and_palette_names_keep_metabases_shade(svc, split, alice, name, hexcode):
+    p = build(svc, alice, "propose_chart_format", chart_id=40, color=name)
+    svc.approve(alice, p["id"])
+    assert vs(split, 40)["series_settings"]["sum"]["color"] == hexcode
+
+
+def test_a_slice_spelt_close_to_two_is_not_guessed(svc, split, alice, monkeypatch):
+    monkeypatch.setattr(m, "column_values", lambda card_id, column: ["canceled", "cancelad"])
+    err = expect(
+        400, build, svc, alice, "propose_chart_format", chart_id=42, colors=[{"name": "cancelled", "color": "red"}]
+    )
+    assert "no slice 'cancelled'" in err and "canceled, cancelad" in err

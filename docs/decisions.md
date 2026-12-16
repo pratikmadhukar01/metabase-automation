@@ -481,3 +481,14 @@ Checked on a copy of dashboard 136 set up as it was: the last chart became full 
 - From the same chat: "kaggle.customers.customer_city" was refused on a chart of kaggle.customers, and a join was
   refused because the join it built on came later in the list. A column may now be written as `column`,
   `table.column` or `schema.table.column` (its own table or a joined one), and joins are put in working order.
+
+### 47. Any colour name; refusals say which colour; slices spelt nearly right; no false "preview ready"
+- Found in a real chat: "delivered: green, shipped: white, cancelled: black or any other" for a pie gave nothing, then
+  a reply saying a preview was ready. White was not a known colour, so the model swapped in others; the guard
+  refused those (rightly) but only said "the user has not said which colour", so it kept guessing. "cancelled" did
+  not match the slice "canceled".
+- Every CSS colour name now works (white, navy, light blue ...); Metabase's palette names keep its own shades.
+- A refused colour is named, with the colours the user did say. "Any other" / "you choose" next to their colours
+  leaves the rest to the assistant.
+- A series, slice or range name spelt nearly right is matched when only one is that close.
+- A reply that says something was prepared or points at a preview, when nothing was, is replaced by the truth.

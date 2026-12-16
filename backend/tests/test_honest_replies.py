@@ -64,3 +64,13 @@ def test_a_chart_the_user_adds_with_their_yes_is_allowed(svc, store, mb, alice):
                  ("propose_new_chart", chart("Orders by Payment Mode", "payment_mode")))  # fmt: skip
     out, _ = run_agent(svc, store, alice, 4, [both], "yes, and also orders by payment mode", "v3")
     assert len(out["proposal"]["items"]) == 2 and "Not in this preview" not in out["reply"]
+
+
+def test_a_reply_saying_a_preview_exists_when_none_was_made_is_replaced():
+    """Reported: "I've prepared the color update for the pie chart. Take a look at the preview" with nothing made."""
+    for claim in ("I've prepared the color update for the pie chart.", "Take a look at the preview and approve it!",
+                  "I’ve prepared it", "The preview shows the new colours."):  # fmt: skip
+        assert "nothing" in honest_reply(claim, [])
+    for fine in ("Which colour should each slice get? I will then show you a preview.",
+                 "Should I prepare that for you?"):  # fmt: skip
+        assert honest_reply(fine, []) == fine

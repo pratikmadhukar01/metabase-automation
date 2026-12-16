@@ -66,8 +66,9 @@ def scrub_reply(text: str | None, charts: list[JsonDict]) -> str:
 
 # a reply that says a change is ready or done: only true when a proposal was made (our code writes that message)
 _CLAIMS_CHANGE = re.compile(
-    r"(prepared (a |the )?preview|preview (is )?ready|approve or reject|compare before and after|"
-    r"\bI(?:'ve| have) (changed|updated|added|applied|set|made|created|coloured|colored|moved|renamed|removed)\b|"
+    r"(\bI(?:'ve|’ve| have) prepared\b|\bprepared (a|an|the|your)\b|\b(look at|check|see|review|open) the preview\b|"
+    r"\bthe preview (is|shows|has)\b|preview (is )?ready|approve or reject|compare before and after|"
+    r"\bI(?:'ve|’ve| have) (changed|updated|added|applied|set|made|created|coloured|colored|moved|renamed|removed)\b|"
     r"\b(has|have) been (changed|updated|added|applied|set|created|coloured|colored|moved|renamed|removed)\b)",
     re.I,
 )

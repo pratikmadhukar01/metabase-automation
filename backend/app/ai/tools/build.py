@@ -780,7 +780,7 @@ def _chart_spec(ctx: Context, dashboard_id: int, item: Any) -> JsonDict | str:
     if display not in ALLOWED_DISPLAY:
         return f"Unknown chart type '{display}'. Use one of: {', '.join(ALLOWED_DISPLAY)}."
     try:  # joins: only other tables of the same database that the user may query
-        spec = mbql.check(item.get("query"), t["fields"], _tables.lookup(ctx, t["database_id"]))
+        spec = mbql.check(item.get("query"), t["fields"], _tables.lookup(ctx, t["database_id"]), t["name"])
     except mbql.QueryError as e:
         return f'"{title}": {e}'
     if display in SPLIT_DISPLAYS and not spec["group_by"]:  # a pie of one number shows nothing useful

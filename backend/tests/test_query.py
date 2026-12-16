@@ -430,3 +430,40 @@ def test_a_new_chart_with_a_join_is_built_without_sql(svc, store, mb, alice):
     new = [c for cid, c in mb.cards.items() if cid not in BASE]
     assert new and new[0]["dataset_query"]["stages"][0]["joins"][0]["stages"][0]["source-table"] == 10
     assert "native" not in json.dumps(new[0]["dataset_query"])
+
+
+# ---------------------------------------------------------------- columns written with their table; joins in any order
+def test_a_column_may_be_written_with_its_own_table_with_or_without_schema():
+    """Reported: "kaggle.customers.customer_city" on a chart of kaggle.customers was refused as unknown."""
+    spec = mbql.check({"metric": "count", "group_by": ["orders.city"], "sort": {"by": "orders.city"}}, FIELDS, lookup,
+                      "orders")  # fmt: skip
+    assert spec["group_by"] == [{"column": "city"}] and spec["sort"]["by"] == "city"
+    spec = mbql.check({"metric": "count", "group_by": ["kaggle.sellers.city"]}, CUSTOMERS, lookup, "kaggle.sellers")
+    assert spec["group_by"] == [{"column": "city"}]
+    with pytest.raises(mbql.QueryError, match="Unknown column 'payments.city'"):
+        mbql.check({"metric": "count", "group_by": ["payments.city"]}, FIELDS, lookup, "orders")
+
+
+def test_a_joined_column_may_be_written_with_the_tables_full_name():
+    spec = mbql.check(
+        {"metric": "count", "group_by": ["kaggle.sellers.name"],
+         "joins": [{"table": "kaggle.sellers", "left": "kaggle.orders.customer_id", "right": "id"}]},
+        ORDERS_WITH_CUSTOMER, lookup, "kaggle.orders",
+    )  # fmt: skip
+    assert spec["group_by"] == [{"column": "sellers.name"}] and spec["joins"][0]["left"] == "customer_id"
+
+
+def test_joins_may_be_listed_before_the_join_they_build_on():
+    """Reported: a join on kaggle.orders' column was listed before the kaggle.orders join and refused."""
+    spec = mbql.check(
+        {"metric": "count", "group_by": ["sellers.name"],
+         "joins": [{"table": "kaggle.sellers", "left": "customers.id", "right": "id"},
+                   {"table": "customers", "left": "customer_id", "right": "id"}]},
+        ORDERS_WITH_CUSTOMER, lookup,
+    )  # fmt: skip
+    assert [j["alias"] for j in spec["joins"]] == ["customers", "sellers"]  # each after the one it uses
+    q = mbql.build(spec, 9, 2, ORDERS_WITH_CUSTOMER, lookup)
+    assert mbql.read(q, ORDERS_WITH_CUSTOMER, lookup) == spec
+    with pytest.raises(mbql.QueryError, match="Unknown column 'nobody.id'"):
+        mbql.check({"metric": "count", "joins": [{"table": "customers", "left": "nobody.id", "right": "id"}]},
+                   ORDERS_WITH_CUSTOMER, lookup)  # fmt: skip

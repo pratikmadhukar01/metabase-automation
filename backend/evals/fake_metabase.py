@@ -53,7 +53,8 @@ def _card(cid, name, display, dq, cols, viz=None, description=None):
         "archived": False,
         "collection_id": 5,
         "dashboard_id": None,
-        "result_metadata": [{"name": n, "base_type": t} for n, t in cols],
+        # Metabase's display names ("orders_count" -> "Orders Count"): the axis titles it shows by default
+        "result_metadata": [{"name": n, "display_name": n.replace("_", " ").title(), "base_type": t} for n, t in cols],
     }
 
 

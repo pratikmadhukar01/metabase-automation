@@ -213,12 +213,20 @@ def _read_filter(f: list[Any], by_id: dict[Any, str]) -> JsonDict:
 
 
 # ---------------------------------------------------------------- checking a description
-def check(spec: Any, fields: list[JsonDict], lookup: Lookup | None = None) -> JsonDict:
+def _table_names(name: Any) -> set[str]:
+    """Ways a table is written before a column: "kaggle.customers" or "customers"."""
+    full = str(name or "").strip().lower()
+    return {full, full.split(".")[-1]} - {""}
+
+
+def check(spec: Any, fields: list[JsonDict], lookup: Lookup | None = None, table: Any = None) -> JsonDict:
     """A clean copy of the description, or QueryError with what is wrong. Joined columns come back named
-    "<alias>.<column>"."""
+    "<alias>.<column>". `table`: the chart's own table, so its columns may be written "table.column" too."""
     if not isinstance(spec, dict):
         raise QueryError("The query must be an object with metric, column, group_by, filters, sort and limit.")
     by_name = {f["name"].lower(): dict(f) for f in fields}  # every usable column, joined ones as alias.column
+    # "<table>.<column>" (with or without schema): "" = the chart's own table, else a join's alias
+    prefixes: dict[str, str] = {n: "" for n in _table_names(table)}
 
     def names() -> str:
         return ", ".join(f["name"] for f in by_name.values())
@@ -228,6 +236,10 @@ def check(spec: Any, fields: list[JsonDict], lookup: Lookup | None = None) -> Js
             raise QueryError(f'{what[0].upper() + what[1:]} needs a column (add "column"). The table has: {names()}.')
         want = str(name).strip().lower()
         f = by_name.get(want)
+        if f is None and "." in want:  # "kaggle.customers.customer_city", "customers.customer_city"
+            owner, _, column = want.rpartition(".")
+            if owner in prefixes:
+                f = by_name.get(f"{prefixes[owner]}.{column}" if prefixes[owner] else column)
         if f is None:  # a joined column named without its table, when only one joined table has it
             found = [g for k, g in by_name.items() if "." in k and k.split(".", 1)[1] == want]
             f = found[0] if len(found) == 1 else None
@@ -235,7 +247,7 @@ def check(spec: Any, fields: list[JsonDict], lookup: Lookup | None = None) -> Js
             raise QueryError(f"Unknown column '{name}' for {what}. The table has: {names()}.")
         return f
 
-    joins = _check_joins(spec.get("joins"), by_name, col, lookup)
+    joins = _check_joins(spec.get("joins"), by_name, col, lookup, prefixes)
 
     metric = str(spec.get("metric") or "").lower()
     if metric not in METRICS:
@@ -298,8 +310,11 @@ def check(spec: Any, fields: list[JsonDict], lookup: Lookup | None = None) -> Js
     return out
 
 
-def _check_joins(raw: Any, by_name: dict[str, JsonDict], col: Any, lookup: Lookup | None) -> list[JsonDict]:
-    """Checked joins; each adds its table's columns to by_name as "<alias>.<column>"."""
+def _check_joins(
+    raw: Any, by_name: dict[str, JsonDict], col: Any, lookup: Lookup | None, prefixes: dict[str, str]
+) -> list[JsonDict]:
+    """Checked joins; each adds its table's columns to by_name as "<alias>.<column>". A join may use a table joined
+    after it in the list: they are put in an order where each one's left column is already there."""
     if raw in (None, "", []):
         return []
     raw = raw if isinstance(raw, list) else [raw]
@@ -308,36 +323,54 @@ def _check_joins(raw: Any, by_name: dict[str, JsonDict], col: Any, lookup: Looku
     if len(raw) > MAX_JOINS:
         raise QueryError(f"Join at most {MAX_JOINS} tables.")
     out: list[JsonDict] = []
-    for j in raw:
-        if not isinstance(j, dict):
-            raise QueryError('Each join must be like {"table": "customers", "left": "customer_id", "right": "id"}.')
-        key = j.get("table_id") if isinstance(j.get("table_id"), int) else j.get("table")
-        t = lookup(key) if key not in (None, "") else None
-        if t is None:
-            raise QueryError(f"Unknown table '{j.get('table')}' to join. Use a table from get_tables.")
-        alias = str(j.get("alias") or t["name"].split(".")[-1]).strip()[:60]
-        taken, n, base = {x["alias"].lower() for x in out}, 2, alias
-        while alias.lower() in taken:
-            alias, n = f"{base}{n}", n + 1
-        left = col(j.get("left"), f"the join with {t['name']}")
-        want = str(j.get("right") or "").strip().lower().split(".")[-1]
-        right = next((f for f in t["fields"] if f["name"].lower() == want), None)
-        if right is None:
-            raise QueryError(
-                f"Unknown column '{j.get('right')}' in {t['name']} for the join. It has: "
-                + ", ".join(f["name"] for f in t["fields"])
-                + "."
-            )
-        if kind_of(left) != kind_of(right):
-            raise QueryError(
-                f"'{left['name']}' ({kind_of(left)}) cannot be joined to '{right['name']}' ({kind_of(right)}): "
-                "join columns must hold the same kind of value (usually an id)."
-            )
-        for f in t["fields"]:
-            by_name[f"{alias}.{f['name']}".lower()] = dict(f, name=f"{alias}.{f['name']}")
-        out.append({"table": t["name"], "table_id": t["table_id"], "alias": alias, "left": left["name"],
-                    "right": right["name"]})  # fmt: skip
+    waiting = list(raw)
+    while waiting:
+        failed: list[tuple[Any, QueryError]] = []
+        for j in waiting:
+            try:
+                out.append(_check_join(j, by_name, col, lookup, prefixes, out))
+            except QueryError as e:
+                failed.append((j, e))
+        if len(failed) == len(waiting):  # nothing more joins: the first problem is the answer
+            raise failed[0][1]
+        waiting = [j for j, _ in failed]
     return out
+
+
+def _check_join(
+    j: Any, by_name: dict[str, JsonDict], col: Any, lookup: Lookup, prefixes: dict[str, str], out: list[JsonDict]
+) -> JsonDict:
+    """One join, checked against the columns known so far."""
+    if not isinstance(j, dict):
+        raise QueryError('Each join must be like {"table": "customers", "left": "customer_id", "right": "id"}.')
+    key = j.get("table_id") if isinstance(j.get("table_id"), int) else j.get("table")
+    t = lookup(key) if key not in (None, "") else None
+    if t is None:
+        raise QueryError(f"Unknown table '{j.get('table')}' to join. Use a table from get_tables.")
+    alias = str(j.get("alias") or t["name"].split(".")[-1]).strip()[:60]
+    taken, n, base = {x["alias"].lower() for x in out}, 2, alias
+    while alias.lower() in taken:
+        alias, n = f"{base}{n}", n + 1
+    left = col(j.get("left"), f"the join with {t['name']}")
+    want = str(j.get("right") or "").strip().lower().split(".")[-1]
+    right = next((f for f in t["fields"] if f["name"].lower() == want), None)
+    if right is None:
+        raise QueryError(
+            f"Unknown column '{j.get('right')}' in {t['name']} for the join. It has: "
+            + ", ".join(f["name"] for f in t["fields"])
+            + "."
+        )
+    if kind_of(left) != kind_of(right):
+        raise QueryError(
+            f"'{left['name']}' ({kind_of(left)}) cannot be joined to '{right['name']}' ({kind_of(right)}): "
+            "join columns must hold the same kind of value (usually an id)."
+        )
+    for f in t["fields"]:
+        by_name[f"{alias}.{f['name']}".lower()] = dict(f, name=f"{alias}.{f['name']}")
+    for written in _table_names(t["name"]) | {alias.lower()}:
+        prefixes.setdefault(written, alias.lower())  # the first join of a table answers to its name
+    return {"table": t["name"], "table_id": t["table_id"], "alias": alias, "left": left["name"],
+            "right": right["name"]}  # fmt: skip
 
 
 def _check_filter(flt: Any, col: Any) -> JsonDict:

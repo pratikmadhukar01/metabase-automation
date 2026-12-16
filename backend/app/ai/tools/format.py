@@ -85,6 +85,35 @@ def _metrics(card: JsonDict, cols: list[JsonDict]) -> list[str]:
     return numbers
 
 
+CASES = {"upper": str.upper, "lower": str.lower, "title": str.title}
+# not a title but the axis' own name ("X AXIS"), or a word for "whatever it shows": never written on a chart
+_PLACEHOLDER = re.compile(
+    r"^\s*(the\s+)?([xy][\s_-]*axis(\s+(title|label|name))?|default|title|label|none|n/?a)\s*$", re.I
+)
+
+
+def axis_titles(card: JsonDict) -> JsonDict:
+    """{"x": title, "y": title} as the chart shows them now: its own title, or the one Metabase shows when none is
+    set (the x column's name; the measure's name when there is one measure). None: hidden, or no title shown."""
+    if card.get("display") not in GRAPHS:
+        return {}
+    vs = card.get(FIELD) or {}
+    cols = _columns(card)
+    labels = {c["name"]: str(c["label"]) for c in cols}
+    measures = _metrics(card, cols)
+    dims = [d for d in vs.get("graph.dimensions") or [] if d in labels] or [
+        c["name"] for c in cols if c["name"] not in measures
+    ][:1]
+    shown = {"x": labels.get(dims[0]) if dims else None, "y": labels.get(measures[0]) if len(measures) == 1 else None}
+    out: JsonDict = {}
+    for axis in ("x", "y"):
+        if vs.get(f"graph.{axis}_axis.labels_enabled") is False:
+            out[axis] = None
+        else:
+            out[axis] = vs.get(f"graph.{axis}_axis.title_text") or shown[axis]
+    return out
+
+
 def _column(cols: list[JsonDict], given: Any) -> JsonDict | None:
     key = str(given or "").strip().lower()
     return next((c for c in cols if key in (c["name"].lower(), str(c["label"]).lower())), None)
@@ -289,6 +318,7 @@ def propose_chart_format(
     currency: str | None = None, decimals: Any = None, unit: str | None = None, color: str | None = None,
     show_values: Any = None, x_axis_title: str | None = None, y_axis_title: str | None = None,
     goal_value: Any = None, goal_label: str | None = None, remove_goal: Any = None, colors: list[Any] | None = None,
+    x_axis_case: str | None = None, y_axis_case: str | None = None,
 ) -> ToolResult:  # fmt: skip
     """Number format, colour, values on the chart, axis titles and goal line of ONE chart."""
     card = _chart(ctx, chart_id)
@@ -368,16 +398,35 @@ def propose_chart_format(
             )
         )
 
-    for axis, title in (("x", x_axis_title), ("y", y_axis_title)):
-        if title is None:
+    shown = (
+        axis_titles(seen) if any(x is not None for x in (x_axis_title, y_axis_title, x_axis_case, y_axis_case)) else {}
+    )
+    for axis, title, case in (("x", x_axis_title, x_axis_case), ("y", y_axis_title, y_axis_case)):
+        if title is None and not case:
             continue
         asked = True
         if display not in GRAPHS:
             return {"error": f"A {display} chart has no axes."}
+        if case and str(case).lower() not in CASES:
+            return {"error": f"{axis}_axis_case must be one of: {', '.join(CASES)}."}
+        if title is not None and _PLACEHOLDER.match(str(title)):
+            return {"error": (
+                f'"{title}" is not a title. The {axis} axis now shows {_quoted(shown.get(axis))}. To change its letter case '
+                f"use {axis}_axis_case (upper, lower, title); for a new title ask the user what it should say."
+            )}  # fmt: skip
+        own = seen_vs.get(f"graph.{axis}_axis.title_text")
+        hidden = seen_vs.get(f"graph.{axis}_axis.labels_enabled") is False
+        before = "hidden" if hidden else str(own) if own else f"default ({_quoted(shown.get(axis))})"
+        if title is None:  # a case change of the title it shows now, worked out here (never guessed by the model)
+            base = shown.get(axis)
+            if not base:
+                if (x_axis_case and y_axis_case) and not shown.get("y" if axis == "x" else "x"):
+                    return {"error": "This chart shows no axis titles, so there is nothing to change the case of."}
+                continue  # this axis shows no title: nothing to change; the other axis still is
+            title = base
         text = str(title).strip()[:80]
-        before = seen_vs.get(f"graph.{axis}_axis.title_text") or "default"
-        if seen_vs.get(f"graph.{axis}_axis.labels_enabled") is False:
-            before = "hidden"
+        if case:
+            text = CASES[str(case).lower()](text)
         if text:
             ops.append(op(vs, [f"graph.{axis}_axis.title_text"], text))
             ops.append(op(vs, [f"graph.{axis}_axis.labels_enabled"], True))
@@ -432,6 +481,10 @@ _NO_COLOURS = {
 }
 
 
+def _quoted(title: Any) -> str:
+    return f'"{title}"' if title else "no title"
+
+
 def _color_name(hex_color: Any) -> str:
     if not isinstance(hex_color, str):
         return "default"
@@ -483,6 +536,9 @@ def as_drawn(dc: JsonDict) -> JsonDict:
         if isinstance(refs, list) and refs and isinstance(refs[0], dict) and refs[0].get("originalName")
     }
     settings = dict(viz["settings"])
+    for key in ("graph.dimensions", "graph.metrics"):  # COLUMN_2 -> revenue
+        if isinstance(settings.get(key), list):
+            settings[key] = [back.get(str(k), k) for k in settings[key]]
     if isinstance(settings.get("series_settings"), dict):
         settings["series_settings"] = {back.get(k, k): v for k, v in settings["series_settings"].items()}
     return dict(card, **{FIELD: settings})
@@ -925,8 +981,19 @@ DECLARATIONS = [
                     },
                 },
                 "show_values": {"type": "boolean", "description": "Print each value on the bars or line."},
-                "x_axis_title": {"type": "string", "description": '"" hides it.'},
-                "y_axis_title": {"type": "string", "description": '"" hides it.'},
+                "x_axis_title": {"type": "string", "description": 'The new title the user gave. "" hides it.'},
+                "y_axis_title": {"type": "string", "description": 'The new title the user gave. "" hides it.'},
+                "x_axis_case": {
+                    "type": "string",
+                    "enum": list(CASES),
+                    "description": "Upper / lower / title case of the x axis title the chart shows now (its own or "
+                    "Metabase's default): worked out here, so leave x_axis_title out.",
+                },
+                "y_axis_case": {
+                    "type": "string",
+                    "enum": list(CASES),
+                    "description": "As x_axis_case, for the y axis.",
+                },
                 "goal_value": {"type": "number", "description": "A full number (500000, not 5 L)."},
                 "goal_label": {"type": "string"},
                 "remove_goal": {"type": "boolean"},

@@ -3,7 +3,7 @@
 import uuid
 
 from app.ai.tools.context import Context, summary, tab_rename
-from app.ai.tools.format import propose_tile_display
+from app.ai.tools.format import as_drawn, axis_titles, propose_tile_display
 from app.changes.charts import ALLOWED_DISPLAY, display_warnings
 from app.core.types import ToolResult
 from app.integrations import metabase as m
@@ -25,7 +25,12 @@ def get_chart(ctx: Context, chart_id: int) -> ToolResult:
         (dc for dc in ctx.dashboard(dashboard_id).get("dashcards", []) if (dc.get("card") or {}).get("id") == chart_id),
         None,
     ) if dashboard_id is not None else None  # fmt: skip
-    return summary(m.get_card(chart_id), tile)
+    card = m.get_card(chart_id)
+    out = summary(card, tile)
+    titles = axis_titles(as_drawn(dict(tile, card=card)) if tile else card)
+    if titles:  # what the axes show now (a default title is Metabase's, from the columns)
+        out["axis_titles"] = {k: v or "none shown" for k, v in titles.items()}
+    return out
 
 
 def propose_change(ctx: Context, chart_id: int, field: str, new_value: str | None) -> ToolResult:

@@ -471,3 +471,13 @@ Checked on a copy of dashboard 136 set up as it was: the last chart became full 
 - Tabs and filters are found by exact name only, never by number; the refusal lists each name with its place.
 - A yes to a reply that offered names for tabs also covers those names: if Gemini leaves them out it gets one more
   round to add them, and the reply says any that are still missing.
+
+### 46. Axis title case is worked out in code; a column may carry its table; joins in any order
+- Found in a real chat: "x and y axis of all charts to uppercase" wrote "X AXIS" / "Y AXIS" on every chart. Charts
+  with no title of their own were described as "default", so the model did not know what they showed.
+- Now get_chart and the preview give the titles as shown (Metabase's default is the x column's name and, with one
+  measure, the measure's name). `x_axis_case` / `y_axis_case` (upper, lower, title) change the case of those in
+  code; placeholders such as "X axis" or "default" are refused as titles.
+- From the same chat: "kaggle.customers.customer_city" was refused on a chart of kaggle.customers, and a join was
+  refused because the join it built on came later in the list. A column may now be written as `column`,
+  `table.column` or `schema.table.column` (its own table or a joined one), and joins are put in working order.

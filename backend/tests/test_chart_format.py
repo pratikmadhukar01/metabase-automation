@@ -499,3 +499,44 @@ def test_table_only_settings_are_refused_when_the_dashboard_draws_bars(svc, mb, 
     assert "draws this one as a bar" in expect(
         400, build, svc, alice, "propose_table_columns", chart_id=41, hide=["count"]
     )
+
+
+# ---------------------------------------------------------------- axis title case, worked out in code
+def test_uppercase_axis_titles_use_the_titles_metabase_shows_by_default(svc, mb, alice):
+    """Reported: "x and y axis of all charts to uppercase" wrote "X AXIS" / "Y AXIS" on charts with default titles."""
+    p = build(svc, alice, "propose_chart_format", chart_id=40, x_axis_case="upper", y_axis_case="upper")
+    assert 'X axis title: default ("City")' in p["old"] and 'Y axis title: default ("Sum of Amount")' in p["old"]
+    assert 'X axis title: "CITY"; Y axis title: "SUM OF AMOUNT"' in p["new"]
+    svc.approve(alice, p["id"])
+    s = mb.cards[40]["visualization_settings"]
+    assert s["graph.x_axis.title_text"] == "CITY" and s["graph.y_axis.title_text"] == "SUM OF AMOUNT"
+
+
+def test_a_title_already_set_keeps_its_words_and_changes_case(svc, mb, alice):
+    mb.cards[40]["visualization_settings"]["graph.x_axis.title_text"] = "Town name"
+    p = build(svc, alice, "propose_chart_format", chart_id=40, x_axis_case="title")
+    assert "X axis title: Town name" in p["old"] and '"Town Name"' in p["new"]
+
+
+def test_case_on_a_table_drawn_as_bars_uses_the_tiles_columns(svc, mb, alice, bars):
+    p = build(svc, alice, "propose_chart_format", chart_id=41, x_axis_case="upper", y_axis_case="upper")
+    assert '"PAYMENT MODE"' in p["new"] and '"SUM OF AMOUNT"' in p["new"]
+
+
+@pytest.mark.parametrize("title", ["X AXIS", "y axis", "x-axis title", "default", "Title"])
+def test_a_placeholder_is_never_written_as_a_title(svc, mb, alice, title):
+    err = expect(400, build, svc, alice, "propose_chart_format", chart_id=40, x_axis_title=title)
+    assert "is not a title" in err and '"City"' in err and "x_axis_case" in err
+    assert not mb.writes
+
+
+def test_case_needs_an_axis_and_a_known_case(svc, mb, alice):
+    assert "no axes" in expect(400, build, svc, alice, "propose_chart_format", chart_id=42, x_axis_case="upper")
+    assert "must be one of" in expect(400, build, svc, alice, "propose_chart_format", chart_id=40, x_axis_case="shout")
+
+
+def test_get_chart_says_what_the_axes_show(svc, mb, alice):
+    from app.ai.tools import run_tool
+
+    out = run_tool(svc.context(alice, [4]), "get_chart", {"chart_id": 40})
+    assert out["axis_titles"] == {"x": "City", "y": "Sum of Amount"}

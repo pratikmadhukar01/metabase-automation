@@ -70,10 +70,10 @@ def propose_query(ctx: Context, chart_id: int, query: dict | None, explain: str 
     found = _readable(ctx, chart_id)
     if isinstance(found, dict):
         return found
-    card, (_, fields), old = found
+    card, (table_id, fields), old = found
     lookup = _tables.lookup(ctx, database_of(card) or 0)  # joins: only tables the user may query
     try:
-        new = mbql.check(query, fields, lookup)
+        new = mbql.check(query, fields, lookup, (lookup(table_id) or {}).get("name"))
     except mbql.QueryError as e:
         return {"error": str(e), "columns": _columns(fields, query if isinstance(query, dict) else None, lookup)}
     old_text, new_text = mbql.describe(old), mbql.describe(new)

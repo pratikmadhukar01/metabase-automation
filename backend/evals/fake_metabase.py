@@ -16,6 +16,7 @@ DB = 2
 CITY_TAG = {"id": "t-city", "name": "city", "display-name": "City", "type": "text"}
 OPT = "WHERE 1=1 [[AND city = {{city}}]]"
 ORDERS, CUSTOMERS, APP_USERS = 7, 8, 9  # table ids
+KAGGLE_ITEMS, KAGGLE_SELLERS = 10, 11  # in schema kaggle: named kaggle.order_items, kaggle.sellers
 
 
 def _classic(sql):
@@ -206,6 +207,10 @@ METADATA = {
                 (83, "phone", "type/Text"),
             ],
         ),
+        dict(_table(KAGGLE_ITEMS, "order_items", [(100, "order_id", "type/Text"), (101, "seller_id", "type/Text"),
+                                                  (102, "price", "type/Decimal")]), schema="kaggle"),
+        dict(_table(KAGGLE_SELLERS, "sellers", [(110, "seller_id", "type/Text"), (111, "seller_city", "type/Text"),
+                                                (112, "seller_state", "type/Text")]), schema="kaggle"),
         # hidden by the Metabase admin: never listed or usable (SQL included)
         dict(_table(APP_USERS, "app_users", [(90, "username", "type/Text"), (91, "password_hash", "type/Text")]),
              visibility_type="hidden"),  # fmt: skip

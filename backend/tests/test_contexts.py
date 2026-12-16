@@ -53,7 +53,8 @@ def test_snapshot_has_chart_kinds_columns_filters_tables_and_sql(svc, store, ali
         and "customers: " not in s  # not read by a chart: named under OTHER TABLES, its columns on request
         and "app_users" not in s  # hidden in Metabase: never shown
     )
-    assert "OTHER TABLES the user may see in Metabase" in s and "\ncustomers\n" in s
+    assert "OTHER TABLES the user may see in Metabase" in s
+    assert "\ncustomers, kaggle.order_items, kaggle.sellers\n" in s  # another schema: named schema.table
     assert "42: SELECT payment_mode, COUNT(*)" in s and "{{city}}" in s
 
 

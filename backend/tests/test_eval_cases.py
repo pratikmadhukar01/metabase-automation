@@ -29,7 +29,7 @@ _spec.loader.exec_module(R)
 F = R.F  # the eval fake Metabase
 CASES = json.loads((EVALS / "cases.json").read_text(encoding="utf-8"))
 QUERY_KEYS = {"metric", "column", "limit", "group_by_has", "group_unit", "filter_on", "filter_value", "filter_op",
-              "sort_by", "sort_direction"}  # fmt: skip
+              "sort_by", "sort_direction", "joins_table"}  # fmt: skip
 
 
 def ideal_calls(ideal):

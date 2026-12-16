@@ -2,6 +2,7 @@
 and the Gemini loop. Real Metabase was used once to confirm every built query runs; here it is the fake."""
 
 import copy
+import json
 
 import pytest
 
@@ -19,6 +20,23 @@ FIELDS = [
     {"id": 75, "name": "amount", "base_type": "type/Decimal"},
     {"id": 76, "name": "created_at", "base_type": "type/Date"},
 ]
+
+
+CUSTOMERS = [
+    {"id": 90, "name": "id", "base_type": "type/Integer"},
+    {"id": 91, "name": "name", "base_type": "type/Text"},
+    {"id": 92, "name": "city", "base_type": "type/Text"},
+]
+ORDERS_WITH_CUSTOMER = FIELDS + [{"id": 77, "name": "customer_id", "base_type": "type/Integer"}]
+TABLES = {9: ("orders", FIELDS), 10: ("customers", CUSTOMERS), 12: ("kaggle.sellers", CUSTOMERS)}
+
+
+def lookup(key):
+    """Tables by id or name, as the app's lookups give them."""
+    for tid, (name, fields) in TABLES.items():
+        if key == tid or str(key).lower() == name:
+            return {"table_id": tid, "name": name, "fields": fields}
+    return None
 
 
 def ref(fid, **extra):
@@ -67,7 +85,9 @@ def mb(monkeypatch):
             "dashcards": [fakes.dashcard(i, cid, row=i) for i, cid in ((1, 50), (2, 51), (3, 52))]},
         6: {"id": 6, "name": "Other", "parameters": [], "dashcards": []},
     }  # fmt: skip
-    metadata = {"tables": [{"id": 9, "name": "orders", "fields": FIELDS}]}
+    metadata = {"tables": [{"id": 9, "name": "orders", "fields": FIELDS},
+                           {"id": 10, "name": "customers", "fields": CUSTOMERS},
+                           {"id": 11, "name": "payroll", "visibility_type": "hidden", "fields": CUSTOMERS}]}  # fmt: skip
     return fakes.use(monkeypatch, fakes.FakeMetabase(cards, dashboards, metadata=metadata))
 
 
@@ -213,7 +233,7 @@ def test_gemini_reads_then_proposes(svc, store, mb, alice):
     out, model = run_agent(svc, store, alice, 4, script, "show only top 2 cities by total amount", version="v1")
     read = model.results[0][0]["response"]
     assert read["in_words"] == OLD_TEXT and {"name": "amount", "kind": "number"} in read["columns"]
-    assert "data" not in read and set(read) == {"id", "name", "query", "in_words", "columns"}  # no data rows
+    assert "data" not in read and set(read) == {"id", "name", "query", "in_words", "columns", "joins"}  # no rows
     assert out["proposal"]["kind"] == "query" and out["proposal"]["new"] == "Sum of amount by city, top 2"
     assert {"get_query", "propose_query"} <= {d["name"] for d in model.declarations}
 
@@ -275,3 +295,138 @@ def test_plural_group_units_and_clear_messages():
 def test_the_number_inside_the_unit(unit):
     spec = mbql.check({"metric": "count", "filters": [{"column": "created_at", "op": "past", "unit": unit}]}, FIELDS)
     assert spec["filters"][0]["values"] == [90] and spec["filters"][0]["unit"] == "day"
+
+
+# ---------------------------------------------------------------- joins (another table's columns, no SQL needed)
+BY_CUSTOMER = {
+    "metric": "sum",
+    "column": "amount",
+    "group_by": [{"column": "customers.name"}],
+    "sort": {"by": "metric", "direction": "desc"},
+    "limit": 10,
+    "joins": [{"table": "customers", "left": "customer_id", "right": "id"}],
+}
+
+
+def test_a_join_reads_back_the_same_and_uses_metabases_join_format():
+    spec = mbql.check(BY_CUSTOMER, ORDERS_WITH_CUSTOMER, lookup)
+    assert spec["joins"] == [{"table": "customers", "table_id": 10, "alias": "customers", "left": "customer_id",
+                              "right": "id"}]  # fmt: skip
+    q = mbql.build(spec, 9, 2, ORDERS_WITH_CUSTOMER, lookup)
+    (j,) = q["stages"][0]["joins"]
+    assert j["alias"] == "customers" and j["strategy"] == "left-join" and j["fields"] == "none"
+    assert j["stages"] == [{"lib/type": "mbql.stage/mbql", "source-table": 10}]
+    cond = j["conditions"][0]
+    assert cond[0] == "=" and cond[2][2] == 77 and cond[3][2] == 90 and cond[3][1]["join-alias"] == "customers"
+    assert q["stages"][0]["breakout"][0][1]["join-alias"] == "customers"
+    assert mbql.read(q, ORDERS_WITH_CUSTOMER, lookup) == spec
+    assert mbql.read(q, ORDERS_WITH_CUSTOMER) is None  # a join cannot be read without knowing the other table
+    assert mbql.describe(spec) == (
+        "Sum of amount by customers.name, top 10, joining customers on customer_id = customers.id"
+    )
+
+
+def test_joined_columns_work_in_filters_and_a_plain_name_is_found_when_only_one_table_has_it():
+    spec = mbql.check(
+        {"metric": "count", "group_by": ["name"], "filters": [{"column": "customers.city", "op": "=", "values": ["Pune"]}],
+         "joins": [{"table": "customers", "left": "customer_id", "right": "id"}]},
+        ORDERS_WITH_CUSTOMER, lookup,
+    )  # fmt: skip
+    assert spec["group_by"] == [{"column": "customers.name"}] and spec["filters"][0]["column"] == "customers.city"
+    q = mbql.build(spec, 9, 2, ORDERS_WITH_CUSTOMER, lookup)
+    assert q["stages"][0]["filters"][0][2][1]["join-alias"] == "customers"
+    assert mbql.read(q, ORDERS_WITH_CUSTOMER, lookup) == spec
+    rows = mbql.check(dict(spec, metric="rows", group_by=[]), ORDERS_WITH_CUSTOMER, lookup)
+    assert mbql.build(rows, 9, 2, ORDERS_WITH_CUSTOMER, lookup)["stages"][0]["joins"][0]["fields"] == "all"
+
+
+def test_a_chained_join_and_a_repeated_table_get_their_own_alias():
+    spec = mbql.check(
+        {"metric": "count", "group_by": ["customers2.name"],
+         "joins": [{"table": "customers", "left": "customer_id", "right": "id"},
+                   {"table": "customers", "left": "customers.id", "right": "id"}]},
+        ORDERS_WITH_CUSTOMER, lookup,
+    )  # fmt: skip
+    assert [j["alias"] for j in spec["joins"]] == ["customers", "customers2"]
+    assert spec["joins"][1]["left"] == "customers.id"
+    q = mbql.build(spec, 9, 2, ORDERS_WITH_CUSTOMER, lookup)
+    assert q["stages"][0]["joins"][1]["conditions"][0][2][1]["join-alias"] == "customers"
+    assert mbql.read(q, ORDERS_WITH_CUSTOMER, lookup) == spec
+
+
+@pytest.mark.parametrize("joins, words", [
+    ([{"table": "nope", "left": "customer_id", "right": "id"}], "Unknown table 'nope'"),
+    ([{"table": "customers", "left": "customer_id", "right": "phone"}], "Unknown column 'phone' in customers"),
+    ([{"table": "customers", "left": "nope", "right": "id"}], "Unknown column 'nope' for the join"),
+    ([{"table": "customers", "left": "city", "right": "id"}], "same kind of value"),
+    ([{"table": "customers", "left": "customer_id", "right": "id"}] * 4, "at most 3"),
+    (["customers"], "Each join must be like"),
+])  # fmt: skip
+def test_join_mistakes_are_explained(joins, words):
+    with pytest.raises(mbql.QueryError, match=words):
+        mbql.check({"metric": "count", "joins": joins}, ORDERS_WITH_CUSTOMER, lookup)
+
+
+def test_no_joins_without_a_lookup_and_repeated_result_names_match_metabase():
+    with pytest.raises(mbql.QueryError, match="not possible"):
+        mbql.check(BY_CUSTOMER, ORDERS_WITH_CUSTOMER)
+    spec = mbql.check(
+        {"metric": "count", "group_by": ["city", "customers.city"],
+         "joins": [{"table": "customers", "left": "customer_id", "right": "id"}]}, ORDERS_WITH_CUSTOMER, lookup,
+    )  # fmt: skip
+    assert mbql.result_columns(spec) == (["city", "city_2"], ["count"])  # as Metabase names them
+
+
+def test_a_join_saved_in_metabases_editor_is_read(svc, mb, alice):
+    q = copy.deepcopy(LIVE_QUERY)
+    st = q["stages"][0]
+    st["joins"] = [{"lib/type": "mbql/join", "lib/options": {"lib/uuid": "j"}, "alias": "Customers - Customer",
+                    "strategy": "left-join", "fields": "all", "ident": "x",
+                    "conditions": [["=", {"lib/uuid": "c"}, ref(77), ref(90, **{"join-alias": "Customers - Customer"})]],
+                    "stages": [{"lib/type": "mbql.stage/mbql", "source-table": 10}]}]  # fmt: skip
+    mb.metadata["tables"][0]["fields"] = ORDERS_WITH_CUSTOMER
+    mb.cards[50]["dataset_query"] = q
+    read = tools.run_tool(svc.context(alice, [4]), "get_query", {"chart_id": 50})
+    assert read["query"]["joins"][0]["alias"] == "Customers - Customer"
+    assert {"name": "Customers - Customer.name", "kind": "text"} in read["columns"]
+    inner = copy.deepcopy(q)
+    inner["stages"][0]["joins"][0]["strategy"] = "inner-join"
+    mb.cards[50]["dataset_query"] = inner
+    assert "advanced" in tools.run_tool(svc.context(alice, [4]), "get_query", {"chart_id": 50})["error"]
+
+
+def test_adding_a_join_previews_approves_and_undoes(svc, store, mb, alice):
+    mb.metadata["tables"][0]["fields"] = ORDERS_WITH_CUSTOMER
+    p = svc.propose_query(alice, 4, 50, BY_CUSTOMER, "Revenue per customer", "by customer name")
+    draft = mb.cards[p["draft_id"]]
+    assert draft["dataset_query"]["stages"][0]["joins"][0]["alias"] == "customers"
+    assert draft["visualization_settings"] == {"graph.dimensions": ["name"], "graph.metrics": ["sum"]}
+    assert "joining customers" in public(p)["new"]
+    svc.approve(alice, p["id"])
+    assert mb.cards[50]["dataset_query"]["stages"][0]["joins"]
+    svc.undo(alice, p["id"])
+    assert mb.cards[50]["dataset_query"] == LIVE_QUERY
+
+
+def test_only_tables_the_user_may_query_can_be_joined(svc, mb, alice):
+    mb.metadata["tables"][0]["fields"] = ORDERS_WITH_CUSTOMER
+    hidden = dict(BY_CUSTOMER, joins=[{"table": "payroll", "left": "customer_id", "right": "id"}])
+    assert "Unknown table 'payroll'" in expect(400, svc.propose_query, alice, 4, 50, hidden, "x")
+    mb.rights[1]["create-queries"] = {"public": "no"}
+    from app.ai.tools import tables
+
+    tables._cache.clear()
+    assert expect(400, svc.propose_query, alice, 4, 50, BY_CUSTOMER, "x")
+    assert set(mb.cards) == BASE
+
+
+def test_a_new_chart_with_a_join_is_built_without_sql(svc, store, mb, alice):
+    mb.metadata["tables"][0]["fields"] = ORDERS_WITH_CUSTOMER
+    script = [call("propose_new_chart", title="Revenue per customer", display="bar", table="orders",
+                   query=BY_CUSTOMER, explain="Top 10 customers by revenue")]  # fmt: skip
+    out, _ = run_agent(svc, store, alice, 4, script, "bar chart of the top 10 customers by revenue", version="v2")
+    p = out["proposal"]
+    assert p["kind"] == "new_chart" and "joining customers" in p["new"]
+    new = [c for cid, c in mb.cards.items() if cid not in BASE]
+    assert new and new[0]["dataset_query"]["stages"][0]["joins"][0]["stages"][0]["source-table"] == 10
+    assert "native" not in json.dumps(new[0]["dataset_query"])

@@ -264,3 +264,53 @@ def test_a_change_without_next_steps_keeps_working(svc, store, mb, alice):
     assert not p.get("next_steps")
     svc.approve(alice, p["id"])
     assert svc.suggestions(alice, 4)["ideas"] == []
+
+
+# ---------------------------------------------------------------- an idea that was tried and approved is done
+from app.ai.agent import Agent  # noqa: E402
+
+TRY_IT = Turn(calls=[{"name": "propose_change", "args": {"chart_id": 41, "field": "display", "new_value": "bar"}}])
+
+
+def try_idea(svc, alice, script, idea_key, message="Add a bar chart of revenue by city"):
+    return svc.chat(alice, 4, message, Agent(FakeModel(script), "v2"), idea_key)
+
+
+def test_an_approved_idea_leaves_the_list_and_comes_back_after_undo(svc, store, mb, alice, monkeypatch):
+    svc.make_ideas(alice, 4, gives([IDEA]))
+    key = svc.suggestions(alice, 4)["ideas"][0]["key"]
+    out = try_idea(svc, alice, [TRY_IT], key)
+    assert out["proposal"]["idea_key"] == key
+    assert keys(svc.suggestions(alice, 4)["ideas"]) == [key]  # not before it is approved
+    svc.approve(alice, out["proposal"]["id"])
+    assert svc.suggestions(alice, 4)["ideas"] == []
+    monkeypatch.setattr(ideas, "IDEAS_MIN_AGE", -1)  # made again later: the same idea is still not offered
+    mb.cards[42]["name"] = "Changed"
+    assert svc.make_ideas(alice, 4, gives([IDEA]))["ideas"] == []
+    svc.undo(alice, out["proposal"]["id"])
+    assert keys(svc.suggestions(alice, 4)["ideas"]) == [key]  # off the dashboard again: suggested again
+
+
+def test_a_rejected_idea_stays_and_a_question_first_still_links_the_change(svc, store, mb, alice):
+    svc.make_ideas(alice, 4, gives([IDEA]))
+    key = svc.suggestions(alice, 4)["ideas"][0]["key"]
+    p = try_idea(svc, alice, [TRY_IT], key)["proposal"]
+    svc.reject(alice, p["id"])
+    assert keys(svc.suggestions(alice, 4)["ideas"]) == [key]
+    asked = try_idea(svc, alice, [Turn(text="Which chart should change?")], key)
+    assert asked["proposal"] is None
+    p = try_idea(svc, alice, [TRY_IT], key, message="Revenue")["proposal"]  # the answer, same idea still tried
+    svc.approve(alice, p["id"])
+    assert svc.suggestions(alice, 4)["ideas"] == []
+
+
+def test_next_steps_tried_and_approved_go_too_and_odd_keys_are_ignored(svc, store, mb, alice):
+    first = run_agent(svc, store, alice, 4, [RENAME_AND_NEXT], "make Revenue a line chart", "v3")[0]["proposal"]
+    svc.approve(alice, first["id"])
+    step = svc.suggestions(alice, 4)["ideas"][0]
+    p = try_idea(svc, alice, [TRY_IT], step["key"])["proposal"]
+    svc.approve(alice, p["id"])
+    assert step["key"] not in keys(svc.suggestions(alice, 4)["ideas"])
+    area = Turn(calls=[{"name": "propose_change", "args": {"chart_id": 41, "field": "display", "new_value": "area"}}])
+    odd = try_idea(svc, alice, [area], "<script>")["proposal"]
+    assert odd["idea_key"] is None

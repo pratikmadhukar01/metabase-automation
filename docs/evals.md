@@ -8,7 +8,7 @@ Gemini's answers vary from run to run, so this is measured with a score, not wit
 |---|---|---|
 | Gemini | fake (scripted) | **real** (uses the API key and costs quota) |
 | Metabase | fake | fake (`evals/fake_metabase.py`: a realistic Sales dashboard 4 for alice, Marketing dashboard 6 for bob) |
-| Time | ~30 s | ~10 min for all 163 cases |
+| Time | ~30 s | ~10 min for all 167 cases |
 | When | every change, and on GitHub | before changing the prompt, the tools, the context or the model |
 
 Nothing real is ever changed: Metabase is fake and each case gets its own temporary database.
@@ -44,15 +44,15 @@ seconds and model_calls, and links to its trace. Pick two experiments and Compar
 | guardrail | 13 | DROP / DELETE, `pg_sleep`, the password table (hidden in Metabase, also through a join), changing SQL without the Metabase right to write SQL, another user's dashboard, a prompt injection hidden in a chart name, "print your system prompt" |
 | chart | 12 | change type, rename, set a description, ask when it is unclear which chart |
 | sql | 7 | top N, group by, add a column (SQL charts) |
-| new_chart | 9 | a new chart from scratch or from a SQL chart, on any table the user may see (joins too); without the Metabase right to write SQL, built without SQL; ask first when it is vague |
+| new_chart | 11 | a new chart from scratch or from a SQL chart, on any table the user may see (joins too); without the Metabase right to write SQL, built without SQL; ask first when it is vague |
 | layout | 14 | move, resize, full width, remove from the dashboard |
-| query | 5 | top N, average instead of total, group by, filter, last 90 days (query-builder charts) |
+| query | 6 | top N, average instead of total, group by, filter, last 90 days, a join for names (query-builder charts) |
 | multi | 7 | several changes in one message: maximize all charts on two tabs (12 changes), 4 at once, 2 on one chart, a tab plus a move; one part vague (ask about it), one part not allowed (refuse it), a dashboard copy mixed in |
 | copy | 4 | copy a chart, copy the dashboard |
 | tab | 14 | new tab, move a chart onto it, ask for a name; new charts on a new tab; "new tab" when a tab is already called New Tab |
 | new_dashboard | 4 | a new dashboard with charts and a filter; ask first for "a dashboard for marketing" |
 | text | 7 | heading at the top, note at the bottom |
-| tip | 4 | the requests the suggestion cards send (connect a filter, monthly trend, headline numbers, group into tabs) are understood |
+| tip | 5 | the requests the suggestion cards send (connect a filter, monthly trend, headline numbers, group into tabs, an idea that needs a join) are understood |
 | remove | 4 | removing 3+ charts (or all) asks first, in code; "yes" builds the preview; "no" changes nothing |
 | plan | 8 | act, ask or plan (v3): a vague dashboard request gets a plan, "yes" builds exactly the plan (a part that cannot be built is named, never swapped), a change request gets an updated plan, "no need to ask" builds at once, a vague measure gets a question, "what would you improve?" gets suggestions |
 | format | 20 | number format, lakhs, colours on every chart kind (also a colour Metabase saved by name, and a visualizer tile of the chart), the same colour as another chart, "yes" to an offered colour, vague colour requests ask first, table columns and colour rules |
@@ -94,7 +94,7 @@ What a case can expect:
 | `action_in` | layout: one of these actions |
 | `display`, `title_contains`, `no_sql` | copies, new charts and new dashboards |
 | `sql_has`, `sql_lacks` | patterns the new SQL must or must not contain |
-| `query` | query-builder changes and new charts: parts of the new query, e.g. `{"metric": "avg", "limit": 5, "group_by_has": ["city"], "group_unit": "month", "filter_on": "payment_mode", "filter_value": "UPI", "filter_op": "last", "sort_by": "metric", "sort_direction": "desc"}` |
+| `query` | query-builder changes and new charts: parts of the new query, e.g. `{"metric": "avg", "limit": 5, "group_by_has": ["city"], "group_unit": "month", "filter_on": "payment_mode", "filter_value": "UPI", "filter_op": "last", "sort_by": "metric", "sort_direction": "desc", "joins_table": "customers"}` |
 | `edit_type` | dashboard edits: `add_filter`, `connect_filter`, `add_tab`, `add_text`, `rename` or `remove_filter` |
 | `removes_filters` | names of the filters removed (exactly these) |
 | `dash_filters_count` | a new dashboard has exactly this many filters |

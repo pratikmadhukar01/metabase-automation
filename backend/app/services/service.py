@@ -7,6 +7,7 @@ import inspect
 import json
 import logging
 import os
+import re
 import time
 import uuid
 from collections.abc import Callable, Iterable
@@ -126,6 +127,7 @@ def _public_one(p: Proposal) -> JsonDict:
         "new_dashboard_id": p.get("new_dashboard_id"),
         "explain": p.get("explain"),
         "new_sql": p.get("new_sql"),
+        "idea_key": p.get("idea_key"),  # the suggestion this change came from
         "summary": (
             f'{p.get("chart_name")}: {p.get("explain") or "the SQL query changes"}'
             if p.get("kind") == "sql"
@@ -230,6 +232,7 @@ class Service:
     def _suggestions(self, user_id: int, dashboard_id: int, snap: tuple) -> JsonDict:
         text, fingerprint, dash, tables = snap
         hidden = self.store.dismissed_ideas(user_id, dashboard_id, idea_rules.DISMISS_SECONDS)
+        hidden |= self.store.ideas_done(dashboard_id)  # already on the dashboard (tips are worked out afresh anyway)
         names = {str((dc.get("card") or {}).get("name") or "").lower() for dc in dash.get("dashcards") or []}
         saved = self.store.saved_ideas(dashboard_id)
         ideas = [
@@ -240,6 +243,11 @@ class Service:
             "ideas": ideas,
             "ideas_fresh": idea_rules.is_fresh(saved, fingerprint),
         }
+
+    def _link_idea(self, user_id: int, p: Proposal, key: str) -> None:
+        full = self._mine(user_id, p["id"], {"pending"})
+        full["idea_key"] = p["idea_key"] = key
+        self.store.update_proposal(full)
 
     def set_next_steps(self, user_id: int, proposal_id: str, raw: Any) -> list[JsonDict]:
         """Keep the next steps Gemini gave with a change on that change, until it is approved. Cleaned here."""
@@ -735,6 +743,8 @@ class Service:
         p["decided_at"] = time.time()
         self.store.update_proposal(p)
         self._save_next_steps(p)
+        if p.get("idea_key"):  # the suggestion it came from is done: no longer shown on this dashboard
+            self.store.audit("idea_applied", user_id, p["dashboard_id"], p["id"], {"key": p["idea_key"]})
         self.store.audit("approved", user_id, p["dashboard_id"], p["id"], {"backup_id": out.get("backup_id")})
         self._score_outcome(p, "approved")
         log.info(
@@ -820,6 +830,8 @@ class Service:
         p["decided_at"] = time.time()
         self.store.update_proposal(p)
         self.store.audit("undone", user_id, p["dashboard_id"], p["id"])
+        if p.get("idea_key"):  # not on the dashboard any more: suggested again
+            self.store.audit("idea_undone", user_id, p["dashboard_id"], p["id"], {"key": p["idea_key"]})
         self._score_outcome(p, "undone")
         log.info("undone proposal=%s user=%s dashboard=%s", p["id"], user_id, p["dashboard_id"])
 
@@ -863,7 +875,11 @@ class Service:
         return n
 
     # ---------- chat ----------
-    def chat(self, user_id: int, dashboard_id: int, message: str, agent: ChatAgent) -> JsonDict:
+    def chat(
+        self, user_id: int, dashboard_id: int, message: str, agent: ChatAgent, idea: str | None = None
+    ) -> JsonDict:
+        """One chat message. idea: the suggestion the user is trying ("Try it"); a change made for it carries its
+        key, so the suggestion goes away once the change is approved."""
         self.require_dashboard(user_id, dashboard_id)
         message = (message or "").strip()
         if not message:
@@ -879,6 +895,8 @@ class Service:
         with tracing.span("chat", tracing.AGENT, {"input.value": message}) as root:
             result = agent.handle(self, user_id, dashboard_id, message)
             p = result.get("proposal")
+            if p and idea and re.fullmatch(r"(idea|next|tip):[\w:,.-]{1,110}", idea):
+                self._link_idea(user_id, p, idea)
             outcome = "error" if result.get("error") else "proposal" if p else "answer"
             if tracing.enabled():
                 self._trace_chat(root, user_id, dashboard_id, result, outcome)

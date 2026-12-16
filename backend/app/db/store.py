@@ -33,6 +33,7 @@ from app.db.tables import (
 PROPOSAL_FIELDS = (
     "collection_id",  # where a new or copied dashboard goes (the user's own collection when they may only view)
     "next_steps",  # suggestions Gemini gave with this change; shown once it is approved
+    "idea_key",  # the suggestion ("Try it") this change came from: once approved it is no longer suggested
     "old",
     "new",
     "chart_name",
@@ -461,6 +462,22 @@ class Store:
             )
         )
         return {str((r.details or {}).get("key")) for r in rows}
+
+    def ideas_done(self, dashboard_id: int) -> set[str]:
+        """Suggestions whose change was approved on this dashboard (for everyone) and not undone since."""
+        rows = self._all(
+            select(audit_events.c.action, audit_events.c.details)
+            .where(
+                audit_events.c.action.in_(("idea_applied", "idea_undone")),
+                audit_events.c.metabase_dashboard_id == dashboard_id,
+            )
+            .order_by(audit_events.c.id)
+        )
+        done: set[str] = set()
+        for r in rows:
+            key = str((r.details or {}).get("key"))
+            (done.add if r.action == "idea_applied" else done.discard)(key)
+        return done
 
     def rate_add(self, kind: str, key: str | int) -> None:
         self._write(insert(rate_events).values(kind=kind, key=str(key), created_at=_dt()))

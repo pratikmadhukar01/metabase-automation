@@ -120,7 +120,7 @@ What you can do:
   - Charts onto a tab that ALREADY exists: propose_move_to_tab (chart_ids, or from_tab for everything on a tab; keep_original true when they should stay where they are too). Remove a tab: propose_remove_tab (its charts move to move_to, never deleted); "move everything from tab 2 to tab 1 and delete tab 2" is ONE propose_remove_tab. Never rename charts to do a tab change.
   - a heading or a text note: propose_add_text. Change the words of a heading or text box already there (or make it a heading / text box): propose_edit_text with its id from "Headings and text boxes" below; take some off: propose_remove_text. Never add a new one or rename a chart to change an existing one.
   - a filter's settings: let people pick several values or only one (multi_select), or how it matches (filter_type: "is", "contains", "between", "single date" ...): propose_filter_settings. Its default value is propose_filter; its name is propose_rename. A filter that feeds a SQL variable keeps its settings: the SQL decides; say so.
-  - a NEW chart from a table (no SQL needed): propose_new_chart with a title, a type and a query (metric, group_by, filters, sort, limit). Prefer this for new charts.
+  - a NEW chart from a table (no SQL needed): propose_new_chart with a title, a type and a query (metric, group_by, filters, sort, limit, joins to bring in other tables). Prefer this for new charts.
   - a brand NEW dashboard with its own charts (and optional filters and heading): propose_new_dashboard. Only filters the user asked for or that were in the plan they approved. If the user has not said what it should show, ask ONE short question with 2 or 3 concrete options from the columns first.
 - If the user asks for several changes in one message, call every propose tool they need in the SAME reply (at most 12). They are previewed and approved together. "All charts" means every chart on every tab. If one part is unclear or not possible, or it needs more than 12 changes, propose what you can and say plainly in your reply what you left out. A new or copied dashboard must be proposed on its own.
 - The user sees a Before and After preview and must approve it. Nothing changes until they do.
@@ -190,7 +190,7 @@ WHAT YOU CAN PROPOSE
 - Copy a chart, or copy the whole dashboard: propose_duplicate_chart / propose_duplicate_dashboard.
 - The data of a SQL chart (top N, grouping, extra column, what is counted, a WHERE): propose_sql with the COMPLETE new query.
 - The data of a query-builder chart (kind query-builder): get_query, then propose_query with the COMPLETE new query in the same shape.
-- A NEW chart: propose_new_chart (title, type, table, query in the get_query shape). Or propose_duplicate_chart on a SQL chart with is_new_chart=true and new_sql.
+- A NEW chart: propose_new_chart (title, type, table, query in the get_query shape; joins bring in another table's columns, e.g. a name for an id). Or propose_duplicate_chart on a SQL chart with is_new_chart=true and new_sql.
 - A NEW filter on a column (list of values or a date range): propose_add_filter. Connect an existing filter to more charts: propose_connect_filter.
 - Remove filters: propose_remove_filter (never remove charts for that). Rename tabs or filters: propose_rename (never a chart's title for that). A new tab (optionally with charts on it, moved there or with keep_original the same charts shown there too): propose_add_tab. New charts for that tab: give propose_new_chart its name in "tab". Charts onto a tab that ALREADY exists: propose_move_to_tab (chart_ids, or from_tab for everything on a tab; keep_original true when they should stay where they are too). Remove a tab: propose_remove_tab (its charts move to move_to, never deleted); "move everything from tab 2 to tab 1 and delete tab 2" is ONE propose_remove_tab. Never rename charts to do a tab change.
   "A new tab" when a tab is already called "New Tab": ask which one they mean. A heading or text note: propose_add_text.
@@ -424,6 +424,11 @@ def _snapshot(dash: JsonDict, dashboard_id: int) -> tuple[str, list[JsonDict]]:
         f" ... and {len(other_tables) - OTHER_TABLES} more (get_tables)" if len(other_tables) > OTHER_TABLES else ""
     )
 
+    no_sql = sorted(  # databases the user may not write SQL on (Metabase permission), said up front
+        str(table_rules.databases(None).get(db, {}).get("name") or db)
+        for db in used_dbs
+        if db is not None and not table_rules.can_write_sql(None, db)
+    )
     total = sum(len(s) for _, _, s in sql_charts)
     if sql_charts and len(sql_charts) <= V2_SQL_CHARTS and total <= V2_SQL_CHARS:
         sql_lines = [f"{cid}: " + re.sub(r"\s+", " ", sql).strip() for cid, _, sql in sql_charts]
@@ -442,6 +447,15 @@ def _snapshot(dash: JsonDict, dashboard_id: int) -> tuple[str, list[JsonDict]]:
                     "collection (propose_duplicate_dashboard)."
                 ]
                 if dash.get("can_write") is False
+                else []
+            ),
+            *(
+                [
+                    f"NO SQL: Metabase does not let this user write SQL on {', '.join(no_sql)}. Never propose_sql or "
+                    "new SQL there; build new charts with propose_new_chart (joins bring in other tables). A SQL "
+                    "chart's data cannot be changed: say an admin can give SQL access."
+                ]
+                if no_sql
                 else []
             ),
             "CHARTS (id | title | type | kind | columns | linked filters | position on a 24-column grid)",
@@ -545,7 +559,7 @@ WHAT YOU CAN PROPOSE
 - Copy a chart, or copy the whole dashboard: propose_duplicate_chart / propose_duplicate_dashboard.
 - The data of a SQL chart (top N, grouping, extra column, what is counted, a WHERE): propose_sql with the COMPLETE new query.
 - The data of a query-builder chart (kind query-builder): get_query, then propose_query with the COMPLETE new query in the same shape.
-- A NEW chart: propose_new_chart (title, type, table, query in the get_query shape; "tab" to put it on a tab). Or propose_duplicate_chart on a SQL chart with is_new_chart=true and new_sql.
+- A NEW chart: propose_new_chart (title, type, table, query in the get_query shape; joins bring in another table's columns, e.g. a name for an id; "tab" to put it on a tab). Or propose_duplicate_chart on a SQL chart with is_new_chart=true and new_sql.
 - A NEW filter on a column (list of values or a date range): propose_add_filter. Connect an existing filter to more charts: propose_connect_filter.
 - Remove filters: propose_remove_filter (the charts stay); never remove or change charts when the user asked about filters or tabs.
 - Rename tabs or filters: propose_rename, several in one call ("name" may be the position: 1 = first tab). Never change a chart's title when the user asked about a tab or filter.

@@ -9,16 +9,23 @@ Instead both sides use a SIMPLE description of the query:
       "group_by": [{"column": "created_at", "unit": "month"}],   0-2 columns; unit only for date columns
       "filters": [{"column": "city", "op": "=", "values": ["Mumbai", "Pune"]}],
       "sort": {"by": "metric", "direction": "desc"},             by "metric" or a group-by column; or null
-      "limit": 5                              or null
+      "limit": 5,                             or null
+      "joins": [{"table": "customers", "left": "customer_id", "right": "id"}]     optional, up to 3
     }
 
-read() turns a chart's MBQL into this description (None if the chart uses things it cannot express, such as joins or
-custom columns), check() finds mistakes in a description, build() makes MBQL from it, and describe() says it in words.
-No requests here: the caller passes the table's columns (from Metabase's metadata).
+A join adds another table (left join, as Metabase's editor does): its columns are then named "<alias>.<column>"
+("customers.name"; the alias is the table's own name unless given), usable anywhere a column is. "left" is a column
+of the chart's table or of an earlier join, "right" a column of the joined table; both must be the same kind.
+
+read() turns a chart's MBQL into this description (None if the chart uses things it cannot express, such as custom
+columns), check() finds mistakes in a description, build() makes MBQL from it, and describe() says it in words.
+No requests here: the caller passes the table's columns (from Metabase's metadata) and, for joins, a lookup that
+finds another table by name or id ({"table_id", "name", "fields"}, or None).
 """
 
 import re
 import uuid
+from collections.abc import Callable
 from typing import Any
 
 from app.core.types import JsonDict
@@ -48,6 +55,9 @@ def _unit(raw: Any, default: str) -> str:
 
 MAX_GROUPS = 2
 MAX_LIMIT = 2000
+MAX_JOINS = 3
+Lookup = Callable[[Any], JsonDict | None]  # another table by name (str) or id (int): {"table_id", "name", "fields"}
+_JOIN_KEYS = {"lib/type", "lib/options", "alias", "strategy", "fields", "conditions", "stages", "ident"}
 _STAGE_KEYS = {
     "lib/type",
     "source-table",
@@ -56,6 +66,7 @@ _STAGE_KEYS = {
     "filters",
     "order-by",
     "limit",
+    "joins",
     "lib/stage-metadata",
 }
 _METRIC_WORDS = {"count": "Count of rows", "sum": "Sum of", "avg": "Average of", "min": "Minimum of", "max": "Maximum of",
@@ -94,13 +105,16 @@ def _stage(q: JsonDict) -> JsonDict | None:
 
 
 # ---------------------------------------------------------------- MBQL -> description
-def read(dataset_query: JsonDict, fields: list[JsonDict]) -> JsonDict | None:
+def read(dataset_query: JsonDict, fields: list[JsonDict], lookup: Lookup | None = None) -> JsonDict | None:
     """The simple description of a query-builder query, or None when it uses something it cannot express."""
     st = _stage(dataset_query)
     if st is None or set(st) - _STAGE_KEYS:
         return None
-    by_id = {f["id"]: f for f in fields}
+    by_id: dict[Any, str] = {(None, f["id"]): f["name"] for f in fields}
     try:
+        joins = _read_joins(st.get("joins") or [], by_id, lookup)
+        if joins is None:
+            return None
         aggs = st.get("aggregation") or []
         if len(aggs) > 1:
             return None
@@ -133,6 +147,8 @@ def read(dataset_query: JsonDict, fields: list[JsonDict]) -> JsonDict | None:
             else:
                 spec["sort"] = {"by": _column(target, by_id), "direction": o[0]}
         spec["limit"] = st.get("limit")
+        if joins:
+            spec["joins"] = joins
     except (KeyError, IndexError, TypeError, ValueError, AttributeError):
         return None
     if spec["metric"] == "rows" and spec["group_by"]:
@@ -140,13 +156,42 @@ def read(dataset_query: JsonDict, fields: list[JsonDict]) -> JsonDict | None:
     return spec
 
 
-def _column(ref: Any, by_id: dict[int, JsonDict]) -> str:
-    if not (isinstance(ref, list) and ref[0] == "field" and isinstance(ref[2], int) and ref[2] in by_id):
-        raise ValueError("not a plain column of this table")
-    return by_id[ref[2]]["name"]
+def _read_joins(raw: list[Any], by_id: dict[Any, str], lookup: Lookup | None) -> list[JsonDict] | None:
+    """The joins of a query, adding the joined columns to by_id; None when one is not a plain left join on one
+    column pair (or the joined table cannot be found)."""
+    out = []
+    for j in raw:
+        if lookup is None or not isinstance(j, dict) or set(j) - _JOIN_KEYS:
+            return None
+        if j.get("strategy", "left-join") != "left-join" or len(j.get("conditions") or []) != 1:
+            return None
+        stages = j.get("stages") or []
+        if len(stages) != 1 or set(stages[0]) - {"lib/type", "source-table", "lib/stage-metadata"}:
+            return None
+        t = lookup(stages[0].get("source-table"))
+        alias = j.get("alias")
+        cond = j["conditions"][0]
+        if t is None or not alias or cond[0] != "=" or len(cond) != 4:
+            return None
+        left = _column(cond[2], by_id)
+        right = cond[3]
+        if right[1].get("join-alias") != alias:
+            return None
+        for f in t["fields"]:
+            by_id[(alias, f["id"])] = f"{alias}.{f['name']}"
+        out.append({"table": t["name"], "table_id": t["table_id"], "alias": alias, "left": left,
+                    "right": _column(right, by_id).split(".", 1)[1]})  # fmt: skip
+    return out
 
 
-def _read_filter(f: list[Any], by_id: dict[int, JsonDict]) -> JsonDict:
+def _column(ref: Any, by_id: dict[Any, str]) -> str:
+    key = (ref[1].get("join-alias"), ref[2]) if isinstance(ref, list) and len(ref) == 3 else None
+    if not (ref[0] == "field" and isinstance(ref[2], int) and key in by_id):
+        raise ValueError("not a column of this table or its joins")
+    return by_id[key]
+
+
+def _read_filter(f: list[Any], by_id: dict[Any, str]) -> JsonDict:
     op, col = f[0], _column(f[2], by_id)
     args = f[3:]
     if op == "in":
@@ -168,20 +213,29 @@ def _read_filter(f: list[Any], by_id: dict[int, JsonDict]) -> JsonDict:
 
 
 # ---------------------------------------------------------------- checking a description
-def check(spec: Any, fields: list[JsonDict]) -> JsonDict:
-    """A clean copy of the description, or QueryError with what is wrong."""
+def check(spec: Any, fields: list[JsonDict], lookup: Lookup | None = None) -> JsonDict:
+    """A clean copy of the description, or QueryError with what is wrong. Joined columns come back named
+    "<alias>.<column>"."""
     if not isinstance(spec, dict):
         raise QueryError("The query must be an object with metric, column, group_by, filters, sort and limit.")
-    by_name = {f["name"].lower(): f for f in fields}
-    names = ", ".join(f["name"] for f in fields)
+    by_name = {f["name"].lower(): dict(f) for f in fields}  # every usable column, joined ones as alias.column
+
+    def names() -> str:
+        return ", ".join(f["name"] for f in by_name.values())
 
     def col(name: Any, what: str) -> JsonDict:
         if name in (None, ""):
-            raise QueryError(f'{what[0].upper() + what[1:]} needs a column (add "column"). The table has: {names}.')
-        f = by_name.get(str(name).lower())
+            raise QueryError(f'{what[0].upper() + what[1:]} needs a column (add "column"). The table has: {names()}.')
+        want = str(name).strip().lower()
+        f = by_name.get(want)
+        if f is None:  # a joined column named without its table, when only one joined table has it
+            found = [g for k, g in by_name.items() if "." in k and k.split(".", 1)[1] == want]
+            f = found[0] if len(found) == 1 else None
         if f is None:
-            raise QueryError(f"Unknown column '{name}' for {what}. The table has: {names}.")
+            raise QueryError(f"Unknown column '{name}' for {what}. The table has: {names()}.")
         return f
+
+    joins = _check_joins(spec.get("joins"), by_name, col, lookup)
 
     metric = str(spec.get("metric") or "").lower()
     if metric not in METRICS:
@@ -239,6 +293,50 @@ def check(spec: Any, fields: list[JsonDict]) -> JsonDict:
         if not 1 <= limit <= MAX_LIMIT:
             raise QueryError(f"limit must be between 1 and {MAX_LIMIT}.")
         out["limit"] = limit
+    if joins:
+        out["joins"] = joins
+    return out
+
+
+def _check_joins(raw: Any, by_name: dict[str, JsonDict], col: Any, lookup: Lookup | None) -> list[JsonDict]:
+    """Checked joins; each adds its table's columns to by_name as "<alias>.<column>"."""
+    if raw in (None, "", []):
+        return []
+    raw = raw if isinstance(raw, list) else [raw]
+    if lookup is None:
+        raise QueryError("Joins are not possible here.")
+    if len(raw) > MAX_JOINS:
+        raise QueryError(f"Join at most {MAX_JOINS} tables.")
+    out: list[JsonDict] = []
+    for j in raw:
+        if not isinstance(j, dict):
+            raise QueryError('Each join must be like {"table": "customers", "left": "customer_id", "right": "id"}.')
+        key = j.get("table_id") if isinstance(j.get("table_id"), int) else j.get("table")
+        t = lookup(key) if key not in (None, "") else None
+        if t is None:
+            raise QueryError(f"Unknown table '{j.get('table')}' to join. Use a table from get_tables.")
+        alias = str(j.get("alias") or t["name"].split(".")[-1]).strip()[:60]
+        taken, n, base = {x["alias"].lower() for x in out}, 2, alias
+        while alias.lower() in taken:
+            alias, n = f"{base}{n}", n + 1
+        left = col(j.get("left"), f"the join with {t['name']}")
+        want = str(j.get("right") or "").strip().lower().split(".")[-1]
+        right = next((f for f in t["fields"] if f["name"].lower() == want), None)
+        if right is None:
+            raise QueryError(
+                f"Unknown column '{j.get('right')}' in {t['name']} for the join. It has: "
+                + ", ".join(f["name"] for f in t["fields"])
+                + "."
+            )
+        if kind_of(left) != kind_of(right):
+            raise QueryError(
+                f"'{left['name']}' ({kind_of(left)}) cannot be joined to '{right['name']}' ({kind_of(right)}): "
+                "join columns must hold the same kind of value (usually an id)."
+            )
+        for f in t["fields"]:
+            by_name[f"{alias}.{f['name']}".lower()] = dict(f, name=f"{alias}.{f['name']}")
+        out.append({"table": t["name"], "table_id": t["table_id"], "alias": alias, "left": left["name"],
+                    "right": right["name"]})  # fmt: skip
     return out
 
 
@@ -298,15 +396,34 @@ def _opts(**extra: Any) -> JsonDict:
 def _ref(f: JsonDict, unit: str | None = None) -> list[Any]:
     base = f.get("base_type") or "type/*"
     o = _opts(**{"base-type": base, "effective-type": f.get("effective_type") or base})
+    if f.get("join-alias"):
+        o["join-alias"] = f["join-alias"]
     if unit:
         o["temporal-unit"] = unit
     return ["field", o, f["id"]]
 
 
-def build(spec: JsonDict, table_id: int, database_id: int, fields: list[JsonDict]) -> JsonDict:
+def build(
+    spec: JsonDict, table_id: int, database_id: int, fields: list[JsonDict], lookup: Lookup | None = None
+) -> JsonDict:
     """A complete query-builder query (MBQL) for a CHECKED description."""
     by_name = {f["name"]: f for f in fields}
     stage: JsonDict = {"lib/type": "mbql.stage/mbql", "source-table": table_id}
+    for j in spec.get("joins") or []:
+        t = lookup(j["table_id"]) if lookup else None
+        if t is None:
+            raise QueryError(f"The table {j['table']} is no longer there to join.")
+        right = next((f for f in t["fields"] if f["name"] == j["right"]), None)
+        if right is None:
+            raise QueryError(f"The column {j['right']} is no longer in {j['table']}.")
+        for f in t["fields"]:
+            by_name[f"{j['alias']}.{f['name']}"] = dict(f, **{"join-alias": j["alias"]})
+        stage.setdefault("joins", []).append({
+            "lib/type": "mbql/join", "lib/options": _opts(), "alias": j["alias"], "strategy": "left-join",
+            "fields": "all" if spec["metric"] == "rows" else "none",
+            "conditions": [["=", _opts(), _ref(by_name[j["left"]]), _ref(by_name[f"{j['alias']}.{j['right']}"])]],
+            "stages": [{"lib/type": "mbql.stage/mbql", "source-table": t["table_id"]}],
+        })  # fmt: skip
     agg_uuid = None
     if spec["metric"] != "rows":
         o = _opts()
@@ -368,6 +485,8 @@ def describe(spec: JsonDict) -> str:
             text += f", sorted by {target} ({'highest' if s['direction'] == 'desc' else 'lowest'} first)"
         if limit:
             text += f", first {limit} rows"
+    for j in spec.get("joins") or []:
+        text += f", joining {j['table']} on {j['left']} = {j['alias']}.{j['right']}"
     return text
 
 
@@ -388,4 +507,11 @@ def _filter_words(f: JsonDict) -> str:
 def result_columns(spec: JsonDict) -> tuple[list[str], list[str]]:
     """(group-by column names, metric column names) the query returns, for the chart's axis settings."""
     metric_name = "count" if spec["metric"] == "distinct" else str(spec["metric"])
-    return [g["column"] for g in spec["group_by"]], ([] if spec["metric"] == "rows" else [metric_name])
+    names = [g["column"].split(".")[-1] for g in spec["group_by"]] + ([] if spec["metric"] == "rows" else [metric_name])
+    seen: dict[str, int] = {}
+    for i, n in enumerate(names):  # Metabase names a repeated column seller_id_2
+        seen[n] = seen.get(n, 0) + 1
+        if seen[n] > 1:
+            names[i] = f"{n}_{seen[n]}"
+    dims = len(spec["group_by"])
+    return names[:dims], names[dims:]

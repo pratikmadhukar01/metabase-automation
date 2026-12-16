@@ -92,6 +92,7 @@ def query_problems(want, spec):
         "filter_op": lambda v: any(f.get("op") == v for f in filters),
         "sort_by": lambda v: _lower(sort.get("by")) == _lower(v),
         "sort_direction": lambda v: sort.get("direction") == v,
+        "joins_table": lambda v: any(_lower(j.get("table")) == _lower(v) for j in spec.get("joins") or []),
     }
     for key, ok in checks.items():
         if key in want and not ok(want[key]):

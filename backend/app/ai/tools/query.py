@@ -5,22 +5,32 @@ Gemini never sees or writes Metabase's own query format; app/integrations/mbql.p
 
 import uuid
 
+from app.ai.tools import tables as _tables
 from app.ai.tools.context import Context
+from app.changes import query as query_changes
 from app.changes.query import table_fields
 from app.core.types import ToolResult
 from app.integrations import mbql
 from app.integrations import metabase as m
-from app.integrations.shapes import native_sql
+from app.integrations.shapes import database_of, native_sql
 
 SQL_CHART = "This chart is written in SQL: use get_sql and propose_sql to change its data."
 ADVANCED = (
-    "This chart's query uses advanced options (joins, custom columns or several steps), so its data cannot be "
-    "edited here. Its title, chart type and position can still be changed."
+    "This chart's query uses advanced options (custom columns, several steps, or a join that is not a plain join "
+    "on one column), so its data cannot be edited here. Its title, chart type and position can still be changed."
 )
 
 
-def _columns(fields: list[dict]) -> list[dict]:
-    return [{"name": f["name"], "kind": mbql.kind_of(f)} for f in fields]
+def _columns(fields: list[dict], spec: dict | None = None, lookup: mbql.Lookup | None = None) -> list[dict]:
+    """The chart table's columns, and those of its joined tables as "<alias>.<column>"."""
+    out = [{"name": f["name"], "kind": mbql.kind_of(f)} for f in fields]
+    joins = (spec or {}).get("joins") or []
+    for j in joins if isinstance(joins, list) else []:  # also an unchecked query: show what it could use
+        t = lookup(j.get("table_id") or j.get("table")) if lookup and isinstance(j, dict) else None
+        if t is not None:
+            alias = j.get("alias") or t["name"].split(".")[-1]
+            out += [{"name": f"{alias}.{f['name']}", "kind": mbql.kind_of(f)} for f in t["fields"]]
+    return out
 
 
 def _readable(ctx: Context, chart_id: int) -> tuple[dict, tuple[int, list[dict]], dict] | dict:
@@ -31,7 +41,7 @@ def _readable(ctx: Context, chart_id: int) -> tuple[dict, tuple[int, list[dict]]
     if native_sql(card) is not None:
         return {"error": SQL_CHART}
     tf = table_fields(card)
-    spec = mbql.read(card.get("dataset_query") or {}, tf[1]) if tf else None
+    spec = query_changes.read(card) if tf else None
     if tf is None or spec is None:
         return {"error": ADVANCED}
     return card, tf, spec
@@ -42,12 +52,14 @@ def get_query(ctx: Context, chart_id: int) -> ToolResult:
     if isinstance(found, dict):
         return found
     card, (_, fields), spec = found
+    lookup = _tables.lookup(ctx, database_of(card) or 0)
     return {
         "id": chart_id,
         "name": card.get("name"),
         "query": spec,
         "in_words": mbql.describe(spec),
-        "columns": _columns(fields),
+        "columns": _columns(fields, spec, lookup),
+        "joins": "Other tables can be joined (see get_tables): add joins [{table, left, right}].",
     }
 
 
@@ -59,10 +71,11 @@ def propose_query(ctx: Context, chart_id: int, query: dict | None, explain: str 
     if isinstance(found, dict):
         return found
     card, (_, fields), old = found
+    lookup = _tables.lookup(ctx, database_of(card) or 0)  # joins: only tables the user may query
     try:
-        new = mbql.check(query, fields)
+        new = mbql.check(query, fields, lookup)
     except mbql.QueryError as e:
-        return {"error": str(e), "columns": _columns(fields)}
+        return {"error": str(e), "columns": _columns(fields, query if isinstance(query, dict) else None, lookup)}
     old_text, new_text = mbql.describe(old), mbql.describe(new)
     if old_text == new_text:
         return {"error": "That is the same query the chart already has."}
@@ -126,6 +139,23 @@ _QUERY_SCHEMA = {
             "properties": {"by": {"type": "string"}, "direction": {"type": "string"}},
         },
         "limit": {"type": "integer", "description": "Show only this many rows (for example 5 for a top 5)."},
+        "joins": {
+            "type": "array",
+            "description": "Other tables to bring in (left join, at most 3), e.g. the customer's name for "
+            "customer_id: [{table: 'customers', left: 'customer_id', right: 'id'}]. left = a column of this table "
+            "(or 'alias.column' of an earlier join), right = the joined table's column. Joined columns are then "
+            "named 'alias.column' (alias = the table's own name), e.g. group_by [{column: 'customers.name'}].",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "table": {"type": "string"},
+                    "left": {"type": "string"},
+                    "right": {"type": "string"},
+                    "alias": {"type": "string"},
+                },
+                "required": ["table", "left", "right"],
+            },
+        },
     },
     "required": ["metric"],
 }

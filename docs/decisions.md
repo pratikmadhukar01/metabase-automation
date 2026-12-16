@@ -435,3 +435,18 @@ Checked on a copy of dashboard 136 set up as it was: the last chart became full 
   a Metabase admin can give access"), never a raw HTTP error.
 - Metabase's answers are cached per user for 60 seconds, so a permission an admin changes applies within a minute.
 
+### 43. Joins in query-builder charts, and ideas leave the list once used
+- Users whose Metabase group may not write SQL (#42) still need "revenue per customer name" or "top sellers": data
+  that lives in two tables. The simple query description (`integrations/mbql.py`) now has `joins` [{table, left,
+  right}], built as Metabase's own left join (the editor's "Join data"), so Metabase checks the user's access on save
+  as for any question. Joined columns are named "alias.column" (alias = the table's name, e.g. customers.name); a
+  plain name is accepted when only one joined table has it. At most 3 joins; join columns must hold the same kind of
+  value; only tables the user may query can be joined. Charts saved with a join in Metabase's editor are read and
+  can be edited too (a plain left join on one column pair; anything else stays "advanced").
+- Checked on the real Metabase with the Kaggle tables: order_items joined with sellers runs, saves and reads back.
+- An idea the user tried ("Try it") stayed in the list after its chart was on the dashboard. Now the chat sends the
+  idea's key with the messages that follow "Try it" until a change is made; the change keeps it (`idea_key`), and
+  approving it records `idea_applied` (for the dashboard, so for everyone). Undo records `idea_undone` and the idea
+  is offered again. Rejected changes leave the idea where it is. Tips need none of this: they are worked out from
+  the dashboard each time.
+

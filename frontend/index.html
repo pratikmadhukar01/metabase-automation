@@ -609,9 +609,12 @@ function renderSuggestions() {
 function ideaFeedback(i, action) {
   api('POST', `/api/dashboards/${state.current}/suggestions/feedback`, { key: i.key, action }).catch(() => {});
 }
+// the idea being tried: sent with the chat messages until a change is made for it (approving that change takes the
+// idea off the list, for everyone; undoing it brings it back)
 function tryIdea(i) {
   if (state.busy) return toast('Please wait for the current answer first.', true);
-  ideaFeedback(i, 'used'); openPanel('chat'); $('msg').value = i.prompt; autosize(); $('chatForm').requestSubmit();
+  ideaFeedback(i, 'used'); state.tryingIdea = { key: i.key, dash: state.current };
+  openPanel('chat'); $('msg').value = i.prompt; autosize(); $('chatForm').requestSubmit();
 }
 function dismissIdea(i) {
   ideaFeedback(i, 'dismissed');
@@ -731,7 +734,9 @@ $('chatForm').onsubmit = async ev => {
   $('msg').value = ''; autosize(); bubble('user', text); setBusy(true);
   const t = typing(), id = state.current;
   try {
-    const out = await api('POST', `/api/dashboards/${id}/chat`, { message: text });
+    const trying = state.tryingIdea && state.tryingIdea.dash === id ? state.tryingIdea.key : null;
+    const out = await api('POST', `/api/dashboards/${id}/chat`, trying ? { message: text, idea: trying } : { message: text });
+    if (out.proposal && trying) state.tryingIdea = null;   // the change carries it now
     t.remove();
     if (id !== state.current) {   // the user opened another dashboard meanwhile: the reply is saved in that one's chat
       toast('The assistant answered on your other dashboard. Open it to see the reply.');
@@ -877,6 +882,9 @@ async function decide(action) {
     toast(e.message, true);
     if (e.status === 409 || e.status === 404) { state.pending = null; closeReview(); settleLine(p.id, 'No longer available'); }
     else $('approveBtn').disabled = $('rejectBtn').disabled = false;
+  }
+  if (action === 'approve' && p.idea_key && state.sugg) {   // gone at once, before the list is fetched again
+    state.sugg.ideas = state.sugg.ideas.filter(i => i.key !== p.idea_key); renderSuggestions();
   }
   loadHistory(); if (action === 'approve') loadSuggestions(true);
 }

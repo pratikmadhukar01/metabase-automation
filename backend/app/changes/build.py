@@ -11,6 +11,7 @@ from typing import Any
 
 from app.changes.dashboard import _link_all, column_info, new_param
 from app.changes.drafts import _drop_draft_dashboard, discard_draft, no_backup
+from app.changes.query import catalog
 from app.changes.layout import GRID, add_dashcard, build_dashboard_layout_payload, signature
 from app.core.types import BackupFn, JsonDict, Proposal
 from app.integrations import mbql
@@ -44,12 +45,13 @@ def make_card(spec_item: JsonDict, collection_id: int | None) -> tuple[JsonDict,
     """Create one chart in Metabase from {title, display, database_id, table_id, query}; test-run it.
     Returns (card, warnings). The caller deletes the card if anything later fails."""
     fields = table_fields(spec_item["database_id"], spec_item["table_id"])
-    spec = mbql.check(spec_item["query"], fields)
+    lookup = catalog(spec_item["database_id"]) if spec_item["query"].get("joins") else None
+    spec = mbql.check(spec_item["query"], fields, lookup)
     body = {
         "name": spec_item["title"],
         "display": spec_item["display"],
         "type": "question",
-        "dataset_query": mbql.build(spec, spec_item["table_id"], spec_item["database_id"], fields),
+        "dataset_query": mbql.build(spec, spec_item["table_id"], spec_item["database_id"], fields, lookup),
         "visualization_settings": viz_for(spec_item["display"], spec),
         "collection_id": collection_id,
     }

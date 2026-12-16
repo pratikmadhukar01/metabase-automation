@@ -9,7 +9,7 @@ from app.changes.drafts import discard_draft, no_backup
 from app.core.types import BackupFn, JsonDict, Proposal
 from app.integrations import mbql
 from app.integrations import metabase as m
-from app.integrations.shapes import database_of
+from app.integrations.shapes import database_of, sql_name
 
 GRAPH_DISPLAYS = ("bar", "line", "area", "row", "combo", "scatter", "waterfall")
 
@@ -23,10 +23,35 @@ def table_fields(card: JsonDict) -> tuple[int, list[JsonDict]] | None:
     return (table_id, table.get("fields") or []) if table else None
 
 
+def catalog(database_id: int) -> mbql.Lookup:
+    """For joins: a table of this database by id (or by name), as Metabase shows it to the user. Which tables a new
+    join may use was checked when the change was proposed; Metabase checks the user's access again on saving."""
+    db = next((d for d in m.databases() if d.get("id") == database_id), {})
+    tables = [
+        {"table_id": t["id"], "name": sql_name(t, db.get("default_schema")), "fields": t.get("fields") or []}
+        for t in m.db_metadata(database_id).get("tables", [])
+    ]
+
+    def find(key: object) -> JsonDict | None:
+        if isinstance(key, int):
+            return next((t for t in tables if t["table_id"] == key), None)
+        return next((t for t in tables if t["name"].lower() == str(key).lower()), None)
+
+    return find
+
+
+def read(card: JsonDict) -> JsonDict | None:
+    """The chart's query as a simple description (joins included), or None if it cannot be read."""
+    tf, db = table_fields(card), database_of(card)
+    if tf is None or db is None:
+        return None
+    joined = (card.get("dataset_query") or {}).get("stages", [{}])[0].get("joins")
+    return mbql.read(card.get("dataset_query") or {}, tf[1], catalog(db) if joined else None)
+
+
 def current_text(card: JsonDict) -> str | None:
     """The chart's query in words (as the proposal's old/new text), or None if it cannot be read."""
-    tf = table_fields(card)
-    spec = mbql.read(card.get("dataset_query") or {}, tf[1]) if tf else None
+    spec = read(card)
     return mbql.describe(spec) if spec else None
 
 
@@ -35,8 +60,10 @@ def _new_card_fields(p: Proposal, live: JsonDict) -> JsonDict:
     tf = table_fields(live)
     if tf is None:
         raise m.MetabaseError("This chart is no longer a query-builder chart.")
-    spec = mbql.check(p["new_query"], tf[1])
-    query = mbql.build(spec, tf[0], database_of(live) or 0, tf[1])
+    db = database_of(live) or 0
+    lookup = catalog(db) if p["new_query"].get("joins") else None
+    spec = mbql.check(p["new_query"], tf[1], lookup)
+    query = mbql.build(spec, tf[0], db, tf[1], lookup)
     return {"dataset_query": query, "visualization_settings": _viz(live, spec)}
 
 
@@ -85,7 +112,7 @@ def preview_query(p: Proposal) -> JsonDict:
     except Exception:
         discard_draft(p)  # never leave a half-made draft behind
         raise
-    p["warnings"] = warnings(live, mbql.check(p["new_query"], table_fields(live)[1]), ran["rows"])  # type: ignore[index]
+    p["warnings"] = warnings(live, p["new_query"], ran["rows"])
     return {"draft_id": draft["id"]}
 
 

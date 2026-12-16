@@ -769,8 +769,8 @@ def _chart_spec(ctx: Context, dashboard_id: int, item: Any) -> JsonDict | str:
     display = str(item.get("display") or "bar").lower()
     if display not in ALLOWED_DISPLAY:
         return f"Unknown chart type '{display}'. Use one of: {', '.join(ALLOWED_DISPLAY)}."
-    try:
-        spec = mbql.check(item.get("query"), t["fields"])
+    try:  # joins: only other tables of the same database that the user may query
+        spec = mbql.check(item.get("query"), t["fields"], _tables.lookup(ctx, t["database_id"]))
     except mbql.QueryError as e:
         return f'"{title}": {e}'
     if display in SPLIT_DISPLAYS and not spec["group_by"]:  # a pie of one number shows nothing useful
@@ -851,7 +851,10 @@ def propose_new_dashboard(
 _QUERY = {
     "type": "object",
     "description": "What the chart shows: metric (count, sum, avg, min, max, distinct, rows), column, group_by "
-    "[{column, unit}], filters [{column, op, values, unit}], sort {by, direction}, limit. Same shape as get_query.",
+    "[{column, unit}], filters [{column, op, values, unit}], sort {by, direction}, limit, joins [{table, left, "
+    "right}]. Same shape as get_query. Joins bring in another table's columns (no SQL needed), named "
+    "'alias.column' (alias = that table's own name): e.g. table order_items, joins [{table: 'sellers', left: "
+    "'seller_id', right: 'seller_id'}], group_by [{column: 'sellers.seller_state'}].",
     "properties": {
         "metric": {"type": "string", "enum": list(mbql.METRICS)},
         "column": {"type": "string"},
@@ -876,6 +879,17 @@ _QUERY = {
         },
         "sort": {"type": "object", "properties": {"by": {"type": "string"}, "direction": {"type": "string"}}},
         "limit": {"type": "integer"},
+        "joins": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "table": {"type": "string"}, "left": {"type": "string"}, "right": {"type": "string"},
+                    "alias": {"type": "string"},
+                },
+                "required": ["table", "left", "right"],
+            },
+        },
     },
     "required": ["metric"],
 }  # fmt: skip

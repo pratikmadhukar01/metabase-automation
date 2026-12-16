@@ -20,7 +20,7 @@ from typing import Any
 from app.ai.tools.context import Context
 from app.core.types import JsonDict
 from app.integrations import metabase as m
-from app.integrations.shapes import database_of
+from app.integrations.shapes import database_of, sql_name
 
 HIDDEN = ("hidden", "technical", "cruft")  # Metabase's visibility types for tables an admin took out of view
 MAX_COLUMNS = 400  # more columns than this in one answer: tables are listed by name, columns asked per table
@@ -87,14 +87,6 @@ def usable(meta: JsonDict) -> list[JsonDict]:
     ]
 
 
-def sql_name(table: JsonDict, default_schema: str | None) -> str:
-    """'orders' for a table in the database's default schema (or one without schemas), else 'kaggle.orders'."""
-    schema, name = table.get("schema"), str(table.get("name") or "")
-    if not schema or (default_schema and str(schema).lower() == str(default_schema).lower()):
-        return name
-    return f"{schema}.{name}"
-
-
 def entries(meta: JsonDict, database_id: int, default_schema: str | None) -> list[JsonDict]:
     return [
         {
@@ -151,6 +143,18 @@ def table_list(ctx: Context, dashboard_id: int) -> list[JsonDict]:
     twice = Counter(t["name"].lower() for t in out)
     names = {i: str(d.get("name") or i) for i, d in databases(ctx).items()}
     return [dict(t, name=f"{names[t['database_id']]}: {t['name']}") if twice[t["name"].lower()] > 1 else t for t in out]
+
+
+def lookup(ctx: Context | None, database_id: int) -> Callable[[Any], JsonDict | None]:
+    """For joins: another table of the same database that the user may query, by name or by id."""
+
+    def find_one(key: Any) -> JsonDict | None:
+        found = tables_in(ctx, database_id)
+        if isinstance(key, int):
+            return next((t for t in found if t["table_id"] == key), None)
+        return find(found, key)
+
+    return find_one
 
 
 def find(tables: list[JsonDict], name: Any) -> JsonDict | None:

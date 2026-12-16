@@ -83,3 +83,11 @@ def template_tags(card: JsonDict) -> list[JsonDict]:
     if isinstance(tags, dict):
         return [dict(v, name=v.get("name") or k) for k, v in tags.items()]
     return list(tags or [])
+
+
+def sql_name(table: JsonDict, default_schema: str | None) -> str:
+    """'orders' for a table in the database's default schema (or one without schemas), else 'kaggle.orders'."""
+    schema, name = table.get("schema"), str(table.get("name") or "")
+    if not schema or (default_schema and str(schema).lower() == str(default_schema).lower()):
+        return name
+    return f"{schema}.{name}"

@@ -131,6 +131,7 @@ class TokenBody(BaseModel):
 
 class ChatBody(BaseModel):
     message: str
+    idea: str | None = None  # the suggestion being tried ("Try it"), if any
 
 
 class ThumbsBody(BaseModel):
@@ -198,7 +199,7 @@ def embed_token(body: TokenBody, user: JsonDict = Depends(current_user)) -> Json
 
 @app.post("/api/dashboards/{dashboard_id}/chat")
 def chat(dashboard_id: int, body: ChatBody, user: JsonDict = Depends(current_user)) -> JsonDict:
-    return service.chat(user["id"], dashboard_id, body.message, agent)
+    return service.chat(user["id"], dashboard_id, body.message, agent, body.idea)
 
 
 @app.get("/api/dashboards/{dashboard_id}/suggestions")

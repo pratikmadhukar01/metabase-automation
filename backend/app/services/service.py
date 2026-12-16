@@ -85,6 +85,11 @@ class ServiceError(Exception):
         self.message = message
 
 
+def _writes_sql(p: Proposal) -> bool:
+    """Whether a proposal (or any part of a bundle) writes SQL."""
+    return any(i.get("kind") == "sql" or i.get("new_sql") for i in (p.get("items") or [p]))
+
+
 def public(p: Proposal) -> JsonDict:
     """What the front end is allowed to see about a proposal. A bundle also lists its changes ("items")."""
     if p.get("kind") == "bundle":
@@ -638,6 +643,14 @@ class Service:
             raise ServiceError(400, f"The new {'SQL' if p.get('kind') == 'sql' else 'query'} does not run: {e}")
         except mbql.QueryError as e:
             raise ServiceError(400, str(e))
+        except m.NotAllowed as e:  # Metabase's permissions: say so plainly, never retry the same thing
+            log.warning("preview refused by Metabase (%s proposal): %s", p.get("kind") or "chart", e)
+            raise ServiceError(
+                403,
+                "Metabase does not let you make this change: your Metabase permissions do not allow "
+                + ("writing SQL on this data" if _writes_sql(p) else "this data or this dashboard")
+                + ". A Metabase admin can give access.",
+            )
         except m.MetabaseError as e:
             log.error("preview failed (%s proposal): %s", p.get("kind") or "chart", e)  # full error, for the developer
             raise ServiceError(502, f"Could not build the preview: {e}")

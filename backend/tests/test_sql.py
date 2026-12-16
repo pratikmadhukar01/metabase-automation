@@ -5,7 +5,10 @@ import json
 
 import pytest
 
+from app import changes
 from app.ai import tools
+from app.ai.tools import tables
+from app.integrations import metabase as m
 from app.ai.agent import Agent, Turn
 from app.integrations.shapes import native_sql
 from app.services.service import public
@@ -377,3 +380,64 @@ def test_many_tables_come_as_names_then_columns_on_request(svc, mb, alice):
     assert "call again" in out["note"] and {"table": "t3", "columns": 30} in out["tables"]
     out = tools.run_tool(ctx, "get_schema", {"dashboard_id": 4, "tables": ["t3", "kaggle.customers", "nope"]})
     assert [t["table"] for t in out["tables"]] == ["t3", "kaggle.customers"] and out["unknown"] == ["nope"]
+
+
+# What the user may do with the data comes from Metabase's permission graph and their groups ("Create queries")
+
+
+def test_query_builder_only_group_gets_no_sql_but_can_still_build_charts(svc, mb, alice):
+    mb.rights[1]["create-queries"] = "query-builder"  # what Metabase's "All Users" often has: no SQL
+    ctx = svc.context(alice, [4])
+    assert "does not let this user write SQL" in tools.run_tool(ctx, "get_schema", {"dashboard_id": 4})["error"]
+    assert "does not let this user write SQL" in expect(400, svc.propose_sql, alice, 4, 42, TOP5, "x")
+    assert "orders" in [t["table"] for t in tools.run_tool(ctx, "get_tables", {"dashboard_id": 4})["tables"]]
+    assert set(mb.cards) == BASE
+
+
+def test_sql_rights_per_schema_never_allow_sql(svc, mb, alice):
+    mb.rights[1]["create-queries"] = {"public": "query-builder-and-native", "kaggle": "no"}  # Metabase: never SQL
+    ctx = svc.context(alice, [4])
+    assert "does not let this user write SQL" in expect(400, svc.propose_sql, alice, 4, 42, TOP5, "x")
+    names = [t["table"] for t in tools.run_tool(ctx, "get_tables", {"dashboard_id": 4})["tables"]]
+    assert "orders" in names and "kaggle.customers" not in names  # no queries at all on schema kaggle
+
+
+@pytest.mark.parametrize("rights", [
+    {"view-data": "blocked", "create-queries": "query-builder-and-native"},
+    {"view-data": "unrestricted", "create-queries": "no"},
+])  # fmt: skip
+def test_no_query_rights_means_no_tables(svc, mb, alice, rights):
+    mb.rights[1] = rights
+    ctx = svc.context(alice, [4])
+    assert tools.run_tool(ctx, "get_tables", {"dashboard_id": 4}).get("tables") in (None, [])
+    assert expect(400, svc.propose_sql, alice, 4, 42, TOP5, "x")
+
+
+def test_the_best_of_the_users_groups_counts_and_admins_may_do_all(svc, mb, alice):
+    mb.rights = {1: {"view-data": "unrestricted", "create-queries": "no"},
+                 7: {"view-data": "unrestricted", "create-queries": "query-builder-and-native"}}  # fmt: skip
+    mb.user["group_ids"] = [1, 7]
+    assert svc.propose_sql(alice, 4, 42, TOP5, "x")["status"] == "pending"
+    tables._cache.clear()
+    mb.rights, mb.user["is_superuser"] = {}, True
+    assert svc.propose_sql(alice, 4, 42, TOP5, "x")["status"] == "pending"
+
+
+def test_permission_graph_unreadable_falls_back_to_what_metabase_says_about_sql(svc, mb, alice, monkeypatch):
+    def refuse(database_id):
+        raise m.NotAllowed("403")
+
+    monkeypatch.setattr(m, "query_permissions", refuse)
+    assert svc.propose_sql(alice, 4, 42, TOP5, "x")["status"] == "pending"  # native_permissions "write"
+    tables._cache.clear()
+    mb.databases[0]["native_permissions"] = "none"
+    assert "does not let this user write SQL" in expect(400, svc.propose_sql, alice, 4, 42, TOP5, "x")
+
+
+def test_metabase_refusing_the_preview_says_it_is_a_permission(svc, mb, alice, monkeypatch):
+    def refuse(*a, **k):
+        raise m.NotAllowed("PUT /api/card/1 -> HTTP 403: You cannot save this Question")
+
+    monkeypatch.setattr(changes, "preview", refuse)
+    msg = expect(403, svc.propose_sql, alice, 4, 42, TOP5, "x")
+    assert "permissions do not allow writing SQL" in msg and "HTTP" not in msg

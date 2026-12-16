@@ -423,3 +423,15 @@ Checked on a copy of dashboard 136 set up as it was: the last chart became full 
 - To keep a table away from the assistant: take the user's access away in Metabase, or hide the table in Metabase's
   Table Metadata.
 
+### 42. What the user may do with the data comes from Metabase's permission graph
+- Found in a real chat: Alice's group ("All Users") may build charts on the data but not write SQL ("Create queries:
+  query builder only"). Metabase's database list still said native "write", so the assistant wrote SQL, Metabase
+  refused to save it (HTTP 403) and the user only saw "Sorry, I could not work that out".
+- Now `ai/tools/tables.py` reads the permission graph for the database (with the app's key: users may not read it)
+  and the user's groups: SQL only when one of their groups has "query builder and native" on the whole database (or
+  they are an admin); a schema where none of their groups may create queries is left out. The model is told up front
+  that SQL is not allowed, so it builds the chart without SQL instead.
+- A 403 from Metabase while building a preview becomes a plain message ("your Metabase permissions do not allow ...;
+  a Metabase admin can give access"), never a raw HTTP error.
+- Metabase's answers are cached per user for 60 seconds, so a permission an admin changes applies within a minute.
+

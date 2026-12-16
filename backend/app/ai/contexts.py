@@ -339,8 +339,7 @@ def _tables(
     may see in Metabase]). Named as SQL names them (orders, kaggle.orders). From Metabase as the user, cached."""
     from app.safety import sqlcheck
 
-    dbs: list[JsonDict] = _cached(("dbs", m.identity()), m.databases)
-    known = {d["id"]: d for d in dbs if not d.get("is_audit")}
+    known = table_rules.databases(None)
     refs: dict[int, set[str]] = {}
     for db_id, sql in sqls:
         if db_id is None:
@@ -350,13 +349,7 @@ def _tables(
     used: dict[str, list[tuple[Any, str]]] = {}
     others: list[str] = []
     for db_id in sorted(i for i, d in known.items() if i in used_dbs or i in refs or not d.get("is_sample")):
-        try:
-            meta: JsonDict = _cached(
-                ("meta", db_id, m.identity()), lambda db_id=db_id: m.db_metadata(db_id)  # type: ignore[misc]
-            )
-        except m.MetabaseError:  # no data access to this database
-            continue
-        for t in table_rules.entries(meta, db_id, known[db_id].get("default_schema")):
+        for t in table_rules.tables_in(None, db_id):  # only tables the user may see and query (Metabase decides)
             plain = t["name"].split(".")[-1].lower()
             names = {t["name"].lower(), f"{t['schema']}.{plain}".lower() if t["schema"] else plain}
             if names & refs.get(db_id, set()):

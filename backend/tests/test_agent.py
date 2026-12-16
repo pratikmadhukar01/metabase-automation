@@ -75,6 +75,20 @@ def test_endless_tool_calling_stops_politely(run):
     assert out["proposal"] is None and "could not work that out" in out["reply"]
 
 
+def test_metabase_refusing_every_try_says_it_is_a_permission(run, monkeypatch):
+    from app import changes
+    from app.integrations import metabase as m
+
+    def refuse(*a, **k):
+        raise m.NotAllowed("PUT /api/card/9 -> HTTP 403: You cannot save this Question")
+
+    monkeypatch.setattr(changes, "preview", refuse)
+    tries = [call("propose_change", chart_id=41, field="name", new_value=f"Name {i}") for i in range(A.MAX_STEPS + 1)]
+    out, _ = run(tries)
+    assert out["proposal"] is None and "permissions do not allow" in out["reply"]
+    assert "could not work that out" not in out["reply"] and "HTTP" not in out["reply"]
+
+
 def test_empty_model_answer_gets_a_polite_fallback(run):
     out, _ = run([Turn()])
     assert "did not catch that" in out["reply"]

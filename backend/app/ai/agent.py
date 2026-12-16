@@ -365,6 +365,9 @@ class Agent:
                 return preview(None)
             except ServiceError:
                 pass
+        refused = [st["error"] for st in steps if st["tool"] == "preview" and "permissions" in str(st.get("error"))]
+        if refused:  # Metabase's permissions stopped it: say so, never "ask it more simply"
+            return done(reply=f"Sorry, I could not do that. {refused[-1]}", proposal=None)
         return done(reply="Sorry, I could not work that out. Please try asking in a simpler way.", proposal=None)
 
 

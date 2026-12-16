@@ -220,6 +220,7 @@ DATABASE = {
 }
 
 cards, dashboards, log = {}, {}, []
+RIGHTS = {"view-data": "unrestricted", "create-queries": "query-builder-and-native"}  # group 1 on the database
 _next = {"id": 1000, "dc": 5000}
 
 
@@ -230,13 +231,15 @@ def reset(patch=None):
     "tab_charts": {"41": "Tab 2"} puts it elsewhere; "texts": [["Q3 Review", "heading"], ...] puts headings and text
     boxes at the top (ids 101, 102 ...), the charts below; "column_filters": ["p-city"] links those filters to the
     city column instead of the SQL {{city}} variable; "view_only": true = the user may only view dashboard 4;
-    "visualizer_tile": {"43": {"columns": ["city", "orders_count"], "series_settings": {...}}} adds a visualizer tile)
+    "visualizer_tile": {"43": {"columns": ["city", "orders_count"], "series_settings": {...}}} adds a visualizer tile;
+    "create_queries": "query-builder" = the user's group may build charts but not write SQL (Metabase permission))
     """
     cards.clear()
     cards.update(copy.deepcopy(CARDS))
     dashboards.clear()
     dashboards.update(copy.deepcopy(DASHBOARDS))
     log.clear()
+    RIGHTS["create-queries"] = (patch or {}).get("create_queries") or "query-builder-and-native"
     for cid, fields in ((patch or {}).get("cards") or {}).items():
         cards[int(cid)].update(fields)
     if (patch or {}).get("view_only"):  # what Metabase says to a user with view access only
@@ -340,6 +343,10 @@ def fake(method, path, **kw):
         new.update(parameters=[], dc=[], tabs=[])
         dashboards[new["id"]] = new
         return _render(new)
+    if kind == "user" and p[2:] == ["current"]:  # the signed-in user: in group 1
+        return {"id": 1, "email": "alice@example.test", "is_superuser": False, "group_ids": [1]}
+    if kind == "permissions":  # Metabase's permission graph for the user's group (a case may change it)
+        return {"groups": {"1": {p[4]: dict(RIGHTS)}}}
     if kind == "database":
         if len(p) == 2:  # the databases the user may see
             return {"data": [DATABASE]}

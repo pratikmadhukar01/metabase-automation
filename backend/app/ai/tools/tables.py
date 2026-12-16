@@ -2,15 +2,19 @@
 
 Metabase decides, with its own data permissions: the databases and tables are asked from Metabase AS THE USER, so a
 table they may not see is never listed, built on or read by SQL. Tables a Metabase admin hid (Table Metadata: hidden,
-technical, cruft) are left out as well. SQL is only written where Metabase lets the user write SQL on that database
-("native query editing"). Metabase's own demo database is only offered when the dashboard already uses it.
+technical, cruft) are left out as well. What the user may DO with the data comes from Metabase's permission graph
+("Create queries", per database or per schema) and their groups: a table in a schema where none of their groups may
+create queries is left out; SQL only where one of their groups has "query builder and native" on the database (or
+they are an admin). Metabase's own demo database is only offered when the dashboard already uses it.
+Metabase's answers are kept for CACHE_SECONDS per user, so a permission changed in Metabase applies within a minute.
 
 A table is named the way SQL names it: "orders" in the database's default schema (public), "kaggle.orders" in any
 other, so two tables called orders in different schemas are never mixed up.
 """
 
+import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Hashable
 from typing import Any
 
 from app.ai.tools.context import Context
@@ -20,12 +24,58 @@ from app.integrations.shapes import database_of
 
 HIDDEN = ("hidden", "technical", "cruft")  # Metabase's visibility types for tables an admin took out of view
 MAX_COLUMNS = 400  # more columns than this in one answer: tables are listed by name, columns asked per table
+CACHE_SECONDS = 60  # Metabase's answers (databases, tables, permissions) are reused this long
+LEVEL = {"no": 0, "query-builder": 1, "query-builder-and-native": 2}  # Metabase's "Create queries" settings
+NO_QUERIES, BUILDER, SQL = 0, 1, 2
+
+_cache: dict[Hashable, tuple[float, Any]] = {}
 
 
-def _cached(ctx: Context, key: tuple[Any, ...], fn: Callable[[], Any]) -> Any:
-    if key not in ctx.cache:
-        ctx.cache[key] = fn()
-    return ctx.cache[key]
+def _cached(key: tuple[Any, ...], fn: Callable[[], Any]) -> Any:
+    """Per user (the key holds their Metabase identity) and only for a short while."""
+    hit = _cache.get(key)
+    if hit and time.time() - hit[0] < CACHE_SECONDS:
+        return hit[1]
+    value = fn()
+    _cache[key] = (time.time(), value)
+    return value
+
+
+def me() -> JsonDict:
+    """The signed-in Metabase user: admin or not, and their groups."""
+    return _cached(("me", m.identity()), m.current_user)
+
+
+def query_level(database_id: int, schema: str | None) -> int:
+    """What the user may do with a schema's tables (NO_QUERIES, BUILDER or SQL), from Metabase's permission graph and
+    their groups. SQL needs "query builder and native" on the whole database, as in Metabase. When the graph cannot
+    be read, what Metabase tells the user about SQL on the database is used."""
+    user = me()
+    if user.get("is_superuser"):
+        return SQL
+    graph = _cached(("graph", database_id), lambda: _graph(database_id))
+    if graph is None:
+        db = databases(None).get(database_id) or {}
+        return SQL if db.get("native_permissions") == "write" else BUILDER
+    best = NO_QUERIES
+    for gid in user.get("group_ids") or []:
+        rights = graph.get(int(gid))
+        if not rights or rights.get("view-data") == "blocked":
+            continue
+        value = rights.get("create-queries")
+        if isinstance(value, dict):  # per schema: never SQL (Metabase only allows SQL on a whole database)
+            value = value.get(schema) if schema is not None else None
+            best = max(best, min(BUILDER, LEVEL.get(str(value), NO_QUERIES)))
+        else:
+            best = max(best, LEVEL.get(str(value), NO_QUERIES))
+    return best
+
+
+def _graph(database_id: int) -> dict[int, JsonDict] | None:
+    try:
+        return m.query_permissions(database_id)
+    except m.MetabaseError:
+        return None
 
 
 def usable(meta: JsonDict) -> list[JsonDict]:
@@ -58,25 +108,29 @@ def entries(meta: JsonDict, database_id: int, default_schema: str | None) -> lis
     ]
 
 
-def databases(ctx: Context) -> dict[int, JsonDict]:
+def databases(ctx: Context | None) -> dict[int, JsonDict]:
     """{id: database} the user may see in Metabase (its usage-analytics database left out)."""
-    return _cached(ctx, ("databases",), lambda: {d["id"]: d for d in m.databases() if not d.get("is_audit")})
+    found = _cached(("databases", m.identity()), m.databases)
+    return {d["id"]: d for d in found if not d.get("is_audit")}
 
 
-def tables_in(ctx: Context, database_id: int) -> list[JsonDict]:
-    """The tables of one database the user may see, named for SQL. None at all when Metabase refuses the database."""
+def tables_in(ctx: Context | None, database_id: int) -> list[JsonDict]:
+    """The tables of one database the user may see and query, named for SQL. None at all when Metabase refuses the
+    database."""
+    db = databases(ctx).get(database_id)
+    if db is None:
+        return []
 
-    def load() -> list[JsonDict]:
-        db = databases(ctx).get(database_id)
-        if db is None:
-            return []
+    def load() -> JsonDict:
         try:
-            meta = m.db_metadata(database_id)
+            return m.db_metadata(database_id)
         except m.MetabaseError:  # no data access to this database
-            return []
-        return entries(meta, database_id, db.get("default_schema"))
+            return {"tables": []}
 
-    return _cached(ctx, ("tables", database_id), load)
+    meta = _cached(("meta", m.identity(), database_id), load)
+    found = entries(meta, database_id, db.get("default_schema"))
+    default = db.get("default_schema") or ""  # a table without a schema: Metabase's graph names it ""
+    return [t for t in found if query_level(database_id, t["schema"] or default) >= BUILDER]
 
 
 def used_databases(ctx: Context, dashboard_id: int) -> set[int]:
@@ -120,21 +174,21 @@ def sql_allowed(ctx: Context, database_id: int) -> set[str]:
     return out
 
 
-def can_write_sql(ctx: Context, database_id: int | None) -> bool:
-    """Whether Metabase lets the user write SQL on this database. Older Metabase versions do not say: then Metabase
-    itself checks when the chart is saved."""
+def can_write_sql(ctx: Context | None, database_id: int | None) -> bool:
+    """Whether Metabase lets the user write SQL on this database (an admin, or a group with "query builder and
+    native" on it). Metabase checks this again when the chart is saved."""
     db = databases(ctx).get(database_id) if database_id is not None else None
-    if db is None:
+    if db is None or db.get("native_permissions") == "none":
         return False
-    perm = db.get("native_permissions")
-    return perm is None or perm == "write"
+    return query_level(database_id, None) >= SQL  # type: ignore[arg-type]
 
 
 def no_sql_message(ctx: Context, database_id: int | None) -> str:
     name = (databases(ctx).get(database_id) or {}).get("name") if database_id is not None else None
     return (
-        f"Metabase does not let this user write SQL on {name or 'this database'}, so no SQL can be written or "
-        "changed there. Say so; charts built without SQL (propose_new_chart, propose_query) still work."
+        f"Metabase does not let this user write SQL on {name or 'this database'} (their data permissions), so no "
+        "SQL can be written or changed there. Say so plainly; an admin can give access. Charts built without SQL "
+        "(propose_new_chart, propose_query) still work."
     )
 
 

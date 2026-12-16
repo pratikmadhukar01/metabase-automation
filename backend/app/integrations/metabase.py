@@ -36,6 +36,10 @@ class QueryFailed(MetabaseError):
     """The database refused to run a chart's query (a SQL mistake, a missing column, ...)."""
 
 
+class NotAllowed(MetabaseError):
+    """Metabase refused because the user lacks the permission (HTTP 403): their data or collection access."""
+
+
 class SignInFailed(MetabaseError):
     """Metabase did not accept the email and password."""
 
@@ -104,6 +108,8 @@ def mb(method: str, path: str, **kw: Any) -> Any:
         log.warning("Metabase %s %s -> HTTP %d in %.0f ms", method, path, r.status_code, ms)
         if r.status_code == 401 and token:
             raise SessionEnded("Your Metabase session has ended. Please sign in again.")
+        if r.status_code == 403:
+            raise NotAllowed(f"{method} {path} -> HTTP 403: {r.text[:400]}")
         raise MetabaseError(f"{method} {path} -> HTTP {r.status_code}: {r.text[:400]}")
     try:
         return r.json()
@@ -144,6 +150,7 @@ def current_user() -> JsonDict:
         "name": me.get("common_name") or me.get("email") or "",
         "is_superuser": bool(me.get("is_superuser")),
         "personal_collection_id": me.get("personal_collection_id"),
+        "group_ids": list(me.get("group_ids") or []),
     }
 
 
@@ -273,6 +280,19 @@ def databases() -> list[JsonDict]:
     default schema. Connection details in the answer are never passed on."""
     found = mb("GET", "/api/database")
     return list(found.get("data", []) if isinstance(found, dict) else found or [])
+
+
+def query_permissions(database_id: int) -> dict[int, JsonDict]:
+    """{group id: that group's permissions on this database} from Metabase's permission graph ("view-data",
+    "create-queries" per database or per schema). Read with the app's key: users may not read the graph."""
+    with as_app():
+        graph = mb("GET", f"/api/permissions/graph/db/{database_id}")
+    out = {}
+    for gid, dbs in (graph.get("groups") or {}).items():
+        rights = dbs.get(str(database_id)) or dbs.get(database_id)
+        if isinstance(rights, dict):
+            out[int(gid)] = rights
+    return out
 
 
 def db_metadata(database_id: int) -> JsonDict:

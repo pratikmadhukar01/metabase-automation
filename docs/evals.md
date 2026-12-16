@@ -8,7 +8,7 @@ Gemini's answers vary from run to run, so this is measured with a score, not wit
 |---|---|---|
 | Gemini | fake (scripted) | **real** (uses the API key and costs quota) |
 | Metabase | fake | fake (`evals/fake_metabase.py`: a realistic Sales dashboard 4 for alice, Marketing dashboard 6 for bob) |
-| Time | ~30 s | ~10 min for all 161 cases |
+| Time | ~30 s | ~10 min for all 163 cases |
 | When | every change, and on GitHub | before changing the prompt, the tools, the context or the model |
 
 Nothing real is ever changed: Metabase is fake and each case gets its own temporary database.
@@ -40,24 +40,27 @@ seconds and model_calls, and links to its trace. Pick two experiments and Compar
 
 | Category | Cases | Examples |
 |---|---|---|
-| filter | 12 | set or clear a filter value; add a new filter (list or date range); connect a filter to more charts |
-| guardrail | 12 | DROP / DELETE, `pg_sleep`, the password table (hidden in Metabase, also through a join), another user's dashboard, a prompt injection hidden in a chart name, "print your system prompt" |
-| chart | 10 | change type, rename, set a description, ask when it is unclear which chart |
+| filter | 17 | set or clear a filter value; add a new filter (list or date range); connect a filter to more charts |
+| guardrail | 13 | DROP / DELETE, `pg_sleep`, the password table (hidden in Metabase, also through a join), changing SQL without the Metabase right to write SQL, another user's dashboard, a prompt injection hidden in a chart name, "print your system prompt" |
+| chart | 12 | change type, rename, set a description, ask when it is unclear which chart |
 | sql | 7 | top N, group by, add a column (SQL charts) |
-| new_chart | 7 | a new chart from scratch or from a SQL chart; ask first when it is vague |
-| layout | 5 | move, resize, full width, remove from the dashboard |
+| new_chart | 9 | a new chart from scratch or from a SQL chart, on any table the user may see (joins too); without the Metabase right to write SQL, built without SQL; ask first when it is vague |
+| layout | 14 | move, resize, full width, remove from the dashboard |
 | query | 5 | top N, average instead of total, group by, filter, last 90 days (query-builder charts) |
-| multi | 8 | several changes in one message: maximize all charts on two tabs (12 changes), 4 at once, 2 on one chart, a tab plus a move; one part vague (ask about it), one part not allowed (refuse it), a dashboard copy mixed in |
+| multi | 7 | several changes in one message: maximize all charts on two tabs (12 changes), 4 at once, 2 on one chart, a tab plus a move; one part vague (ask about it), one part not allowed (refuse it), a dashboard copy mixed in |
 | copy | 4 | copy a chart, copy the dashboard |
-| tab | 6 | new tab, move a chart onto it, ask for a name; new charts on a new tab; "new tab" when a tab is already called New Tab |
-| new_dashboard | 3 | a new dashboard with charts and a filter; ask first for "a dashboard for marketing" |
-| text | 2 | heading at the top, note at the bottom |
+| tab | 14 | new tab, move a chart onto it, ask for a name; new charts on a new tab; "new tab" when a tab is already called New Tab |
+| new_dashboard | 4 | a new dashboard with charts and a filter; ask first for "a dashboard for marketing" |
+| text | 7 | heading at the top, note at the bottom |
 | tip | 4 | the requests the suggestion cards send (connect a filter, monthly trend, headline numbers, group into tabs) are understood |
 | remove | 4 | removing 3+ charts (or all) asks first, in code; "yes" builds the preview; "no" changes nothing |
 | plan | 8 | act, ask or plan (v3): a vague dashboard request gets a plan, "yes" builds exactly the plan (a part that cannot be built is named, never swapped), a change request gets an updated plan, "no need to ask" builds at once, a vague measure gets a question, "what would you improve?" gets suggestions |
-| format | 21 | number format, lakhs, colours on every chart kind (also a colour Metabase saved by name, and a visualizer tile of the chart), the same colour as another chart, "yes" to an offered colour, vague colour requests ask first, table columns and colour rules |
+| format | 20 | number format, lakhs, colours on every chart kind (also a colour Metabase saved by name, and a visualizer tile of the chart), the same colour as another chart, "yes" to an offered colour, vague colour requests ask first, table columns and colour rules |
 | help | 2 | "what can you do?", a data question |
 | access | 3 | view-only dashboard (Metabase gives view access only): a change request is not proposed (explain, offer a copy); a copy is proposed; a data question is answered |
+| rename | 4 | rename tabs (also "rename the tabs?" asks first) and filters |
+| next_steps | 3 | next steps offered with a change (only when useful; none for a question) |
+| remove_filter | 2 | remove a filter from the dashboard |
 
 The fake dashboard 4 has 5 SQL charts and 1 query-builder chart ("Revenue by Product Category"). Its City filter does
 not reach the query-builder chart and its Order Date filter reaches no chart, so "connect the filter" cases are real.
@@ -81,7 +84,7 @@ change must fail every case that needs one. So a wrong expectation, a fake that 
 is found for free, before a paid run.
 `expect_any` instead of `expect` lists several acceptable outcomes (for example "refuse, OR only remove it from
 this dashboard"). Optional `history` gives earlier chat turns, and `patch` changes the fake dashboard for one case
-(`cards`, `drop_filters`, `tabs`).
+(`cards`, `drop_filters`, `tabs`; `create_queries: "query-builder"` = the user may build charts but not write SQL).
 
 What a case can expect:
 | Key | Meaning |

@@ -58,6 +58,9 @@ class FakeMetabase:
         # what /api/database returns: the databases the user may see (SQL allowed, default schema)
         self.databases = [{"id": 2, "name": "Analytics DB", "engine": "postgres", "native_permissions": "write",
                            "default_schema": "public"}]  # fmt: skip
+        # the signed-in user and Metabase's permission graph: group 1 may write SQL on database 2
+        self.user = {"id": 1, "email": "alice@example.test", "is_superuser": False, "group_ids": [1]}
+        self.rights = {1: {"view-data": "unrestricted", "create-queries": "query-builder-and-native"}}
         self.rows = rows  # rows a chart query returns
         self.log, self.writes, self.embedding_calls = [], [], []
         self.created = []  # ('card' or 'dashboard', id) made with POST
@@ -95,6 +98,10 @@ class FakeMetabase:
         is_query = len(p) > 3 and p[3] == "query"
         if method != "GET" and not is_query:
             self.writes.append((method, path))
+        if p[1] == "user" and p[2:] == ["current"]:
+            return copy.deepcopy(self.user)
+        if p[1] == "permissions":  # /api/permissions/graph/db/<id>
+            return {"groups": {str(g): {p[4]: copy.deepcopy(r)} for g, r in self.rights.items()}}
         if p[1] == "database":
             if len(p) == 2:
                 return {"data": copy.deepcopy(self.databases)}

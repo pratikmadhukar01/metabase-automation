@@ -14,6 +14,7 @@ os.environ.setdefault("METABASE_SECRET", "test-secret-test-secret-test-secret-32
 from app.ai import agent as agent_module  # noqa: E402
 from app.ai import contexts  # noqa: E402
 from app.ai import llm  # noqa: E402
+from app.ai.tools import tables  # noqa: E402
 from app.core import config  # noqa: E402,F401  loads .env now, so each test's clean-up below always comes after it
 from app.db.store import Store  # noqa: E402
 from app.integrations import metabase  # noqa: E402
@@ -30,6 +31,7 @@ def pytest_addoption(parser):
 def _clean_state(monkeypatch):
     """Things the app keeps in memory between calls are reset for every test."""
     contexts._cache.clear()
+    tables._cache.clear()  # Metabase's answers about databases, tables and permissions
     monkeypatch.setattr(metabase, "_published_dashboards", {})
     monkeypatch.setattr(agent_module, "_agent", None)
     # the app loads .env when it starts; tests must never reach a real model, whatever the provider
@@ -102,7 +104,7 @@ def metabase_accounts(monkeypatch):
             raise metabase.SessionEnded("ended")
         _, mid, admin = ACCOUNTS[email]
         return {"metabase_user_id": mid, "email": email, "name": email.split("@")[0].title(), "is_superuser": admin,
-                "personal_collection_id": 900 + mid}  # fmt: skip
+                "personal_collection_id": 900 + mid, "group_ids": [1]}  # fmt: skip
 
     monkeypatch.setattr(metabase, "sign_in", sign_in)
     monkeypatch.setattr(metabase, "current_user", current_user)

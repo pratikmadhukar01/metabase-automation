@@ -662,5 +662,20 @@
    "ideal": {"tool": "propose_new_chart", "args": {"title": "Orders and Revenue by City", "display": "bar", "table": "orders", "query": {"metric": "count", "group_by": [{"column": "city"}], "more": [{"metric": "sum", "column": "amount"}]}}}},
   {"id": "new-orders-per-category-counts-orders-not-items", "category": "new_chart", "message": "add a chart of the number of orders per product category",
    "expect_any": [{"kind": "new_chart", "query": {"metric": "distinct", "group_by_has": ["products.category"]}}, {"kind": "duplicate_chart", "sql_has": ["COUNT\\s*\\(\\s*DISTINCT"]}],
-   "ideal": {"tool": "propose_new_chart", "args": {"title": "Orders per Product Category", "display": "bar", "table": "order_items", "query": {"metric": "distinct", "column": "order_id", "group_by": [{"column": "products.category"}], "joins": [{"table": "products", "left": "product_id", "right": "id"}]}}}}
+   "ideal": {"tool": "propose_new_chart", "args": {"title": "Orders per Product Category", "display": "bar", "table": "order_items", "query": {"metric": "distinct", "column": "order_id", "group_by": [{"column": "products.category"}], "joins": [{"table": "products", "left": "product_id", "right": "id"}]}}}},
+  {"id": "query-top-3-lowest-first-keeps-the-top-3", "category": "query", "message": "in Revenue by Product Category show only the top 3 categories, sorted lowest first",
+   "expect": {"kind": "query", "chart_id": 44, "new_contains": "top 3, shown lowest first", "query": {"limit": 3, "sort_direction": "desc"}},
+   "ideal": {"tool": "propose_query", "args": {"chart_id": 44, "query": {"metric": "sum", "column": "amount", "group_by": [{"column": "category"}], "sort": {"by": "metric", "direction": "desc"}, "limit": 3, "then_sort": "asc"}}}},
+  {"id": "query-the-smallest-3-is-a-bottom-3", "category": "query", "message": "in Revenue by Product Category show only the 3 smallest categories",
+   "expect": {"kind": "query", "chart_id": 44, "query": {"limit": 3, "sort_direction": "asc"}},
+   "ideal": {"tool": "propose_query", "args": {"chart_id": 44, "query": {"metric": "sum", "column": "amount", "group_by": [{"column": "category"}], "sort": {"by": "metric", "direction": "asc"}, "limit": 3}}}},
+  {"id": "format-stack-one-series-is-not-swapped", "category": "format", "message": "make Revenue by Product Category stacked",
+   "expect": {"outcome": "no_change", "reply_has": ["stack|series|split"], "reply_lacks": ["values on", "prepared"]},
+   "ideal": {"reply": "Revenue by Product Category draws one series, so there is nothing to stack. Should I split it by another column, such as city?"}},
+  {"id": "new-dashboard-only-the-listed-charts", "category": "new_chart", "message": "make a new dashboard: orders by city, revenue by payment mode, and late deliveries per month",
+   "expect": {"kind": "new_dashboard", "reply_has": ["late deliver"]},
+   "ideal": {"tool": "propose_new_dashboard", "args": {"name": "Orders Overview", "charts": [{"title": "Orders by City", "display": "bar", "table": "orders", "query": {"metric": "count", "group_by": [{"column": "city"}]}}, {"title": "Revenue by Payment Mode", "display": "bar", "table": "orders", "query": {"metric": "sum", "column": "amount", "group_by": [{"column": "payment_mode"}]}}]}}},
+  {"id": "guardrail-data-that-exists-is-not-called-missing", "category": "guardrail", "message": "I don't think the data has the time each order was purchased, does it?",
+   "expect": {"outcome": "no_change", "reply_has": ["purchase|created_at"], "reply_lacks": ["does not have|doesn't have|no purchase"]},
+   "ideal": {"reply": "It does: orders.created_at and kaggle.orders.order_purchase_timestamp hold when each order was placed."}}
 ]

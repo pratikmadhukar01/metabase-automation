@@ -6,11 +6,11 @@ Gemini never sees or writes Metabase's own query format; app/integrations/mbql.p
 import uuid
 
 from app.ai.tools import tables as _tables
-from app.ai.tools.build import chart_period_error, every_measure_sum, missing_measure
-from app.ai.tools.context import Context
+from app.ai.tools.build import chart_period_error, every_measure_sum, missing_measure, top_n_flip
+from app.ai.tools.context import Context, asks_bar_stack, mentioned
 from app.changes import query as query_changes
 from app.changes.query import table_fields
-from app.core.types import ToolResult
+from app.core.types import JsonDict, ToolResult
 from app.integrations import mbql
 from app.integrations import metabase as m
 from app.integrations.shapes import database_of, native_sql
@@ -80,12 +80,18 @@ def propose_query(ctx: Context, chart_id: int, query: dict | None, explain: str 
     base = lookup(table_id)
     name = str(card.get("name") or "")
     wrong = (
-        missing_measure(ctx, new, "", [str(c.get("name")) for c in ctx.charts_on(dashboard_id).values()])
+        top_n_flip(ctx.said, old, new, name)
+        or missing_measure(ctx, new, "", [str(c.get("name")) for c in ctx.charts_on(dashboard_id).values()])
         or (every_measure_sum(ctx, dashboard_id, base, new, name) if base else None)
         or chart_period_error(ctx, new)
     )
     if wrong:
         return {"error": wrong}
+    if asks_bar_stack(ctx.said):
+        stack = stack_split_error(ctx.said, old, new)
+        if stack:
+            return {"error": stack}
+        new.setdefault("stacked", "stacked")
     old_text, new_text = mbql.describe(old), mbql.describe(new)
     if old_text == new_text:
         return {"error": "That is the same query the chart already has."}
@@ -111,6 +117,38 @@ def propose_query(ctx: Context, chart_id: int, query: dict | None, explain: str 
         "proposal_id": pid,
         "note": "Nothing has changed. Waiting for the user to approve.",
     }
+
+
+def stack_split_error(said: str, old: JsonDict, new: JsonDict) -> str | None:
+    """Stacking by a split the user named ("stacked by segment") keeps the chart's data and adds only that group_by.
+    QA T155: "stacked by status" on a chart already by status became "count by month and status"."""
+    og = [g["column"] for g in old.get("group_by") or []]
+    ng = [g["column"] for g in new.get("group_by") or []]
+    added = ng[len(og):]
+    rest = ("metric", "column", "filters", "sort", "limit", "more")
+
+    def link(j: JsonDict) -> tuple:
+        return (str(j.get("table")).lower(), j.get("left"), j.get("right"))
+
+    kept = {link(j) for j in old.get("joins") or []} <= {link(j) for j in new.get("joins") or []}  # a join may be
+    same = ng[: len(og)] == og and kept and all(old.get(k) == new.get(k) for k in rest)  # added for the split
+    named = [c for c in added if mentioned(c.split(".")[-1].replace("_", " "), said)]
+    if same and added and named == added:
+        return None
+    by = f'"{mbql.describe(old)}"'
+    if not added or not named:
+        return (
+            f"The user asked for stacked bars. This chart is {by}: "
+            + ("it already splits by what they named, so it draws one series and there is nothing to stack"
+               if any(mentioned(c.split(".")[-1].replace("_", " "), said) for c in og) else
+               "stacking it needs a second split")  # fmt: skip
+            + ". Do not change its data on your own: tell the user, and ASK which split to stack by (for example "
+            "a status or segment column)."
+        )
+    return (
+        f"For stacked bars keep the chart's data exactly ({by}) and only add the split the user named as the last "
+        "group_by; change nothing else."
+    )
 
 
 _QUERY_SCHEMA = {
@@ -162,6 +200,8 @@ _QUERY_SCHEMA = {
         },
         "as": {"type": "string", "description": "With display 'combo': how the first measure is drawn (bar/line/area)."},
         "limit": {"type": "integer", "description": "Show only this many rows (for example 5 for a top 5)."},
+        "then_sort": {"type": "string", "enum": ["asc", "desc"], "description": "With sort by the metric and a "
+                      "limit: keep that top N and show it in this order (a top 10 shown lowest first)."},
         "joins": {
             "type": "array",
             "description": "Other tables to bring in (left join, at most 3), e.g. the customer's name for "

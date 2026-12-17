@@ -112,14 +112,14 @@ re-tested in the app the way it was found).
 | BUG-09 | Splitting a dashboard without tabs into two named tabs fails with a false statement | Medium | Open | | |
 | BUG-10 | A preview opens on the first tab, not on the tab with the change | Low–Medium | Open | | |
 | BUG-11 | "Stacked" bar charts are built side by side | Medium | Open | | |
-| BUG-12 | A follow-up correction changes the wrong (existing) chart | High | Open | | |
+| BUG-12 | A follow-up correction changes the wrong (existing) chart | High | **Verified** | With a new chart waiting in the preview, a correction ("those bars …") goes to that new chart; changing an existing chart the user did not name is refused; new charts take `stacked` | tests; live on First Sales Dashboard: "I wanted them side by side" and the QA wording "I wanted them stacked" both re-made the new chart, existing charts untouched |
 | BUG-13 | A pending new chart is dropped by the next, unrelated proposal | Medium | Open | | |
-| BUG-14 | An unsupported request is answered with a different change | High | Open | | |
+| BUG-14 | An unsupported request is answered with a different change | High | **Verified** | Stacking is now a tool option (`stacked`); a stack request may only produce stacking, or a data change adding only the split the user named; one series → honest "nothing to stack" | tests + 1 eval case; live: 2 one-series charts honestly refused; "stack … by order status" → stacked bars, setting checked in Metabase |
 | BUG-15 | Misleading capability answer ("Yes, stacked bars are possible") with an offer to delete a chart | Medium | Open | | |
 | BUG-16 | New charts asked for "at the top" are added at the bottom | Medium | Open | | |
 | BUG-17 | Moving charts "to the top" stacks them in one column / never in the asked order | Medium | Open | | |
-| BUG-18 | New dashboard silently replaces asked-for measures with unrelated charts | High | Open | | |
-| BUG-19 | The assistant says data does not exist when it does | High | Open | | |
+| BUG-18 | New dashboard silently replaces asked-for measures with unrelated charts | High | **Verified** | Charts a request lists are the only ones built, and each listed title must describe its data; a "yes" keeps the user's list; the same chart twice is refused; a new-dashboard request never changes the open dashboard; what was left out is said | tests + 1 eval case; live: QA T35 prompt → no fake charts, says which need date calculations and asks |
+| BUG-19 | The assistant says data does not exist when it does | High | **Verified** | A reply saying data is missing is checked against the columns: if columns matching the user's words exist, the AI is told them and answers again | tests + 1 eval case; live: QA T36 prompt → names order_delivered_customer_date and order_estimated_delivery_date |
 | BUG-20 | "only show 2017" becomes "this year" | High | **Verified** | One period reader for every date: a named year/month/quarter/date range becomes exactly that range; a change using a different period than the user named is refused | period tests, 2 eval cases; live chat: "only show 2017" → is in 2017, "only the year 2018" → is in 2018 |
 | BUG-21 | Dashboard picker still lists a dashboard after its creation was undone | Low | Open | | |
 | BUG-22 | The undo for "new dashboard" is not on that dashboard's History | Low | Open | | |
@@ -143,7 +143,7 @@ re-tested in the app the way it was found).
 | BUG-40 | Layout sizes worked out wrong | Medium | Open | | |
 | BUG-41 | An idea card offers a change the assistant then refuses | Low | Open | | |
 | BUG-42 | A two-measure chart is built with only one measure, under a title naming both | High | **Verified** | A chart can hold up to 3 measures (`more`), drawn as bars/lines in a combo chart; one measure under a title or "in one chart" request naming two is refused; a join that repeats rows (orders → payments) may not count or sum them; "distinct" of an amount is refused | 17 tests, 3 eval cases; live chat on Second Sales Dashboard: both QA wordings built with both measures; Metabase numbers = database |
-| BUG-43 | "Sort lowest first" turns a Top 10 into a bottom 10 | High | Open | | |
+| BUG-43 | "Sort lowest first" turns a Top 10 into a bottom 10 | High | **Verified** | Kept the top N: `then_sort` re-orders a top N in a second query step; flipping a top N to ascending is refused unless the user asked for the smallest; SQL the same (sort outside the old query) | tests + 2 eval cases; live: "Top 10 customer cities in ascending order" → same 10 cities, smallest first (Metabase = database); SQL chart wrapped in an outer ORDER BY |
 | BUG-44 | The model's internal instructions shown to the user | Low | Open | | |
 | BUG-45 | "None" shown as a value | Low | Open | | |
 | BUG-46 | "I cannot create a brand new dashboard" when the request also has tabs and a filter | Medium | Open | | |
@@ -1264,6 +1264,28 @@ Before committing, each fix was re-tested by chat, the way it was found. All pre
 - `… shows only 2017 by default` → "Default: 2017". Checked in Metabase: with that default, "Order Count by Order
   Status" returns 45,101 orders, the database's 2017 count. **Pass.**
 - Still open, seen again: the filter connects to 2 of 13 charts (BUG-37).
+
+### L6. The last High bugs (live chat, as admin)
+- **BUG-43:** `show Top 10 customer cities in ascending order` → "top 10, shown lowest first". Run in Metabase: the
+  10 biggest cities (São Paulo 15,540 … São Bernardo do Campo 938), smallest first, the same as the database.
+  `sort Top 10 categories by revenue from smallest to largest` (SQL) → the old query wrapped, `ORDER BY revenue
+  ASC` outside it. **Pass.**
+- **BUG-14:** `make the Order Count by Order Status bars stacked by status` and `make Total Revenue by Payment Type
+  stacked` → "one series, nothing to stack; split by …?". `stack Total Revenue by Payment Type by order status` →
+  stacked bars (`stackable.stack_type: stacked`, runs in Metabase). The first try was refused by my own rule
+  (it counted the needed join as a change); fixed and re-run. **Pass.**
+- **BUG-12:** new chart "Customers by City and Segment" left open, then `those bars are stacked …, I wanted them side
+  by side` and the QA wording `those bars are side by side, I wanted them stacked on top of each other` → the new
+  chart re-made each time; "Customers by City" untouched. **Pass.**
+- **BUG-18:** the QA T35 prompt. Runs 1–3 failed in new ways, each fixed:
+  - The asked titles were kept over other data ("Orders delivered late vs on time" was a count by status). Fixed: a listed title must describe its data.
+  - The "yes" that followed built the same wrong charts. Fixed: a yes keeps the user's own list.
+  - One SQL chart was put on the open dashboard instead of a new one. Fixed: a new-dashboard request never changes the open one.
+
+  Runs 4–5: no fake charts. It says late vs on time and the delivery-days charts need date calculations, and
+  asks before building the rest. **Pass.**
+- **BUG-19:** the QA T36 prompt → "kaggle.orders has order_delivered_customer_date and
+  order_estimated_delivery_date". **Pass.**
 
 ---
 

@@ -192,6 +192,30 @@ def list_table_sum(ctx: Context, dashboard_id: int, base: JsonDict, spec: JsonDi
     )
 
 
+# BUG-43: "sort the Top 10 lowest first" kept limit 10 and sorted ascending: the 10 SMALLEST, under "Top 10"
+_PICK_SMALLEST = re.compile(
+    r"\bbottom\b|\b(lowest|smallest|least|fewest|worst|weakest)\b(?!\s+(first|to|on top|at the top)\b)", re.I
+)
+
+
+def top_n_flip(said: str, old: JsonDict | None, new: JsonDict, title: str) -> str | None:
+    """A top N (sort by the metric, highest first, with a limit) turned into a bottom N, when the user only asked
+    for the order. The rows themselves would change; then_sort keeps the top N and only re-orders them."""
+    s = new.get("sort") or {}
+    if not (s.get("by") == "metric" and s.get("direction") == "asc" and new.get("limit")) or _PICK_SMALLEST.search(said):
+        return None
+    was = (old or {}).get("sort") or {}
+    was_top = was.get("by") == "metric" and was.get("direction") == "desc" and (old or {}).get("limit")
+    if not was_top and not re.search(r"\btop\b", f"{title} {said}", re.I):
+        return None
+    n = new["limit"]
+    return (
+        f"Sorting by the metric lowest first with limit {n} picks the {n} SMALLEST, not the top {n}. The user asked "
+        f"only for the order: keep sort desc and limit {n}, and add then_sort \"asc\" (the top {n}, shown lowest "
+        "first). Only if they asked for the smallest/bottom ones is a bottom N right."
+    )
+
+
 def every_measure_sum(ctx: Context, dashboard_id: int, base: JsonDict, spec: JsonDict, title: str) -> str | None:
     """list_table_sum for each measure of the chart (a second measure is checked like the first)."""
     for x in mbql.measures(spec) or [{"metric": spec.get("metric"), "column": spec.get("column")}]:
@@ -962,6 +986,10 @@ def _chart_spec(ctx: Context, dashboard_id: int, item: Any) -> JsonDict | str:
     display = str(item.get("display") or "bar").lower()
     if display not in ALLOWED_DISPLAY:
         return f"Unknown chart type '{display}'. Use one of: {', '.join(ALLOWED_DISPLAY)}."
+    if item.get("stacked") not in (None, "", "none", False):
+        if display not in ("bar", "area", "row"):
+            return f'"{title}": only bar, row and area charts can be stacked, not a {display} chart.'
+        item = dict(item, query=dict(item.get("query") or {}, stacked=item["stacked"]))
     twin = _twin_in_use(ctx, dashboard_id, t)
     if twin:
         return f'"{title}": {twin}'
@@ -971,7 +999,8 @@ def _chart_spec(ctx: Context, dashboard_id: int, item: Any) -> JsonDict | str:
     except mbql.QueryError as e:
         return f'"{title}": {e}'
     wrong = (
-        missing_measure(ctx, spec, title, [str(c.get("name")) for c in ctx.charts_on(dashboard_id).values()])
+        top_n_flip(ctx.said, None, spec, title)
+        or missing_measure(ctx, spec, title, [str(c.get("name")) for c in ctx.charts_on(dashboard_id).values()])
         or every_measure_sum(ctx, dashboard_id, t, spec, title)
         or chart_period_error(ctx, spec)
     )
@@ -989,11 +1018,13 @@ def _chart_spec(ctx: Context, dashboard_id: int, item: Any) -> JsonDict | str:
 def propose_new_chart(
     ctx: Context, dashboard_id: int | None = None, title: str | None = None, display: str | None = None,
     table: str | None = None, query: JsonDict | None = None, explain: str | None = None, tab: str | None = None,
+    stacked: str | None = None,
 ) -> ToolResult:  # fmt: skip
     dash = _owned(ctx, dashboard_id)
     if dash is None or dashboard_id is None:
         return {"error": "The user does not have access to that dashboard."}
-    spec = _chart_spec(ctx, dashboard_id, {"title": title, "display": display, "table": table, "query": query})
+    spec = _chart_spec(ctx, dashboard_id, {"title": title, "display": display, "table": table, "query": query,
+                                           "stacked": stacked})  # fmt: skip
     if isinstance(spec, str):
         return {"error": spec}
     tab = str(tab or "").strip()[:100] or None  # may be a tab added earlier in the same message: checked on preview
@@ -1026,6 +1057,11 @@ def propose_new_dashboard(
         spec = _chart_spec(ctx, dashboard_id, item)
         if isinstance(spec, str):
             return {"error": spec}
+        twin = next((x for x in specs if (x["table_id"], x["display"], x["words"]) == (spec["table_id"],
+                     spec["display"], spec["words"])), None)  # fmt: skip
+        if twin:  # QA T35: "Orders by Status" and "Orders by Status 2", the same chart twice
+            return {"error": f'"{twin["title"]}" and "{spec["title"]}" are the same chart twice. Each chart must '
+                             "show something different; leave out what cannot be built and say so."}  # fmt: skip
         specs.append(spec)
     new_filters = []
     for f in filters or []:
@@ -1096,6 +1132,8 @@ _QUERY = {
         },
         "as": {"type": "string", "description": "With display 'combo': how the first measure is drawn (bar/line/area)."},
         "limit": {"type": "integer"},
+        "then_sort": {"type": "string", "enum": ["asc", "desc"], "description": "With sort by the metric and a "
+                      "limit: keep that top N and show it in this order (a top 10 shown lowest first)."},
         "joins": {
             "type": "array",
             "items": {
@@ -1337,6 +1375,8 @@ DECLARATIONS = [
                 "table": {"type": "string"},
                 "query": _QUERY,
                 "explain": {"type": "string", "description": "One short sentence: what the chart shows."},
+                "stacked": {"type": "string", "enum": ["stacked", "100%", "none"],
+                            "description": "Bars of two or more series on top of each other (100% = filled)."},
                 "tab": {
                     "type": "string",
                     "description": "Name of the tab to put the chart on: an existing tab, or one propose_add_tab adds "

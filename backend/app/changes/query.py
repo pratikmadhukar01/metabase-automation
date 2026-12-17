@@ -80,6 +80,8 @@ def _viz(live: JsonDict, spec: JsonDict) -> JsonDict:
                 for n, d in shapes.items():
                     series[n] = dict(series.get(n) or {}, display=d)
                 viz["series_settings"] = series
+        if spec.get("stacked") and live.get("display") in ("bar", "area", "row", "combo"):
+            viz["stackable.stack_type"] = spec["stacked"]
         if live.get("display") == "pie" or "pie.dimension" in viz:
             viz["pie.dimension"], viz["pie.metric"] = dims[0], metrics[0]
     return viz

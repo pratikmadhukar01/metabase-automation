@@ -21,6 +21,7 @@ class Context:
         self.earlier = ""  # the chat before it and recent changes: what "it" can point to
         self.last_ask = ""  # the user's previous message ("rename the tabs" -> "the first two")
         self.last_reply = ""  # the assistant's previous message (what a "yes" agrees to)
+        self.pending_new: list[str] = []  # titles of new charts waiting in an open preview (BUG-12)
         self.refused_measure = ""  # a measure refused this turn ("revenue"): nothing else may stand in for it
 
     def dashboard(self, dashboard_id: int) -> JsonDict:
@@ -135,6 +136,15 @@ def unclear_chart(ctx: "Context", dashboard_id: int, chart_id: Any) -> str | Non
         return None
     names = ", ".join(f'"{c["name"]}"' for c in list(charts.values())[:8])
     return f"The user did not say which chart they mean. Do not guess: ask them which one ({names})."
+
+
+# "make the chart stacked", "those bars, I wanted them stacked": bars on top of each other (not "stack the charts")
+_STACK_WORD = re.compile(r"\bstack(ed|ing)?\b|\bon top of (each|one) other\b", re.I)
+_LAYOUT_THINGS = re.compile(r"\b(charts|tiles|cards|graphs|vertically|below|underneath|layout)\b", re.I)
+
+
+def asks_bar_stack(text: str) -> bool:
+    return bool(_STACK_WORD.search(text or "")) and not _LAYOUT_THINGS.search(text or "")
 
 
 _TAB_OR_FILTER = re.compile(r"\b(tabs?|filters?)\b", re.I)

@@ -41,6 +41,8 @@ def viz_for(display: str, spec: JsonDict) -> JsonDict:
         shapes = mbql.series_shapes(spec)
         if shapes and display == "combo":  # each measure drawn as asked (bars + a line)
             out["series_settings"] = {n: {"display": d} for n, d in shapes.items()}
+        if spec.get("stacked") and display in ("bar", "area", "row", "combo"):
+            out["stackable.stack_type"] = spec["stacked"]
         return out
     return {}
 

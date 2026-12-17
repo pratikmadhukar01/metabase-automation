@@ -12,7 +12,9 @@ Instead both sides use a SIMPLE description of the query:
       "limit": 5,                             or null
       "joins": [{"table": "customers", "left": "customer_id", "right": "id"}]     optional, up to 3
       "more": [{"metric": "sum", "column": "amount", "as": "line"}]   optional: up to 2 more measures in the same
-    }                                         chart (sort "metric" = the first); "as" (bar/line/area) draws a combo
+                                              chart (sort "metric" = the first); "as" (bar/line/area) draws a combo
+      "then_sort": "asc"                      optional, with sort by metric + limit: the top N picked, then shown
+    }                                         in this order (a top 10 shown smallest first; a second query stage)
 
 measures(spec) lists every measure, the first one included.
 
@@ -104,10 +106,26 @@ def table_of(card: JsonDict) -> int | None:
 
 
 def _stage(q: JsonDict) -> JsonDict | None:
+    """The query's one real stage. A second stage that only re-sorts the rows (then_sort) is allowed."""
     stages = q.get("stages")
-    if isinstance(stages, list) and len(stages) == 1 and stages[0].get("lib/type") == "mbql.stage/mbql":
+    if not isinstance(stages, list) or not stages or stages[0].get("lib/type") != "mbql.stage/mbql":
+        return None
+    if len(stages) == 1 or (len(stages) == 2 and _resort(stages[1]) is not None):
         return stages[0]
     return None
+
+
+def _resort(st: Any) -> tuple[str, str] | None:
+    """(direction, column) of a stage that only sorts the rows of the stage before it, else None."""
+    if not isinstance(st, dict) or set(st) - {"lib/type", "order-by", "lib/stage-metadata"}:
+        return None
+    order = st.get("order-by") or []
+    if len(order) != 1 or not isinstance(order[0], list) or len(order[0]) != 3:
+        return None
+    direction, ref = order[0][0], order[0][2]
+    if direction not in ("asc", "desc") or not (isinstance(ref, list) and ref[0] == "field" and isinstance(ref[2], str)):
+        return None
+    return direction, ref[2]
 
 
 # ---------------------------------------------------------------- MBQL -> description
@@ -116,6 +134,7 @@ def read(dataset_query: JsonDict, fields: list[JsonDict], lookup: Lookup | None 
     st = _stage(dataset_query)
     if st is None or set(st) - _STAGE_KEYS:
         return None
+    resort = _resort(dataset_query["stages"][1]) if len(dataset_query["stages"]) == 2 else None
     by_id: dict[Any, str] = {(None, f["id"]): f["name"] for f in fields}
     try:
         joins = _read_joins(st.get("joins") or [], by_id, lookup)
@@ -160,6 +179,11 @@ def read(dataset_query: JsonDict, fields: list[JsonDict], lookup: Lookup | None 
         return None
     if spec["metric"] == "rows" and spec["group_by"]:
         return None
+    if resort is not None:
+        first = result_columns(spec)[1][:1]
+        if not (spec["sort"] and spec["sort"]["by"] == "metric" and spec["limit"] and first == [resort[1]]):
+            return None
+        spec["then_sort"] = resort[0]
     return spec
 
 
@@ -268,6 +292,12 @@ def check(spec: Any, fields: list[JsonDict], lookup: Lookup | None = None, table
         out["column"] = f["name"]
     if spec.get("as") not in (None, ""):
         out["as"] = _shape(spec.get("as"))
+    if spec.get("stacked") not in (None, "", False, "none"):
+        stack = {"stacked": "stacked", "true": "stacked", "100%": "normalized", "normalized": "normalized"}.get(
+            str(spec["stacked"]).strip().lower())
+        if stack is None:
+            raise QueryError("stacked must be stacked, 100% or none.")
+        out["stacked"] = stack
     more = spec.get("more") or []
     more = more if isinstance(more, list) else [more]
     if more and metric == "rows":
@@ -339,9 +369,23 @@ def check(spec: Any, fields: list[JsonDict], lookup: Lookup | None = None, table
         if not 1 <= limit <= MAX_LIMIT:
             raise QueryError(f"limit must be between 1 and {MAX_LIMIT}.")
         out["limit"] = limit
+    then = str(spec.get("then_sort") or "").strip().lower()
+    if then:
+        then = {"ascending": "asc", "descending": "desc", "lowest first": "asc", "highest first": "desc"}.get(then, then)
+        if then not in ("asc", "desc"):
+            raise QueryError("then_sort must be asc or desc.")
+        if not (out["sort"] and out["sort"]["by"] == "metric" and out["limit"]):
+            raise QueryError("then_sort only re-orders a top N: it needs sort by the metric and a limit.")
+        if then != out["sort"]["direction"]:
+            out["then_sort"] = then
     if joins:
         out["joins"] = joins
         _repeated_rows(out, by_name)
+    if out.get("stacked") and len(measures(out)) < 2 and len(out["group_by"]) < 2:
+        raise QueryError(
+            "stacked needs two or more series: a second group_by (for example the segment) or a second measure. "
+            "With one series there is nothing to stack."
+        )
     return out
 
 
@@ -604,7 +648,14 @@ def build(
         stage["order-by"] = [[s["direction"], _opts(), target]]
     if spec["limit"]:
         stage["limit"] = spec["limit"]
-    return {"lib/type": "mbql/query", "database": database_id, "stages": [stage]}
+    stages = [stage]
+    if spec.get("then_sort"):  # the top N picked above, shown in the other order
+        first = measures(spec)[0]
+        kind = "type/Integer" if first["metric"] in ("count", "distinct") else (
+            "type/Float" if first["metric"] == "avg" else by_name[first["column"]].get("base_type") or "type/Float")
+        ref = ["field", {"lib/uuid": str(uuid.uuid4()), "base-type": kind}, result_columns(spec)[1][0]]
+        stages.append({"lib/type": "mbql.stage/mbql", "order-by": [[spec["then_sort"], _opts(), ref]]})
+    return {"lib/type": "mbql/query", "database": database_id, "stages": stages}
 
 
 def _filter(flt: JsonDict, f: JsonDict) -> list[Any]:
@@ -641,6 +692,8 @@ def describe(spec: JsonDict) -> str:
     s, limit = spec.get("sort"), spec.get("limit")
     if s and limit and s["by"] == "metric":
         text += f", {'top' if s['direction'] == 'desc' else 'bottom'} {limit}"
+        if spec.get("then_sort"):
+            text += f", shown {'lowest' if spec['then_sort'] == 'asc' else 'highest'} first"
     else:
         if s:
             target = "the " + ("metric" if s["by"] == "metric" else s["by"])
@@ -649,6 +702,8 @@ def describe(spec: JsonDict) -> str:
             text += f", first {limit} rows"
     for j in spec.get("joins") or []:
         text += f", joining {j['table']} on {j['left']} = {j['alias']}.{j['right']}"
+    if spec.get("stacked"):
+        text += ", bars stacked" + (" to 100%" if spec["stacked"] == "normalized" else "")
     return text
 
 

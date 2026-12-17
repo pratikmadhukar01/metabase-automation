@@ -19,8 +19,9 @@ from functools import partial
 from typing import Any, Protocol
 
 from app.ai import contexts, llm, tools
+from app.ai.tools import tables
 from app.ai.llm import ModelBusy, ModelQuota, ModelTimeout, ModelUnavailable, classify  # noqa: F401  (used by others)
-from app.ai.tools.context import agrees
+from app.ai.tools.context import agrees, asks_bar_stack, mentioned
 from app.core import pricing, tracing
 from app.core.types import JsonDict
 from app.integrations import metabase as m
@@ -184,6 +185,166 @@ def off_plan(call: str, args: JsonDict, plan: list[str], said: str) -> str | Non
     )
 
 
+# ---------------------------------------------------------------- the charts a request lists (BUG-18)
+_GENERIC = {"order", "count", "numbe", "total", "avera", "sum", "chart", "value", "amoun", "graph", "breakdown"}
+
+
+def _stems(text: str) -> set[str]:
+    """Word stems ("deliveries", "delivered", "delivery" -> "deliv"), without filler words."""
+    return {w[:5] if len(w) > 5 else w.rstrip("s") for w in re.findall(r"[a-z0-9]+", text.lower())
+            if w not in _PLAIN and w not in {"vs", "per", "on", "in", "for", "with", "show", "showing", "chart"}}  # fmt: skip
+
+
+def listed_items(said: str) -> list[str]:
+    """What a request lists after a colon ("a dashboard about delivery: late vs on time, average delivery days per
+    state, and review score vs late delivery"), or as lines. [] when it lists fewer than two things."""
+    lines = [ln.strip(" -*•\t") for ln in said.splitlines() if re.match(r"\s*([-*•]|\d+[.)])\s+\S", ln)]
+    if len(lines) >= 2:
+        return lines
+    inside = re.findall(r"\(([^()]*,[^()]*)\)", said)  # "... (late vs on time, delivery days per state, ...)"
+    if ":" not in said and not inside:
+        return []
+    tail = said.split(":", 1)[1] if ":" in said else inside[-1]
+    items = [re.sub(r"^\s*(and|&)\s+", "", x).strip(" .") for x in re.split(r"[,;]", tail)]
+    items = [x for x in items if len(_stems(x)) >= 2]
+    return items if len(items) >= 2 else []
+
+
+_VERSUS = re.compile(r"\b(?:vs\.?|versus|against|compared (?:to|with))\b", re.I)
+
+
+def _covers(title: str, item: str) -> bool:
+    mine, want = _stems(title), _stems(item) - _GENERIC
+    if not want:  # "orders", "count": the measure itself
+        return bool(mine & _stems(item))
+    return len(mine & want) * 2 >= len(want)
+
+
+def matches_item(title: str, items: list[str]) -> bool:
+    """A chart title is one of the listed items: it covers at least half of the item's own words (not "orders",
+    "count"), and both sides of a comparison ("review score vs late delivery" is not "Review Scores")."""
+    return any(_covers(title, i) and all(_covers(title, side) for side in _VERSUS.split(i) if _stems(side)) for i in items)
+
+
+# words for the same thing in a request and in a chart's data ("revenue" is a sum of amount; "monthly" a date unit)
+_SAME_THING = [
+    ({"reven", "sales", "sale", "turno", "incom", "earni", "amoun", "price", "value", "payme", "spend", "gmv"}, "$money"),
+    ({"trend", "daily", "weekl", "month", "quart", "year", "yearl", "date", "creat", "times", "purch"}, "$time"),
+    ({"avg"}, "avera"), ({"distinct"}, "numbe"),
+]
+
+
+def _concepts(stems: set[str]) -> set[str]:
+    """Each word as the thing it means: "revenue" and "amount" are both money."""
+    return {next((c for words, c in _SAME_THING if w in words), w) for w in stems}
+
+
+def _data_words(chart: JsonDict) -> set[str]:
+    """What a chart's data is about: its table, columns, measures, units and filter values."""
+    import json as _json
+
+    return _concepts(_stems(_json.dumps([chart.get("table"), chart.get("query")]).replace("_", " ")))
+
+
+def off_list(call: str, args: JsonDict, items: list[str]) -> str | None:
+    """New charts the request did not list are refused (QA T35: "late vs on time" became "Orders by Status"), and so
+    is a listed title over other data (live re-test: "Orders delivered late vs on time" = a count by status)."""
+    if not items or call not in ("propose_new_chart", "propose_new_dashboard"):
+        return None
+    charts = [args] if call == "propose_new_chart" else [c for c in args.get("charts") or [] if isinstance(c, dict)]
+    for c in charts:
+        title = str(c.get("title") or "")
+        item = next((i for i in items if matches_item(title, [i])), None)
+        if item is None:
+            return (
+                f"The user listed these charts: {'; '.join(items)}. \"{title}\" is none of them. Build only what "
+                "was listed. If one cannot be built (for example it needs a calculation such as one date minus "
+                "another), leave it out and say which one and why in your reply; never put a different chart in its "
+                "place."
+            )
+        have = _data_words(c)
+        sides = [x for x in _VERSUS.split(item) if _stems(x)] or [item]
+        short = [x for x in sides if not _concepts(_stems(x) - _GENERIC) & have and _stems(x) - _GENERIC]
+        want = _concepts(_stems(item) - _GENERIC)
+        if short or (want and len(want & have) * 2 < len(want)):
+            return (
+                f'"{title}" does not show "{item}": its data has nothing for '
+                f'"{(short or [item])[0].strip()}". A title must describe the data under it. Build what the item '
+                "asks, or, if it needs a calculation this chart cannot make (days between two dates; late = delivered "
+                "after the estimated date), leave that chart out and tell the user which and why."
+            )
+    return None
+
+
+# ---------------------------------------------------------------- "that data does not exist" (BUG-19)
+_SAYS_MISSING = re.compile(
+    r"\b(don'?t|do not|doesn'?t|does not|isn'?t|is not|aren'?t|are not|no|not|without|lacks?)\b[^.?!]{0,60}"
+    r"\b(contain|have|has|include|available|exist|stored|columns?|data|fields?|information|dates?|tables?)\b",
+    re.I,
+)
+
+
+def columns_named(tables: list[JsonDict], said: str, reply: str) -> list[str]:
+    """Columns whose words the user used ("delivered date", "estimated date"), when the reply says such data is
+    missing: QA T36 said kaggle.orders had no delivery dates; it has two."""
+    if not _SAYS_MISSING.search(reply or ""):
+        return []
+    want = _stems(said) - _GENERIC - {"id"}
+    found = []
+    for t in tables:
+        for f in t.get("fields") or []:
+            own = _stems(f["name"].replace("_", " ")) - _GENERIC - {"id"}
+            hit = own & want
+            if own and (len(hit) >= 2 or hit == own) and f["name"].lower() not in (reply or "").lower():
+                found.append(f'{t["name"]}.{f["name"]}')
+    return found[:8]
+
+
+_NEW_DASHBOARD = re.compile(r"\b(new|another|separate|second)\s+dashboard\b|\b(create|make|build)\s+(me\s+)?a\s+dashboard\b", re.I)
+STACK_TOOLS = ("propose_chart_format", "propose_query", "propose_new_chart", "propose_new_dashboard")
+_CORRECTION = re.compile(
+    r"\b(it|its|those|these|them|they|that|this|the bars|the new (one|chart)|i wanted|i meant|instead|not what i)\b",
+    re.I,
+)
+
+
+def off_intent(ctx: Any, call: str, args: JsonDict, said: str, charts: list[JsonDict]) -> str | None:
+    """A change of another kind than the one asked for is refused, so nothing is offered in its place.
+    BUG-14: "make the chart stacked" became "values on the chart: shown" (and a data rewrite).
+    BUG-12: with a new chart waiting in the preview, "those bars ..., I wanted them stacked" changed an existing
+    chart the user never named."""
+    if call not in PROPOSERS:
+        return None
+    if asks_bar_stack(said) and (
+        call not in STACK_TOOLS or (call == "propose_chart_format" and args.get("stacked") in (None, ""))
+    ):
+        return (
+            "The user asked for stacked bars. Use propose_chart_format with stacked (or, when they named a split such "
+            "as 'by segment', propose_query adding only that group_by). If it cannot be done, say why; do NOT offer "
+            "a different change in its place."
+        )
+    if _NEW_DASHBOARD.search(said) and call not in ("propose_new_dashboard", "propose_duplicate_dashboard"):
+        return (  # live (BUG-18 re-test): a new SQL chart was put on the open dashboard instead
+            "The user asked for a NEW dashboard; this changes the dashboard that is open. Build the new dashboard "
+            "with propose_new_dashboard from the charts that can be built without SQL, and say which asked-for "
+            "charts need SQL (an admin can add those as SQL charts to a dashboard afterwards). If none can be built, "
+            "say so and ask."
+        )
+    target = args.get("chart_id")
+    if ctx.pending_new and target is not None and call != "propose_new_chart" and _CORRECTION.search(said):
+        named = [c["name"] for c in charts if mentioned(c["name"], said)]
+        if not named:
+            name = next((c["name"] for c in charts if c["id"] == target), "that chart")
+            pending = "; ".join(f'"{t}"' for t in ctx.pending_new)
+            return (
+                f"The user is correcting the new chart in the open preview ({pending}), which is not on the dashboard "
+                f'yet, not "{name}". Propose that new chart again with the correction (propose_new_chart, same title; '
+                "stacked for stacked bars): it replaces the open preview. Never change an existing chart they did not "
+                "name."
+            )
+    return None
+
+
 def offered_names(last_reply: str, said: str, tabs: list[str]) -> dict[str, str]:
     """{tab: name} the assistant's last reply gave existing tabs ("Tab 1 (Customer Insights)"), when the user now
     says yes to it: a yes means those names too."""
@@ -300,6 +461,11 @@ class Agent:
         ctx.last_ask = next((text for role, text in reversed(built.history[:-1]) if role == "user"), "")
         ctx.last_reply = next((text for role, text in reversed(built.history[:-1]) if role == "model"), "")
         ctx.earlier = " ".join(text for _, text in built.history[:-1]) + " " + contexts.recent_block(built.system)
+        ctx.pending_new = [  # new charts waiting in the open preview: what "those bars" may mean (BUG-12)
+            str(p.get("new_title") or p.get("chart_name") or "")
+            for p in service.store.pending_for(user_id, dashboard_id)
+            if p.get("kind") in ("new_chart", "new_dashboard")
+        ]
         usage: dict[str, Any] = {
             "context_version": version,
             "prompt_version": contexts.prompt_version(version),
@@ -343,6 +509,10 @@ class Agent:
         turn = ask(session.first, {"system": built.system, "history": built.history} if traced else None)
         steps: list[JsonDict] = []  # every tool call, for evals and traces
         plan = plan_items(ctx.last_reply, message)  # the plan the user just said yes to (else [])
+        listed = [] if plan else listed_items(message)  # charts the request itself lists (BUG-18)
+        if not listed and not plan and agrees(message):  # a "yes" agrees to the charts the user listed just before
+            earlier = [t for role, t in reversed(built.history[:-1]) if role == "user"][:2]
+            listed = next((found for t in earlier if (found := listed_items(t))), [])
         tab_names = [str(t.get("name")) for t in ctx.dashboard(dashboard_id).get("tabs") or []]
         offered = offered_names(ctx.last_reply, message, tab_names)  # tab names the user just said yes to
         reminded = False  # told Gemini once about offered names it left out
@@ -371,6 +541,13 @@ class Agent:
             missing = missing_from_plan(plan, prepared)
             if missing:  # never left out silently: say which planned charts are not in this preview
                 extra = f"{extra} Not in this preview from the plan: {'; '.join(missing)}.".strip()
+            names = [str(x) for q in prepared for x in (q.get("new_title"), (q.get("args") or {}).get("new_title"),
+                     *(c.get("title") for c in (q.get("args") or {}).get("charts") or [] if isinstance(c, dict)))]  # fmt: skip
+            not_built = [i for i in listed if not any(matches_item(n, [i]) for n in names if n and n != "None")]
+            made_new = any(q.get("kind") in ("new_chart", "new_dashboard") or (q.get("args") or {}).get("is_new_chart")
+                           for q in prepared)  # fmt: skip
+            if not_built and made_new:
+                extra = f"{extra} Not in this preview from what you asked: {'; '.join(not_built)}.".strip()
             unnamed = names_left_out(offered, prepared)
             if unnamed:  # never left out silently either
                 extra = (
@@ -404,7 +581,21 @@ class Agent:
 
         failed_once = lambda: any(st.get("error") for st in steps)  # noqa: E731
 
+        rechecked = False  # told once that the data it called missing is there
+
         for step in range(MAX_STEPS):
+            if not turn.calls and not prepared and not rechecked and step < MAX_STEPS - 1 and hasattr(session, "say"):
+                found = columns_named(tables.table_list(ctx, dashboard_id), message, turn.text or "")
+                if found:  # never "that data does not exist" when it does: one more look, with the columns
+                    rechecked = True
+                    note = (
+                        "NOTE FROM THE APP (not the user): your answer says some data is not there, but these columns "
+                        f"exist: {', '.join(found)}. Look again (get_tables with those tables) and answer the user "
+                        "with what is really possible; never say data is missing without checking."
+                    )
+                    steps.append({"tool": "recheck_data", "args": {"columns": found}, "error": None})
+                    turn = ask(partial(session.say, note), note if traced else None)
+                    continue
             if not turn.calls:
                 if prepared:  # Gemini finished (perhaps asking about one part): preview what it did prepare
                     try:
@@ -431,7 +622,11 @@ class Agent:
                            or (tools.wrong_kind(ctx, dashboard_id, args)
                                if call["name"] in ("propose_change", "propose_layout") else None)
                            ) if call["name"] in PROPOSERS and "chart_id" in args else None  # fmt: skip
-                unclear = unclear or off_plan(call["name"], args, plan, message)
+                unclear = unclear or off_plan(call["name"], args, plan, message) or off_list(
+                    call["name"], args, listed
+                ) or off_intent(
+                    ctx, call["name"], args, message, charts
+                )
                 with tracing.span(
                     call["name"], tracing.TOOL, {"tool.name": call["name"], "input.value": args if traced else None}
                 ) as ts:

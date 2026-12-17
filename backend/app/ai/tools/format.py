@@ -337,9 +337,9 @@ def propose_chart_format(
     currency: str | None = None, decimals: Any = None, unit: str | None = None, color: str | None = None,
     show_values: Any = None, x_axis_title: str | None = None, y_axis_title: str | None = None,
     goal_value: Any = None, goal_label: str | None = None, remove_goal: Any = None, colors: list[Any] | None = None,
-    x_axis_case: str | None = None, y_axis_case: str | None = None,
+    x_axis_case: str | None = None, y_axis_case: str | None = None, stacked: str | None = None,
 ) -> ToolResult:  # fmt: skip
-    """Number format, colour, values on the chart, axis titles and goal line of ONE chart."""
+    """Number format, colour, values on the chart, axis titles, goal line and stacking of ONE chart."""
     card = _chart(ctx, chart_id)
     if isinstance(card, str):
         return {"error": card}
@@ -417,6 +417,12 @@ def propose_chart_format(
             )
         )
 
+    if stacked not in (None, ""):
+        asked = True
+        problem = _stack_ops(card, display, vs, seen_vs, cols, measures, str(stacked), ops, lines)
+        if problem:
+            return {"error": problem}
+
     shown = (
         axis_titles(seen) if any(x is not None for x in (x_axis_title, y_axis_title, x_axis_case, y_axis_case)) else {}
     )
@@ -482,8 +488,41 @@ def propose_chart_format(
         lines.append(("goal line", f"at {_full(vs['graph.goal_value'], scale_before)}", "same amount, in the new unit"))
 
     if not asked:
-        return {"error": "Say what to change: number_style, decimals, unit, color, show_values, axis titles or a goal."}
+        return {"error": "Say what to change: number_style, decimals, unit, color, show_values, axis titles, a goal or stacked."}
     return _save(ctx, card, ops, lines, warnings)
+
+
+STACK_CHARTS = ("bar", "area", "row")
+STACK_TYPES = {"stacked": "stacked", "stack": "stacked", "on top": "stacked", "100%": "normalized",
+               "percent": "normalized", "normalized": "normalized", "none": None, "side by side": None, "off": None}  # fmt: skip
+STACK_WORDS = {"stacked": "stacked", "normalized": "stacked to 100%", None: "side by side"}
+
+
+def _stack_ops(card: JsonDict, display: Any, vs: JsonDict, seen_vs: JsonDict, cols: list[JsonDict],
+               measures: list[str], stacked: str, ops: list[JsonDict], lines: list[tuple[str, str, str]]) -> str | None:  # fmt: skip
+    """Bars (or areas) stacked on top of each other: possible when the chart draws two or more series, either two
+    measures or a second split. BUG-14: asked to stack, the AI offered "values shown" instead, as stacking was not
+    a tool. A one-series chart has nothing to stack: the data would have to change, so that is the user's call."""
+    want = STACK_TYPES.get(stacked.strip().lower(), "?")
+    if want == "?":
+        return "stacked must be stacked, 100% or none."
+    if display not in STACK_CHARTS:
+        return f"Only bar, row and area charts can be stacked, not a {display} chart. Say so; another type is the user's call."
+    dims = [n for n in (seen_vs.get("graph.dimensions") or vs.get("graph.dimensions") or []) if n]
+    if not dims:
+        dims = [c["name"] for c in cols if c["name"] not in measures]
+    if len(measures) < 2 and len(dims) < 2:
+        return (
+            f'"{card.get("name")}" draws one series ({", ".join(measures) or "one measure"} by {", ".join(dims) or "one column"}), '
+            "so there is nothing to stack. Stacking needs a second split (for example by segment or status) or a "
+            "second measure, which changes the chart's data: tell the user and ASK which split they want before "
+            "proposing it. Never offer a different change in its place."
+        )
+    now = vs.get("stackable.stack_type")
+    if now != want:
+        ops.append(op(vs, ["stackable.stack_type"], want) if want else op(vs, ["stackable.stack_type"]))
+    lines.append(("bars", STACK_WORDS.get(now, "side by side"), STACK_WORDS[want]))
+    return None
 
 
 SERIES_CHARTS = ("bar", "line", "area", "combo", "row", "scatter")  # a colour per series (a measure, or a split value)
@@ -1016,6 +1055,12 @@ DECLARATIONS = [
                     },
                 },
                 "show_values": {"type": "boolean", "description": "Print each value on the bars or line."},
+                "stacked": {
+                    "type": "string",
+                    "enum": ["stacked", "100%", "none"],
+                    "description": "Bars or areas of several series stacked on each other (100% = each bar "
+                    "fills to 100%), or none = side by side.",
+                },
                 "x_axis_title": {"type": "string", "description": 'The new title the user gave. "" hides it.'},
                 "y_axis_title": {"type": "string", "description": 'The new title the user gave. "" hides it.'},
                 "x_axis_case": {

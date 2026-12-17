@@ -1,5 +1,6 @@
 """Gemini tools: read a chart's SQL and the tables it may use, propose new SQL."""
 
+import re
 import uuid
 from typing import Any
 
@@ -15,6 +16,27 @@ QB_NEW_CHART = (
     "This chart is built with the query builder, so a new chart with its own SQL cannot be based on it. "
     "Pick a SQL chart instead, or change this chart's data with propose_query."
 )
+
+
+_LAST_ORDER = re.compile(r"\border\s+by\s+(.+?)(?:\s+(asc|desc))?(?:\s+nulls\s+\w+)?\s+limit\s+(\d+)\s*;?\s*$", re.I | re.S)
+
+
+def sql_top_n_flip(said: str, old: str, new: str, title: str) -> str | None:
+    """BUG-43 in SQL (QA T160): "sort the Top 10 categories smallest to largest" became ORDER BY revenue ASC
+    LIMIT 10, the 10 smallest. The top 10 are kept by sorting the old query's rows in an outer SELECT."""
+    from app.ai.tools.build import _PICK_SMALLEST
+
+    a, b = _LAST_ORDER.search(old or ""), _LAST_ORDER.search(new or "")
+    if not (a and b) or _PICK_SMALLEST.search(said) or a.group(3) != b.group(3):
+        return None
+    if (a.group(2) or "asc").lower() != "desc" or (b.group(2) or "asc").lower() != "asc":
+        return None
+    n, by = b.group(3), b.group(1).strip()
+    return (
+        f"ORDER BY {by} ASC LIMIT {n} picks the {n} SMALLEST, not the top {n}. The user asked only for the order: "
+        f"keep the old query as it is and sort its rows outside it: SELECT * FROM (<the old query>) AS top_rows "
+        f"ORDER BY {by.split('.')[-1]} ASC. Only if they asked for the smallest/bottom ones is LIMIT on ASC right."
+    )
 
 
 def engine_of(database_id: int | None) -> str:
@@ -93,7 +115,10 @@ def propose_sql(ctx: Context, chart_id: int, new_sql: str | None, explain: str |
         return {"error": "That is the same SQL the chart already has."}
     db = database_of(card)
     allowed, err = sql_rules(ctx, db)
-    err = err or sqlcheck.check(new_sql, old, allowed, engine_of(db)) or _sql_twin(ctx, dashboard_id, db, new_sql)
+    err = (
+        err or sqlcheck.check(new_sql, old, allowed, engine_of(db)) or _sql_twin(ctx, dashboard_id, db, new_sql)
+        or sql_top_n_flip(ctx.said, old, new_sql, str(card.get("name") or ""))
+    )
     if err:
         return {"error": err}
     pid = uuid.uuid4().hex[:8]

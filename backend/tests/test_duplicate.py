@@ -88,12 +88,15 @@ def test_duplicate_dashboard_preview_approve_and_undo(svc, mb, alice, bob):
     nd = d["draft_id"]
     assert d["kind"] == "duplicate_dashboard" and nd in mb.dashboards and mb.dashboards[nd]["name"] == "Sales (my copy)"
     assert set(mb.card_ids(nd)).isdisjoint({40, 41})  # its own chart copies
+    names = sorted(mb.cards[c]["name"] for c in mb.card_ids(nd))  # BUG-02: never "Revenue - Duplicate"
+    assert names == sorted(mb.cards[c]["name"] for c in mb.card_ids(4))
     assert [x["id"] for x in svc.dashboards(alice)] == [4]  # not assigned until approved
     assert svc.embed_token(alice, "dashboard", nd)
     out = svc.approve(alice, d["id"])
     assert sorted(x["id"] for x in svc.dashboards(alice)) == sorted([4, nd]) and svc.embed_token(alice, "dashboard", nd)
     expect(403, svc.embed_token, bob, "dashboard", nd)
     assert out["new_dashboard_id"] == nd and nd in mb.dashboards
+    assert [x["id"] for x in svc.history(alice, nd)] == [d["id"]]  # BUG-22: its undo is on its own History too
     copy_cards = set(mb.card_ids(nd))
     svc.undo(alice, d["id"])
     assert nd not in mb.dashboards and not (copy_cards & set(mb.cards))
@@ -147,3 +150,11 @@ def test_gemini_bad_layout_requests_are_refused(svc, store, mb, alice, bob):
     script = [call("propose_layout", chart_id=41, action="explode"), Turn(text="I cannot do that.")]
     out, model = run_agent(svc, store, alice, 4, script, "explode")
     assert out["proposal"] is None and "Unknown layout action" in model.results[0][0]["response"]["error"]
+
+
+def test_a_reopened_preview_knows_it_was_replaced(svc, mb, alice, bob):
+    """BUG-29: a superseded preview was reopened with Approve on offer, then refused."""
+    first = svc.propose_duplicate_dashboard(alice, 4, "One")
+    svc.propose_duplicate_dashboard(alice, 4, "Two")
+    assert svc.proposal(alice, first["id"])["status"] == "superseded"
+    expect(404, svc.proposal, bob, first["id"])

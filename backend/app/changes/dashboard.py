@@ -146,6 +146,26 @@ def _ints(value: Any) -> list[int]:
     return [value] if isinstance(value, int) and not isinstance(value, bool) else []
 
 
+def filter_column(dash: JsonDict, param_id: Any, links: Links | None = None) -> JsonDict | None:
+    """The column a dashboard filter uses, read from a chart it is connected to (None when no chart uses it, or it
+    only feeds SQL variables)."""
+    links = {} if links is None else links
+    for dc in dash.get("dashcards", []):
+        card = dc.get("card") or {}
+        for pm in dc.get("parameter_mappings") or []:
+            if pm.get("parameter_id") != param_id:
+                continue
+            target = pm.get("target") or []
+            ref = target[1] if len(target) > 1 and isinstance(target[1], list) else []
+            if len(ref) < 2 or ref[0] != "field" or not isinstance(ref[1], int):
+                continue
+            for table_id, fields in _columns_of(card, links).items():
+                field = next((f for f in fields if f.get("id") == ref[1]), None)
+                if field is not None:
+                    return column_info(field, table_id)
+    return None
+
+
 def linkable(dash: JsonDict, column: JsonDict, why: bool = False) -> tuple[list[str], list[str]]:
     """(names of charts a filter on this column can reach, names of charts it cannot; with why=True each with its
     reason, "Top sellers (a SQL chart without a {{state}} variable)")."""

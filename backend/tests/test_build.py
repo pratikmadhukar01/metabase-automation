@@ -1099,3 +1099,28 @@ def test_the_same_new_tab_proposed_twice_keeps_the_last(svc, store, mb, alice):
     res, _ = run_agent(svc, store, alice, 4, [Turn(calls=[one, two]), Turn(text="ok")], "call them Cities and Overview")
     p = res["proposal"]
     assert p and p["kind"] == "dashboard_edit" and p["edit"]["first_tab"] == "Overview"
+
+
+def test_a_preview_opens_on_the_tab_with_the_change(svc, mb, alice):
+    """BUG-10: the embed opens the first tab; a change on Tab 2 showed an unchanged Tab 1 as "After"."""
+    _split_tabs(mb)
+    p = build(svc, alice, "propose_layout", chart_id=50, action="taller")
+    first = min(mb.dashboards[p["draft_id"]]["tabs"], key=lambda t: t["position"])
+    assert first["name"] == "Tab 2" and any('opens on the "Tab 2" tab' in w for w in p["warnings"])
+    assert [t["name"] for t in sorted(mb.dashboards[4]["tabs"], key=lambda t: t["position"])] == ["Tab 1", "Tab 2"]
+    svc.approve(alice, p["id"])  # the live order never changes
+    assert [t["name"] for t in sorted(mb.dashboards[4]["tabs"], key=lambda t: t["position"])] == ["Tab 1", "Tab 2"]
+    q = build(svc, alice, "propose_layout", chart_id=41, action="taller")  # on the first tab: nothing to say
+    assert not any("opens on" in w for w in q.get("warnings") or [])
+
+
+def test_chart_ids_inside_a_deep_copys_settings_are_not_a_change():
+    """BUG-10 live: Metabase keeps "card:1193" inside a dashcard's settings; a deep copy says "card:3301"."""
+    from app.changes.drafts import _looks
+
+    def dash(card_id):
+        vs = {"visualization": {"columnValuesMapping": {"C": [{"sourceId": f"card:{card_id}"}]}}}
+        return {"tabs": [{"id": 1, "name": "A", "position": 0}],
+                "dashcards": [{"dashboard_tab_id": 1, "card": {"name": "X"}, "visualization_settings": vs}]}  # fmt: skip
+
+    assert _looks(dash(1193)) == _looks(dash(3301))

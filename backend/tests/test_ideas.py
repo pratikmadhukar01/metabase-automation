@@ -48,15 +48,30 @@ def test_chart_type_tips():
     assert ideas.tips(d, {})[0]["prompt"] == 'Change "Chart 1" to a line chart'
 
 
-def test_filter_tips():
+def test_filter_tips(monkeypatch):
+    from app.integrations import metabase as m
+
+    tables = {"tables": [{"id": 9, "fields": [{"id": 1, "name": "city", "base_type": "type/Text"}]},
+                         {"id": 8, "fields": [{"id": 5, "name": "name", "base_type": "type/Text"}]}]}  # fmt: skip
+    monkeypatch.setattr(m, "db_metadata", lambda db: tables)
+    other = chart(4, "bar", [TEXT, NUM], name="Elsewhere")  # another table: the City filter cannot reach it
+    def stage(table):
+        return {"lib/type": "mbql/query", "database": 2, "stages": [{"lib/type": "mbql.stage/mbql", "source-table": table}]}
+
+    other["card"]["dataset_query"] = stage(8)
     d = dash(
         chart(1, "bar", [TEXT, NUM], filters=["city"]),
         chart(2, "bar", [TEXT, NUM]),
         chart(3, "scalar", [NUM]),
+        other,
         params=["city", "date"],
     )
+    for dc in d["dashcards"]:
+        dc["card"]["database_id"] = 2
+        if dc["card"]["id"] != 4:
+            dc["card"]["dataset_query"] = stage(9)
     found = ideas.tips(d, {})
-    assert keys(found) == ["tip:filter-unused:date", "tip:charts-unfiltered:City:2,3"]
+    assert keys(found) == ["tip:filter-unused:date", "tip:charts-unfiltered:City:2,3"]  # BUG-41: not chart 4
     assert found[1]["title"] == 'Let 2 charts follow the "City" filter'
     assert found[1]["prompt"] == 'Connect the "City" filter to "Chart 2" and "Chart 3"'
 

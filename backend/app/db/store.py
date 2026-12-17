@@ -279,7 +279,14 @@ class Store:
         if limit is not None:
             seen = {r.id for r in rows}
             rows += [r for r in self._all(newest.where(change_proposals.c.status == "applied")) if r.id not in seen]
-        return [_to_proposal(r) for r in rows]
+        out = [_to_proposal(r) for r in rows]
+        made = select(change_proposals).where(  # BUG-22: the change that made this dashboard is undone from it too
+            change_proposals.c.user_id == user_id, change_proposals.c.metabase_dashboard_id != dashboard_id,
+            change_proposals.c.kind.in_(("new_dashboard", "duplicate_dashboard")),
+            change_proposals.c.status.in_(("applied", "undone")),
+        )  # fmt: skip
+        out += [p for p in map(_to_proposal, self._all(made)) if p.get("new_dashboard_id") == dashboard_id]
+        return out
 
     def history_count(self, user_id: int, dashboard_id: int) -> int:
         return len(self._all(select(change_proposals.c.id).where(

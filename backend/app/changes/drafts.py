@@ -1,6 +1,7 @@
 """Preview copies (drafts): which proposals preview on a copied dashboard, and deleting copies again."""
 
 import logging
+import re
 from collections.abc import Iterable
 from typing import Any
 
@@ -95,3 +96,46 @@ def _discard(p: Proposal) -> None:
         p["new_card_id"] = None
     for err in errors:
         log.warning("could not delete preview copies of proposal %s: %s", p.get("id"), err)
+
+
+def _looks(dash: JsonDict) -> list[tuple[str, list[str]]]:
+    """Per tab (in order): its name and what its charts look like, to see which tab a preview changed."""
+    import json
+
+    tabs = sorted(dash.get("tabs") or [], key=lambda t: t.get("position") or 0)
+    out = []
+    for t in tabs:
+        cards = []
+        for dc in dash.get("dashcards") or []:
+            if dc.get("dashboard_tab_id") != t["id"]:
+                continue
+            c = dc.get("card") or {}
+            look = [c.get("name"), c.get("display"), c.get("visualization_settings"), c.get("dataset_query"),
+                    dc.get("visualization_settings"), *(dc.get(k) for k in ("row", "col", "size_x", "size_y"))]  # fmt: skip
+            # a deep copy's charts have new ids, also inside settings ("sourceId": "card:1193"): not a change
+            cards.append(re.sub(r"card:\d+", "card:#", json.dumps(look, sort_keys=True, default=str)))
+        out.append((t.get("name") or "", sorted(cards)))
+    return out
+
+
+def open_on_change(p: Proposal) -> str | None:
+    """The embed always opens a dashboard on its first tab and cannot be told another (BUG-10: the After showed
+    "Overview", where nothing differs). When only later tabs changed, the first changed tab goes first in the preview
+    copy. Returns that tab's name, for the preview to say so; the live dashboard's tab order is never touched."""
+    if not _is_dash_draft(p) or p.get("kind") in ("duplicate_dashboard", "new_dashboard") or not p.get("draft_id"):
+        return None
+    draft = m.get_dashboard(p["draft_id"])
+    after, before = _looks(draft), _looks(m.get_dashboard(p["dashboard_id"]))
+    if len(after) < 2:
+        return None
+    changed = [i for i, (name, cards) in enumerate(after)
+               if i >= len(before) or before[i] != (name, cards)]  # fmt: skip
+    if not changed or changed[0] == 0:
+        return None
+    tabs = sorted(draft["tabs"], key=lambda t: t.get("position") or 0)
+    first = tabs.pop(changed[0])
+    tabs = [dict(t, position=i) for i, t in enumerate([first, *tabs])]
+    from app.changes.layout import build_dashboard_layout_payload
+
+    m.update_dashboard(p["draft_id"], build_dashboard_layout_payload(dict(draft, tabs=tabs), draft["dashcards"]))
+    return first.get("name") or "the changed tab"

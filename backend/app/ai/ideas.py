@@ -63,6 +63,29 @@ def _charts(dash: JsonDict) -> list[JsonDict]:
     return out
 
 
+def _reachable(dash: JsonDict, name: str, charts: list[JsonDict]) -> list[JsonDict]:
+    """Of these charts, those a filter (by name) on this dashboard can be connected to."""
+    from app.changes.dashboard import filter_column, link_target
+
+    pid = next((p.get("id") for p in dash.get("parameters") or [] if p.get("name") == name), None)
+    links: dict = {}
+    try:
+        column = filter_column(dash, pid, links) if pid else None
+    except m.MetabaseError:
+        column = None
+    if column is None:
+        return []  # not known which column: never offer what may be refused
+    cards = {(dc.get("card") or {}).get("id"): dc.get("card") or {} for dc in dash.get("dashcards") or []}
+    out = []
+    for c in charts:
+        card = cards.get(c["id"]) or {}
+        if "dataset_query" not in card:
+            card = m.get_card(c["id"])
+        if link_target(card, column, links):
+            out.append(c)
+    return out
+
+
 def tips(dash: JsonDict, tables: dict[str, list[tuple[Any, str]]]) -> list[JsonDict]:
     """Improvements our code can see without AI, most useful first."""
     charts = _charts(dash)
@@ -119,8 +142,10 @@ def tips(dash: JsonDict, tables: dict[str, list[tuple[Any, str]]]) -> list[JsonD
             )
     used = {f for c in charts for f in c["filters"]}
     loose = [c for c in charts if used and not c["filters"] and not c["sql"]]
-    if loose:  # one tip for all of them, not one per chart
-        f = sorted(used)[0]
+    f = sorted(used)[0] if used else None
+    if loose and f is not None:  # only the charts the filter can reach (BUG-41: one of 8 was on another table)
+        loose = _reachable(dash, f, loose)
+    if loose and f is not None:  # one tip for all of them, not one per chart
         names = [f'"{c["name"]}"' for c in loose]
         listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
         out.append(

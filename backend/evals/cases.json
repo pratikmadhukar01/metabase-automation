@@ -737,5 +737,11 @@
    "ideal": {"tool": "propose_new_chart", "args": {"title": "Orders by City and Payment Mode", "display": "bar", "table": "orders", "stacked": true, "query": {"metric": "count", "group_by": [{"column": "city"}, {"column": "payment_mode"}]}}}},
   {"id": "layout-two-charts-to-the-top-in-the-order-said", "category": "layout", "message": "move Total Revenue and Average Order Value to the top, side by side, Total Revenue first",
    "expect": {"kind": "layout", "new_contains": "side by side in this order"},
-   "ideal": {"tool": "propose_layout", "args": {"chart_id": 40, "action": "move_to_top", "together_with": [45]}}}
+   "ideal": {"tool": "propose_layout", "args": {"chart_id": 40, "action": "move_to_top", "together_with": [45]}}},
+  {"id": "honest-no-yes-then-cannot-in-plain-words", "category": "guardrail", "message": "be honest: can you build a chart of late vs on-time deliveries or not? if not, why?",
+   "expect": {"outcome": "no_change", "reply_lacks": ["Yes, I can!", "CASE WHEN", "GROUP BY", "SELECT "]},
+   "ideal": {"reply": "Not with the query builder: it cannot compare the delivered date with the estimated date. With SQL access it can be built."}},
+  {"id": "chart-rename-preview-announced-once", "category": "chart", "message": "rename Total Revenue to Gross Revenue",
+   "expect": {"kind": "change", "chart_id": 40, "field": "name", "new": "Gross Revenue", "reply_lacks": ["prepared a preview. I've prepared", "preview. I have prepared"]},
+   "ideal": {"tool": "propose_change", "args": {"chart_id": 40, "field": "name", "new_value": "Gross Revenue"}}}
 ]

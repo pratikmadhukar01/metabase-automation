@@ -413,3 +413,41 @@ def test_the_reverse_of_one_named_part():
     assert A.undo_reverse("undo only the rename, keep the orange colour", recent, charts)["args"]["new_value"] == (
         "Orders over Time")  # fmt: skip
     assert A.undo_reverse("undo my last change", recent, charts) is None  # which part: the model asks
+
+
+def test_tool_errors_shown_to_people_drop_the_words_for_the_model():
+    """BUG-44: developer tools showed "... Say so plainly; an admin can give access. Charts built without SQL
+    (propose_new_chart, propose_query) still work." to the user."""
+    from app.ai.plain import for_user
+
+    text = ("Metabase does not let this user write SQL on Sales (their data permissions), so no SQL can be written "
+            "or changed there. A Metabase admin can give access. Say so plainly. Charts built without SQL "
+            "(propose_new_chart, propose_query) still work.")  # fmt: skip
+    out = for_user(text)
+    assert "admin can give access" in out and "propose_" not in out and "Say so" not in out
+    assert for_user("Use propose_query instead.") == "That cannot be done here."
+    pie = "A pie needs a different colour for each slice. Ask which slice gets which colour. Its slices: a, b."
+    assert for_user(pie) == "A pie needs a different colour for each slice. Its slices: a, b."  # live: "Ask which..."
+    assert for_user("Bad value for decimals. Check each argument's type and try again.") == "Bad value for decimals."
+
+
+def test_the_preview_is_announced_once():
+    """BUG-08: the app's "I've prepared a preview" and the model's own one were both shown."""
+    said = "I've prepared a preview of the new title. Compare Before and After, then approve. Should I also add a filter?"
+    assert A.without_claims(said) == "Should I also add a filter?"
+
+
+def test_no_yes_before_a_cannot_and_no_sql_to_a_business_user(svc, store, mb, alice):
+    """BUG-26: "Yes, I can! ... the query builder cannot ... CASE WHEN ..." to "be honest: can you ... or not?"."""
+    said = "be honest: can you build a chart of late vs on-time deliveries or not? if not, why?"
+    assert A.no_false_yes("Yes, I can! But it needs a calculation the builder cannot make.") == (
+        "But it needs a calculation the builder cannot make.")  # fmt: skip
+    assert A.no_false_yes("Yes, I can build it. It shows orders by status.") == (
+        "Yes, I can build it. It shows orders by status.")  # fmt: skip
+    assert A.sql_jargon("You would need CASE WHEN delivered > estimated THEN 'late' END.", said)
+    assert not A.sql_jargon("You would need CASE WHEN delivered > estimated.", "write SQL for late orders")
+    jargon = "Yes, I can! Not with the builder: it needs CASE WHEN delivered_date > estimated_date THEN 'late'."
+    plain = "Yes, I can! Not quite: the builder cannot compare two dates, so late orders cannot be counted yet."
+    res, model = run_agent(svc, store, alice, 4, [Turn(text=jargon), Turn(text=plain)], said)
+    assert res["reply"] == "Not quite: the builder cannot compare two dates, so late orders cannot be counted yet."
+    assert any("plain business words" in str(x) for x in model.results)

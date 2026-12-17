@@ -285,6 +285,23 @@ def column_max(card_id: int, column: str) -> float | None:
     return max(values) if values else None
 
 
+def small_slices(card_id: int, label: str, metric: str, threshold_pct: float) -> set[str]:
+    """The pie slices Metabase groups into "Other": under threshold_pct of the total. Used only inside the app (a
+    colour for such a slice never shows, BUG-33); the numbers are never sent to Gemini."""
+    data = (mb("POST", f"/api/card/{card_id}/query") or {}).get("data") or {}
+    names = [c.get("name") for c in data.get("cols", [])]
+    if label not in names or metric not in names:
+        return set()
+    i, j = names.index(label), names.index(metric)
+    sums: dict[str, float] = {}
+    for r in data.get("rows", []):
+        v = r[j] if len(r) > j else None
+        if r[i] is not None and isinstance(v, (int, float)) and not isinstance(v, bool):
+            sums[str(r[i])] = sums.get(str(r[i]), 0.0) + float(v)
+    total = sum(abs(v) for v in sums.values())
+    return {k for k, v in sums.items() if total and abs(v) / total * 100 < threshold_pct}
+
+
 def column_values(card_id: int, column: str, limit: int = 50) -> list[str]:
     """The distinct values of a category column, in order (the series or slices a chart colours separately: "UPI",
     "Card"). Labels only, like a filter's choices; numbers are never read here."""
@@ -348,7 +365,15 @@ def copy_dashboard(dashboard_id: int, name: str, deep: bool = False, collection_
     if made["deep_copy"]:
         cards = get_dashboard(made["id"]).get("dashcards", [])
         made["card_ids"] = sorted({(dc.get("card") or {}).get("id") for dc in cards} - {None})
+        for dc in cards:  # Metabase names each chart copy "X - Duplicate": the copy keeps the real names (BUG-02)
+            card = dc.get("card") or {}
+            name = str(card.get("name") or "")
+            if card.get("id") and name.endswith(DUPLICATE_SUFFIX):
+                update_card(card["id"], {"name": name[: -len(DUPLICATE_SUFFIX)]})
     return made
+
+
+DUPLICATE_SUFFIX = " - Duplicate"
 
 
 def _copy_dashboard(dashboard_id: int, name: str, deep: bool = False, collection_id: int | None = None) -> JsonDict:

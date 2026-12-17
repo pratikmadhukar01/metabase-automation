@@ -204,8 +204,8 @@ def no_sql_message(ctx: Context, database_id: int | None) -> str:
     name = (databases(ctx).get(database_id) or {}).get("name") if database_id is not None else None
     return (
         f"Metabase does not let this user write SQL on {name or 'this database'} (their data permissions), so no "
-        "SQL can be written or changed there. Say so plainly; an admin can give access. Charts built without SQL "
-        "(propose_new_chart, propose_query) still work."
+        "SQL can be written or changed there. A Metabase admin can give access. Say so plainly. Charts built without "
+        "SQL (propose_new_chart, propose_query) still work."
     )
 
 

@@ -501,3 +501,12 @@ def test_a_title_put_back_is_the_exact_old_one(svc, mb, alice):
     ctx.said = "rename it to Revenue By City"  # typed by the user: kept as typed
     out = tools.run_tool(ctx, "propose_change", {"chart_id": 41, "field": "name", "new_value": "Revenue By City"})
     assert ctx.proposals[out["proposal_id"]]["new"] == "Revenue By City"
+
+
+def test_no_value_is_shown_as_empty_not_none():
+    """BUG-45: a description with no old value was "None" in the reply while the panel said "(empty)"."""
+    from app.services.service import public
+
+    p = {"id": "x", "kind": "chart", "chart_id": 41, "chart_name": "Revenue", "field": "description",
+         "old": None, "new": "Sales by city", "status": "pending", "dashboard_id": 4}  # fmt: skip
+    assert public(p)["summary"] == 'Revenue: description (empty) -> "Sales by city"'

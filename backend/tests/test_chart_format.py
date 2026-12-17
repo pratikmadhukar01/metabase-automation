@@ -643,3 +643,21 @@ def test_undo_only_the_colour_puts_the_default_colour_back(svc, mb, alice):
     assert "default" in p["new"]
     svc.approve(alice, p["id"])
     assert "color" not in (vs(mb, 40).get("series_settings") or {}).get("sum", {})
+
+
+def test_a_colour_for_a_slice_grouped_into_other_is_flagged(svc, split, alice, monkeypatch):
+    """BUG-33: colours for "shipped" and "canceled" were accepted, but the pie shows them only inside "Other"."""
+    asked = []
+    monkeypatch.setattr(m, "small_slices", lambda cid, label, metric, pct: asked.append(pct) or {"COD"})
+    p = build(svc, alice, "propose_chart_format", chart_id=42,
+              colors=[{"name": "COD", "color": "red"}, {"name": "UPI", "color": "blue"}])  # fmt: skip
+    assert asked == [2.5]  # Metabase's own limit when the chart sets none
+    said = " ".join(p.get("warnings") or [])
+    assert '"COD" is under 2.5% of the total' in said and '"UPI"' not in said
+
+
+def test_small_slices_are_found_from_the_chart_result(mb, monkeypatch):
+    rows = [["UPI", 900], ["Card", 80], ["COD", 20], ["COD", 1]]
+    monkeypatch.setattr(m, "mb", lambda *a, **k: {"data": {"cols": [{"name": "mode"}, {"name": "n"}], "rows": rows}})
+    assert m.small_slices(42, "mode", "n", 2.5) == {"COD"}
+    assert m.small_slices(42, "mode", "nope", 2.5) == set()

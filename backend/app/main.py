@@ -26,6 +26,7 @@ from app.core.logs import request_id, setup_logging
 from app.core.types import JsonDict
 from app.db.store import Store
 from app.integrations import metabase as m
+from app.ai.plain import for_user
 from app.services.service import ConfirmFirst, Service, ServiceError, public
 
 setup_logging()
@@ -86,7 +87,8 @@ async def request_log(request: Request, call_next: Callable[[Request], Awaitable
 
 @app.exception_handler(ServiceError)
 async def on_service_error(request: Request, exc: ServiceError) -> JSONResponse:
-    return JSONResponse({"detail": exc.message}, status_code=exc.status)
+    # a tool's refusal is written for the AI ("... propose_query still work"): people see only its plain sentences
+    return JSONResponse({"detail": for_user(exc.message, "That cannot be done here.")}, status_code=exc.status)
 
 
 @app.exception_handler(ConfirmFirst)
@@ -249,6 +251,11 @@ def history(dashboard_id: int, response: Response, every: bool = False,
             user: JsonDict = Depends(current_user)) -> list[JsonDict]:  # fmt: skip
     response.headers["X-Total-Count"] = str(service.history_total(user["id"], dashboard_id))
     return service.history(user["id"], dashboard_id, every)
+
+
+@app.get("/api/proposals/{proposal_id}")
+def proposal(proposal_id: str, user: JsonDict = Depends(current_user)) -> JsonDict:
+    return public(service.proposal(user["id"], proposal_id))
 
 
 @app.post("/api/proposals/{proposal_id}/approve")

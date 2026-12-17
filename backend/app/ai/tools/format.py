@@ -842,11 +842,24 @@ def _color_ops(
                 f"Its slices: {', '.join(slices)}."
             )
         rows = [dict(r) for r in vs.get("pie.rows") or [] if isinstance(r, dict)]
+        metric = vs.get("pie.metric") or next((c["name"] for c in cols if c["number"]), None)
+        metric = metric[0] if isinstance(metric, list) and metric else metric
+        limit = vs.get("pie.slice_threshold")
+        limit = float(limit) if isinstance(limit, (int, float)) and not isinstance(limit, bool) else 2.5  # Metabase's
+        try:
+            hidden = m.small_slices(card["id"], str(dim), str(metric), limit) if dim and metric and pairs else set()
+        except m.MetabaseError:
+            hidden = set()
         for name, c in pairs:
             key = _match(name, slices)
             if key is None:
                 return f"This pie has no slice '{name}'. Its slices: {', '.join(slices)}."
             change(["pie.colors", key], hexes[c], f"{key} slice colour")
+            if key in hidden:  # BUG-33: a colour nobody would see
+                warnings.append(
+                    f'"{key}" is under {limit:g}% of the total, so the pie groups it into "Other" and its colour does '
+                    "not show. It shows when its share grows, or when the pie stops grouping small slices."
+                )
             for r in rows:  # colours saved in pie.rows win over pie.colors: keep them in step
                 if str(r.get("key")) == key:
                     r.update(color=hexes[c], defaultColor=False) if hexes[c] else r.update(defaultColor=True)

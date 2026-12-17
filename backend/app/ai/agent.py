@@ -19,6 +19,7 @@ from functools import partial
 from typing import Any, Protocol
 
 from app.ai import contexts, llm, tools
+from app.ai.plain import FOR_THE_MODEL
 from app.ai.tools import tables
 from app.ai.llm import ModelBusy, ModelQuota, ModelTimeout, ModelUnavailable, classify  # noqa: F401  (used by others)
 from app.ai.tools.context import agrees, asks_bar_stack, mentioned
@@ -75,6 +76,40 @@ _CLAIMS_CHANGE = re.compile(
 )
 
 
+_SQL_WORDS = re.compile(
+    r"\b(CASE\s+WHEN|SELECT\s+\S+.*?\bFROM|GROUP\s+BY|ORDER\s+BY|LEFT\s+JOIN|INNER\s+JOIN|DATEDIFF|DATE_PART|"
+    r"COALESCE|EXTRACT\s*\(|INTERVAL\s+'|WHERE\s+\w+\s*[=<>])", re.S
+)
+PLAIN_NOTE = (
+    "NOTE FROM THE APP (not the user): your answer uses SQL (code or keywords such as CASE WHEN). The user asked in "
+    "plain words: answer again in plain business words, with no code, no SQL keywords and no column code names."
+)
+_YES_FIRST = re.compile(r"^\s*(yes|yep|yeah|absolutely|sure|of course|definitely|certainly)\b[^.!?\n]*[.!?]\s*", re.I)
+_CANNOT = re.compile(r"\b(cannot|can't|can not|can’t|not possible|isn't possible|is not possible|unable to|"
+                     r"not able to|no way to|doesn't support|does not support)\b", re.I)
+
+
+def sql_jargon(reply: str, said: str) -> bool:
+    """The reply shows SQL while the user did not write any (BUG-26: "CASE WHEN ..." to a director)."""
+    return bool(_SQL_WORDS.search(reply or "")) and not _SQL_WORDS.search(said or "") and "sql" not in (said or "").lower()
+
+
+def no_false_yes(text: str) -> str:
+    """BUG-26: "Yes, I can!" and then why it cannot: the opening yes goes, the honest rest stays."""
+    head = _YES_FIRST.match(text or "")
+    if head and _CANNOT.search(text[head.end():]) and not _CANNOT.search(head.group(0)):
+        rest = text[head.end():].lstrip()
+        return rest[:1].upper() + rest[1:] if rest else text
+    return text
+
+
+def without_claims(text: str) -> str:
+    """The model's words without its own "I've prepared a preview ..." sentences: the app's opening already says it
+    (BUG-08: shown twice). Its other sentences (a question about a part it could not do) stay."""
+    parts = re.split(r"(?<=[.!?])\s+", (text or "").strip())
+    return " ".join(x for x in parts if x and not _CLAIMS_CHANGE.search(x)).strip()
+
+
 def honest_reply(text: str, steps: list[JsonDict]) -> str:
     """Output guardrail: nothing was prepared this turn, so a reply saying a preview is ready (or a change is done)
     is not true. Say so instead, with the real reason when one is known, so the user is never left looking for a
@@ -86,9 +121,7 @@ def honest_reply(text: str, steps: list[JsonDict]) -> str:
 
 # the last thing that stopped the turn, for when the model gives no usable answer (BUG-07: never a bare "say it again")
 _WHICH_CHART = re.compile(r"ask them which one \((.+?)\)\.?$")
-_FOR_THE_MODEL = re.compile(
-    r"\b(propose_\w+|get_\w+|tell the user|say so|do not|ask them|use exactly|instead:|reply|offer)\b|\(add \"", re.I
-)
+_FOR_THE_MODEL = FOR_THE_MODEL  # one list of what marks a sentence written for the model (BUG-44)
 
 
 def stopped_reason(steps: list[JsonDict]) -> str | None:
@@ -672,7 +705,7 @@ class Agent:
                 else f"I've prepared a preview. {public(p)['summary'].rstrip('. ')}. "
                 "Compare Before and After, then Approve or Reject."
             )
-            extra = scrub_reply(text, charts) if text else ""
+            extra = without_claims(scrub_reply(text, charts)) if text else ""  # BUG-08: said once, by the app
             missing = missing_from_plan(plan, prepared)
             if missing:  # never left out silently: say which planned charts are not in this preview
                 extra = f"{extra} Not in this preview from the plan: {'; '.join(missing)}.".strip()
@@ -719,6 +752,7 @@ class Agent:
         rechecked = False  # told once that the data it called missing is there
         undo_parts = undo_part_note(message, recent)  # BUG-48: told once
         undo_asked = False
+        plain_asked = False
 
         for step in range(MAX_STEPS):
             if not turn.calls and not prepared and not rechecked and step < MAX_STEPS - 1 and hasattr(session, "say"):
@@ -755,6 +789,12 @@ class Agent:
                 text = scrub_reply(turn.text, charts)
                 if (not text or _CLAIMS_CHANGE.search(text)) and failed_once():  # no true answer: ask for the reason
                     text = final_answer(None) or text
+                if not plain_asked and step < MAX_STEPS - 1 and hasattr(session, "say") and sql_jargon(text, message):
+                    plain_asked = True  # BUG-26: "CASE WHEN ..." to a business user: once more, in plain words
+                    steps.append({"tool": "plain_words", "args": {}, "error": None})
+                    turn = ask(partial(session.say, PLAIN_NOTE), PLAIN_NOTE if traced else None)
+                    continue
+                text = no_false_yes(text)
                 return done(
                     reply=honest_reply(text, steps) or stopped_reason(steps)
                     or "Sorry, I did not catch that. Could you say it another way?",

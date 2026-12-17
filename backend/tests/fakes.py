@@ -230,6 +230,7 @@ class FakeMetabase:
             if j.get("is_deep_copy") and x.get("card_id") in self.cards:  # a deep copy has its own chart copies
                 c = copy.deepcopy(self.cards[x["card_id"]])
                 c["id"] = self._new("id")
+                c["name"] = f"{c.get('name')} - Duplicate"  # as Metabase names a chart copy
                 self.cards[c["id"]] = c
                 x["card_id"] = c["id"]
         self.dashboards[new["id"]] = new

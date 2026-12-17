@@ -101,16 +101,16 @@ re-tested in the app the way it was found).
 
 | Bug | Title | Severity | Status | Fix | Checked by |
 |---|---|---|---|---|---|
-| BUG-01 | Chat replies show raw markdown (`**bold**`) | Low–Medium | Open | | |
-| BUG-02 | A dashboard copy renames every chart "… - Duplicate" without saying so | Low | Open | | |
-| BUG-03 | "All of them are applied together, or none" stays while a change is unticked | Low | Open | | |
+| BUG-01 | Chat replies show raw markdown (`**bold**`) | Low–Medium | **Verified** | Assistant replies show a small, safe part of markdown: **bold**, "- " and "1. " lists, "# " headings; built from text nodes only (raw HTML in a reply stays text) | live 3/3 |
+| BUG-02 | A dashboard copy renames every chart "… - Duplicate" without saying so | Low | **Verified** | A deep copy's charts get their real names back right after Metabase copies them (`metabase.copy_dashboard`), so the copy and every preview copy keep the names | test; live 3/3 |
+| BUG-03 | "All of them are applied together, or none" stays while a change is unticked | Low | **Verified** | The note under a group of changes follows the ticks: all ticked, some ("Only the 2 ticked changes will be kept. Press Update preview ...") or none | live 3/3 |
 | BUG-04 | "orange" is drawn yellow | Medium | **Verified** | Orange is #F2A86F and yellow #F9D45C (they were swapped near-yellows) | tests + eval; live 3/3: orange on 3 charts, saved as #F2A86F |
-| BUG-05 | A change still shows "Applied" after it was undone | Low | Open | | |
+| BUG-05 | A change still shows "Applied" after it was undone | Low | **Verified** | A change's line in the chat keeps one tag, always the latest: "Applied" becomes "Undone" | live 3/3 |
 | BUG-06 | A chart named casually ("the signup trend chart") is refused | Medium–High | **Verified** | A casual name that matches exactly one chart by its distinctive words ("signup trend chart") is accepted; two or more matches still ask | tests + eval; live 3/3: "signup trend chart", "signup chart", "segment chart" each found the right chart |
 | BUG-07 | When a guard refuses, the user gets a generic "tell me once more" | Medium | **Verified** | When nothing was prepared (a refusal, a false "preview ready", or out of AI rounds), the AI is asked once more for an answer in words with the real reason or question; if it still gives none, the code gives the last refusal ("Which chart do you mean: A, B or C?") | 5 tests, 2 eval cases; live chat: 2 out-of-rounds requests that gave "try asking in a simpler way" now give the real reason; an unclear chart gets "Which chart …?" |
-| BUG-08 | Reply repeats "I've prepared a preview" twice | Low | Open | | |
+| BUG-08 | Reply repeats "I've prepared a preview" twice | Low | **Verified** | The model's own "I've prepared a preview …" sentences are dropped; the app's opening says it once, the model's other sentences stay | test + eval; live 3/3 |
 | BUG-09 | Splitting a dashboard without tabs into two named tabs fails with a false statement | Medium | **Verified** | A dashboard with no tabs takes the first tab's name from the other name the user gave; the same new tab proposed twice in one turn keeps the last; a chart named "on its own tab" must be moved there (no empty tab) | tests + eval; live 3/3: "split into 2 tabs, Customers by City on its own tab" → "call them Cities and Overview" → Overview (others) + Cities (the chart). Runs before the fixes found the double-proposal and empty-tab cases |
-| BUG-10 | A preview opens on the first tab, not on the tab with the change | Low–Medium | Open | | |
+| BUG-10 | A preview opens on the first tab, not on the tab with the change | Low–Medium | **Verified** | Metabase's embed cannot be told which tab to open, so when only later tabs change, the preview copy puts the first changed tab first and the preview says so; the live tab order is never touched | tests; live 3/3 |
 | BUG-11 | "Stacked" bar charts are built side by side | Medium | **Verified** | New charts take `stacked` and set the stack type; the preview says "bars stacked" | tests; live 3/3: three new stacked bar charts (city × segment, month × segment), preview "bars stacked" |
 | BUG-12 | A follow-up correction changes the wrong (existing) chart | High | **Verified** | With a new chart waiting in the preview, a correction ("those bars …") goes to that new chart; changing an existing chart the user did not name is refused; new charts take `stacked` | tests; live on First Sales Dashboard: "I wanted them side by side" and the QA wording "I wanted them stacked" both re-made the new chart, existing charts untouched |
 | BUG-13 | A pending new chart is dropped by the next, unrelated proposal | Medium | **Verified** | A new change keeps the earlier waiting parts it does not redo; the preview says "Still in this preview from before, not yet approved: …" | tests; live 3/3: a new chart left open, then an unrelated change → both in one preview, with the note |
@@ -121,31 +121,31 @@ re-tested in the app the way it was found).
 | BUG-18 | New dashboard silently replaces asked-for measures with unrelated charts | High | **Verified** | Charts a request lists are the only ones built, and each listed title must describe its data; a "yes" keeps the user's list; the same chart twice is refused; a new-dashboard request never changes the open dashboard; what was left out is said | tests + 1 eval case; live: QA T35 prompt → no fake charts, says which need date calculations and asks |
 | BUG-19 | The assistant says data does not exist when it does | High | **Verified** | A reply saying data is missing is checked against the columns: if columns matching the user's words exist, the AI is told them and answers again | tests + 1 eval case; live: QA T36 prompt → names order_delivered_customer_date and order_estimated_delivery_date |
 | BUG-20 | "only show 2017" becomes "this year" | High | **Verified** | One period reader for every date: a named year/month/quarter/date range becomes exactly that range; a change using a different period than the user named is refused | period tests, 2 eval cases; live chat: "only show 2017" → is in 2017, "only the year 2018" → is in 2018 |
-| BUG-21 | Dashboard picker still lists a dashboard after its creation was undone | Low | Open | | |
-| BUG-22 | The undo for "new dashboard" is not on that dashboard's History | Low | Open | | |
-| BUG-23 | On a phone the dashboard name is cut to one letter | Low | Open | | |
+| BUG-21 | Dashboard picker still lists a dashboard after its creation was undone | Low | **Verified** | After Undo the dashboard list is read again; if the open dashboard is gone, the first one opens | live 3/3 |
+| BUG-22 | The undo for "new dashboard" is not on that dashboard's History | Low | **Verified** | A new dashboard's History also lists the change that made it, so it can be undone there | test; live 3/3 |
+| BUG-23 | On a phone the dashboard name is cut to one letter | Low | **Verified** | On a phone (600 px and less) the brand, Usage and the button texts give their room to the dashboard name | live (375 px) |
 | BUG-24 | A new dashboard can contain the same chart twice | Medium | **Verified** | A new dashboard refuses the same chart twice (QA T35) | tests; live 3/3 new dashboards (3 different charts each), no duplicates |
 | BUG-25 | "The AI took too long to answer" | Medium | **Fixed** | When time runs out after changes were prepared, the preview is shown instead of an error | 2 tests (a timeout on the final answer, with and without prepared changes); not forced live: a real timeout cannot be made on demand |
-| BUG-26 | Self-contradicting answer ("Yes, I can!" … then it cannot) | Low–Medium | Open | | |
+| BUG-26 | Self-contradicting answer ("Yes, I can!" … then it cannot) | Low–Medium | **Verified** | In code: an opening "Yes, I can!" is dropped when the rest says it cannot; a reply with SQL (CASE WHEN, GROUP BY …) to a user who did not write SQL is sent back once to be said in plain words | test + eval; live 3/3 |
 | BUG-27 | "As percentages of total" just adds a % sign to the counts | Medium | **Verified** | A % style is refused when the user asks for a share of the total, or when the numbers are above 100 (they are counts, not percentages) | tests + eval; live 3/3: refused for a share of counts (offers a pie); a share of revenue and a share of customers → a pie |
 | BUG-28 | Help says joins and other tables are not possible, but they work | Medium | **Verified** | Help text rewritten: joins and other tables of the database work; "Not possible yet" lists the real limits | live: Help → "Change what a chart shows …", "joining tables where needed"; the old text is gone |
-| BUG-29 | An already-superseded preview still shows an old "Now" and an Approve button | Low | Open | | |
-| BUG-30 | In a narrower window the conversation is about two lines tall | Low–Medium | Open | | |
-| BUG-31 | An old "Applied … Undo" toast stays on screen for a long time | Low | Open | | |
-| BUG-32 | The header Help button closes the open panel instead of showing Help | Low | Open | | |
-| BUG-33 | Colours set for pie slices that are hidden in "Other" | Low | Open | | |
+| BUG-29 | An already-superseded preview still shows an old "Now" and an Approve button | Low | **Verified** | A reopened preview asks the server for its status (new `GET /api/proposals/{id}`); if it is no longer waiting it says "This preview is out of date" and why, with Approve and Reject off | test; live 3/3 |
+| BUG-30 | In a narrower window the conversation is about two lines tall | Low–Medium | **Verified** | The ideas box and Developer tools shrink and scroll; the chat keeps at least 180 px; in windows up to 820 px tall the ideas box takes at most 30% | live |
+| BUG-31 | An old "Applied … Undo" toast stays on screen for a long time | Low | **Verified** | The notice hides itself after 20 s (Undo stays in History); not while the pointer or keyboard is on it, then 8 s after it leaves | live 3/3 |
+| BUG-32 | The header Help button closes the open panel instead of showing Help | Low | **Verified** | No change needed: the header Help opens Help from any tab | live 3/3 |
+| BUG-33 | Colours set for pie slices that are hidden in "Other" | Low | **Verified** | A slice colour for a slice under the pie's grouping limit (Metabase's 2.5% unless the chart sets one) is still saved, with a warning that the slice shows inside "Other" (the numbers are read inside the app only) | tests; live 3/3 |
 | BUG-34 | Says the pie cannot do what it already does | Medium | **Verified** | A pie's percentages (legend / inside / both / off) and its total, and a number's prefix/suffix, can be set; `get_chart` lists what a chart already shows | tests + eval; live 3/3: percentages on the slices, total + percentages, "orders" after Total Orders |
-| BUG-35 | Preview charts are cut off on the right | Low | Open | | |
+| BUG-35 | Preview charts are cut off on the right | Low | **Verified** | Side by side only when each chart gets at least 560 px; otherwise one at a time with the Now / After switch (as dashboards already did), also when the window is resized | live 3/3 |
 | BUG-36 | One half of a two-part request silently dropped | Medium | **Verified** | A second colour rule in the same message builds on the first instead of replacing it | tests + eval; live 3/3: "red below 1.5 crore and green above 2 crore" and two others → both rules in one preview |
 | BUG-37 | "A filter that works on all charts" connects 3 of 13, without saying why | Medium | **Verified** | A filter "on all charts" connects through joins and linked tables too, and names each chart left out with the reason | tests + eval; live 3/3 on the Kaggle dashboard: state 7 of 16, order status 10 of 16, product category 3 of 16, each with "Not connected: … (reason)" |
 | BUG-38 | "Last 12 months" becomes "last year" | High | **Verified** | Filter defaults take any "last N days/weeks/months/years" (past12months), plus years, months, quarters and date ranges, in the form the filter type takes; "lastyear" for "last 12 months" is refused | period tests, 3 flow tests, 2 eval cases; live chat: default "the last 12 months" and "2017"; Metabase returns 45,101 orders for 2017 = database |
 | BUG-39 | Renaming a filter to its current name renames it to something else | Medium | **Verified** | A filter rename must use the name the user gave; renaming to the current name is refused | tests + eval; live 3/3: "to Customer City", "call it Town" → exact names; "rename City to City" → "already called City" |
 | BUG-40 | Layout sizes worked out wrong | Medium | **Verified** | `width`/`height`/`times` for exact sizes (half, a third, twice as tall) | tests + 2 eval cases; live 3/3: half → 12 of 24, twice as tall 6 → 12 rows, a third → 8 of 24 |
-| BUG-41 | An idea card offers a change the assistant then refuses | Low | Open | | |
+| BUG-41 | An idea card offers a change the assistant then refuses | Low | **Verified** | The "Let N charts follow the filter" card only names charts the filter can really reach (the filter's column is read from a chart it is on) | test; live 3/3 |
 | BUG-42 | A two-measure chart is built with only one measure, under a title naming both | High | **Verified** | A chart can hold up to 3 measures (`more`), drawn as bars/lines in a combo chart; one measure under a title or "in one chart" request naming two is refused; a join that repeats rows (orders → payments) may not count or sum them; "distinct" of an amount is refused | 17 tests, 3 eval cases; live chat on Second Sales Dashboard: both QA wordings built with both measures; Metabase numbers = database |
 | BUG-43 | "Sort lowest first" turns a Top 10 into a bottom 10 | High | **Verified** | Kept the top N: `then_sort` re-orders a top N in a second query step; flipping a top N to ascending is refused unless the user asked for the smallest; SQL the same (sort outside the old query) | tests + 2 eval cases; live: "Top 10 customer cities in ascending order" → same 10 cities, smallest first (Metabase = database); SQL chart wrapped in an outer ORDER BY |
-| BUG-44 | The model's internal instructions shown to the user | Low | Open | | |
-| BUG-45 | "None" shown as a value | Low | Open | | |
+| BUG-44 | The model's internal instructions shown to the user | Low | **Verified** | Refusals reach people through one exit (`main.py` error handler, `ai/plain.py`): sentences with tool names or instructions to the AI are dropped | tests; live 3/3 |
+| BUG-45 | "None" shown as a value | Low | **Verified** | No value is shown as (empty) in summaries and replies, as in the review panel | test; live 3/3 |
 | BUG-46 | "I cannot create a brand new dashboard" when the request also has tabs and a filter | Medium | **Verified** | New dashboards take `tabs` (each chart names its tab) and filters; a listed chart's place ("on Trends") and a filter in the list are not read as chart names; "over time" is a date | tests + 2 eval cases; live 3/3 after the fixes: City Review, Payments Overview, Order Insights, each with its tabs, charts and filter |
 | BUG-47 | A new number tile on the Kaggle dashboard counts the demo table | High | **Verified** | A new chart, query change or SQL may not use a same-named table from another schema than the one the dashboard reads, unless the user names that schema; joins by bare name stay in the chart's own schema | 4 tests, 2 eval cases; live chat on Second Sales Dashboard: the AI tried the demo orders, was refused, switched to kaggle.orders |
 | BUG-48 | "Undo only one change of a bundle" by chat is misunderstood | Medium | **Verified** | The approved parts with their exact old values reach the model in every context version (the app uses v1, which had none). An "undo one part" answered without a proposal is sent back once with the parts; if still none, the app proposes the reverse of the one part named itself. Guards: the reverse goes to the chart that part changed, and a title goes back only to the old title. A colour can go back to the default when the user asks to undo or reset it | tests; live: "undo only the rename, keep the orange colour", "revert just the title change …, not the colour", "put the old title back on Orders Trend but leave the colour" → exact old title "Orders over Time" (3/3); "undo just the colour change" → that chart's colour to default |
@@ -1349,6 +1349,32 @@ change approved for a test was undone afterwards; no previews left open.
   change was refused (correctly); only its title was put back ("Orders over Time"). Their colours were left.
 - **BUG-25:** covered by tests only; a real timeout cannot be forced.
 
+### L8. Low and Low–Medium bugs (live, each 3 times)
+AI replies through the chat (free-tier key, one message every 90 s); the rest through the app with the developer
+door (no AI). Kaggle dashboard: previews only, all rejected. Every change approved for a test was undone.
+- **BUG-01:** three "what can you do" questions → bullet lists with bold labels, no `**`. **Pass.**
+- **BUG-08:** three renames → "I've prepared a preview" once. **Pass.**
+- **BUG-26:** three "be honest: can you …" questions → consistent, plain words. The AI did not slip, so the code
+  guards were not needed live; tests cover them. **Pass.**
+- **BUG-02:** three dashboard copies keep every chart name. **Pass.**
+- **BUG-03:** 3-change preview, one / two / all unticked → the note says what will happen. **Pass.**
+- **BUG-05:** three changes approved then undone → the chat line says "Undone". **Pass.**
+- **BUG-10:** a change on tab 2 and on tab 3 → the preview opens on that tab, with a note; on tab 1 → as before.
+  First run failed (chart ids inside a copy's settings looked like a change); fixed. **Pass.**
+- **BUG-21 / BUG-22:** three copies approved, undone from their own History → gone from the picker. **Pass.**
+- **BUG-23:** 375 px → full dashboard name. **BUG-30:** 1024×768 → chat 339 px (259 px with Developer tools).
+  **BUG-32:** Help opened 3/3 (not reproduced). **Pass.**
+- **BUG-29:** three replaced previews reopened → "out of date", Approve off. **Pass.**
+- **BUG-31:** notice gone after 20 s; kept while hovered; gone 8 s after the pointer leaves. **Pass.**
+- **BUG-33:** shipped, canceled, unavailable colours → "grouped into Other" warning; delivered not. **Pass.**
+- **BUG-35:** 1366 px → one chart at a time, pie legend and axis titles in full; 1920 px → side by side. **Pass.**
+- **BUG-41:** three filter previews → no card for charts that cannot follow; one unlinked chart → named alone.
+  **Pass.**
+- **BUG-44:** three refusals → plain sentences only (two more instruction sentences found and dropped). **Pass.**
+- **BUG-45:** three descriptions on empty charts → "(empty)". **Pass.**
+- Not mine, left alone: changes made with the same account during the run ("add all charts in one row" and
+  others on the First Sales Dashboard).
+
 ---
 
 ## Bugs
@@ -1363,15 +1389,24 @@ the asked-for result cannot be reached or needs several retries; **Low** = cosme
 - Suspected area: frontend chat bubble renders reply text as plain text. Suggest: render a small safe markdown
   subset (bold, lists) or have the model reply without markdown.
 
+- **Fix:** Assistant replies show a small, safe part of markdown: **bold**, "- " and "1. " lists, "# " headings; built from text nodes only (raw HTML in a reply stays text)
+- **Status: Verified.** `hi, what can you do for me?`, `what kinds of changes can you make here? give me a short list`, `what can you help me with on this dashboard?` → bullet lists with bold labels, no `**` (screenshot). A reply with `<b>` in it is shown as text.
+
 ### BUG-02: A dashboard copy renames every chart "… - Duplicate" without saying so
 - Severity: Low. Reproducibility: 1/1 (T2).
 - Steps: `make a copy of this dashboard`. Expected: the copy's charts keep their names, or the preview says they
   will be renamed. Actual: preview text says "a full copy"; every chart in it is titled "<name> - Duplicate".
 - Suspected area: Metabase's copy naming, not mentioned in the preview text. Suggest: keep names or state it.
 
+- **Fix:** A deep copy's charts get their real names back right after Metabase copies them (`metabase.copy_dashboard`), so the copy and every preview copy keep the names
+- **Status: Verified.** Three dashboard copies (two of the Kaggle dashboard, one of the First Sales Dashboard): every chart keeps its exact name, none ends in " - Duplicate".
+
 ### BUG-03: "All of them are applied together, or none" stays while a change is unticked
 - Severity: Low (cosmetic). Reproducibility: 1/1 (T7).
 - Steps: a 2-change preview → untick one. Actual: the sentence is unchanged though only one will be applied.
+
+- **Fix:** The note under a group of changes follows the ticks: all ticked, some ("Only the 2 ticked changes will be kept. Press Update preview ...") or none
+- **Status: Verified.** A 3-change preview: one, two and all three unticked → the note says what will happen each time; ticked again → the original note; "Update preview" → 2 changes, original note.
 
 ### BUG-04: "orange" is drawn yellow
 - Severity: Medium. Reproducibility: 3/3 (T8, T9, round-4 repeat).
@@ -1383,6 +1418,9 @@ the asked-for result cannot be reached or needs several retries; **Low** = cosme
 - Severity: Low. Reproducibility: 1/1 (T11).
 - Steps: approve a change → Undo on the toast. Actual: chat says "Change undone." but the change card keeps the
   "Applied" badge. (The History tab correctly says "Undone".)
+
+- **Fix:** A change's line in the chat keeps one tag, always the latest: "Applied" becomes "Undone"
+- **Status: Verified.** Three description changes approved, then Undo on the notice → the chat line says "Undone" (one tag) each time.
 
 ### BUG-06: A chart named casually ("the signup trend chart") is refused
 - Severity: Medium–High (normal phrasing fails). Reproducibility: 1/1 (T12); the exact name works (T13).
@@ -1408,6 +1446,9 @@ the asked-for result cannot be reached or needs several retries; **Low** = cosme
 ### BUG-08: Reply repeats "I've prepared a preview" twice
 - Severity: Low. Reproducibility: 1/1 (T13). The code's sentence and the model's own sentence are both shown.
 
+- **Fix:** The model's own "I've prepared a preview …" sentences are dropped; the app's opening says it once, the model's other sentences stay
+- **Status: Verified.** Three renames on the Kaggle dashboard (previews, rejected) → "I've prepared a preview." once each time.
+
 ### BUG-09: Splitting a dashboard without tabs into two named tabs fails with a false statement
 - Severity: Medium. Reproducibility: 1/1 (T16); a re-phrased retry worked (T17).
 - Steps: dashboard with no tabs → `split this into 2 tabs ...` → `call them Cities and Overview`.
@@ -1417,6 +1458,9 @@ the asked-for result cannot be reached or needs several retries; **Low** = cosme
 ### BUG-10: A preview opens on the first tab, not on the tab with the change
 - Severity: Low–Medium. Reproducibility: 2/2 (T18, T20).
 - Actual: "After change" shows the Overview tab, where nothing differs; the new chart is only on "Cities".
+
+- **Fix:** Metabase's embed cannot be told which tab to open, so when only later tabs change, the preview copy puts the first changed tab first and the preview says so; the live tab order is never touched
+- **Status: Verified.** Kaggle dashboard (3 tabs), previews only: a change on tab 2 → After opens on "Customer & Geographic Insights" (screenshot); on tab 3 → "Product & Shipping Operations"; on tab 1 → no change, no note. Found while testing: a deep copy's chart ids inside dashcard settings looked like a change on every tab; ignored now.
 
 ### BUG-11: "Stacked" bar charts are built side by side
 - Severity: Medium. Reproducibility: 4/4 (T18, T19, T20, round-4 repeat), even when the explanation says "stacked bar chart".
@@ -1480,12 +1524,21 @@ the asked-for result cannot be reached or needs several retries; **Low** = cosme
 ### BUG-21: Dashboard picker still lists a dashboard after its creation was undone
 - Severity: Low. Reproducibility: 1/1 (T42). Gone after a page reload.
 
+- **Fix:** After Undo the dashboard list is read again; if the open dashboard is gone, the first one opens
+- **Status: Verified.** Three dashboard copies approved and undone from their own History → the picker no longer lists them and the First Sales Dashboard opens.
+
 ### BUG-22: The undo for "new dashboard" is not on that dashboard's History
 - Severity: Low. Reproducibility: 1/1 (T42). It is only on the History of the dashboard the request was made on,
   while the toast says "You can undo it from History".
 
+- **Fix:** A new dashboard's History also lists the change that made it, so it can be undone there
+- **Status: Verified.** The same three copies: their own History shows "Applied · New dashboard … Undo"; Undo there worked each time.
+
 ### BUG-23: On a phone the dashboard name is cut to one letter
 - Severity: Low. Reproducibility: 1/1 (T44, 375 px wide): header shows "F…".
+
+- **Fix:** On a phone (600 px and less) the brand, Usage and the button texts give their room to the dashboard name
+- **Status: Verified.** At 375 px the header shows "First Sales Dashboard" in full.
 
 ### BUG-24: A new dashboard can contain the same chart twice
 - Severity: Medium. Reproducibility: 1/1 (T35): "Orders by Status" and "Orders by Status 2", identical.
@@ -1495,6 +1548,9 @@ the asked-for result cannot be reached or needs several retries; **Low** = cosme
 
 ### BUG-26: Self-contradicting answer ("Yes, I can!" … then it cannot)
 - Severity: Low–Medium. Reproducibility: 1/1 (T38). Also uses SQL jargon (`CASE WHEN`) with a business user.
+
+- **Fix:** In code: an opening "Yes, I can!" is dropped when the rest says it cannot; a reply with SQL (CASE WHEN, GROUP BY …) to a user who did not write SQL is sent back once to be said in plain words
+- **Status: Verified.** `be honest: can you build a chart of late vs on-time deliveries or not?` and two similar → consistent answers in plain words, no SQL, no yes-then-cannot. The AI did not slip in these runs, so the two code guards did not have to act live; the tests cover them.
 
 ### BUG-27: "As percentages of total" just adds a % sign to the counts
 - Severity: Medium (shows wrong numbers if approved). Reproducibility: 1/1 (T50); the plain "% of all orders"
@@ -1515,21 +1571,36 @@ the asked-for result cannot be reached or needs several retries; **Low** = cosme
 - Expected: the preview says it is out of date when reopened. Actual: approval is offered, then refused with
   "This proposal is already superseded."
 
+- **Fix:** A reopened preview asks the server for its status (new `GET /api/proposals/{id}`); if it is no longer waiting it says "This preview is out of date" and why, with Approve and Reject off
+- **Status: Verified.** Three replaced dashboard-copy previews reopened as an old chat line holds them → "out of date: it was replaced by a newer change", Approve disabled.
+
 ### BUG-30: In a narrower window the conversation is about two lines tall
 - Severity: Low–Medium. Reproducibility: 1/1 (T63, window 800 px wide). The ideas box and Developer tools keep
   their height; the chat gets what is left.
+
+- **Fix:** The ideas box and Developer tools shrink and scroll; the chat keeps at least 180 px; in windows up to 820 px tall the ideas box takes at most 30%
+- **Status: Verified.** Window 1024×768 with the panel open: chat 339 px (was about two lines), 259 px with Developer tools open.
 
 ### BUG-31: An old "Applied … Undo" toast stays on screen for a long time
 - Severity: Low. Reproducibility: 1/1 (T62/T63): the toast for the ₹-decimals change was still showing, with
   Undo, over an hour later and after many other changes.
 
+- **Fix:** The notice hides itself after 20 s (Undo stays in History); not while the pointer or keyboard is on it, then 8 s after it leaves
+- **Status: Verified.** Approved-copy notice gone after 20 s; a notice stays while hovered; hides 8 s after the pointer leaves.
+
 ### BUG-32: The header Help button closes the open panel instead of showing Help
 - Severity: Low. Reproducibility: 1/1 (T57): with the panel open on Assistant, the first click closed it.
+
+- **Fix:** No change needed: the header Help opens Help from any tab
+- **Status: Verified.** Panel on Assistant → Help (twice), panel on History → Help: Help opened each time. Not reproduced.
 
 ### BUG-33: Colours set for pie slices that are hidden in "Other"
 - Severity: Low. Reproducibility: 2/2 (T68).
 - The delivery-status pie shows only "delivered" and "Other"; colours for shipped and canceled are accepted and
   listed in the preview, but those slices never appear. Suggest: say the slice is grouped into "Other".
+
+- **Fix:** A slice colour for a slice under the pie's grouping limit (Metabase's 2.5% unless the chart sets one) is still saved, with a warning that the slice shows inside "Other" (the numbers are read inside the app only)
+- **Status: Verified.** Delivery-status pie (Kaggle, previews): colours for shipped, canceled and unavailable → each warned "under 2.5% of the total, so the pie groups it into Other"; delivered (97%) not warned.
 
 ### BUG-34: Says the pie cannot do what it already does
 - Severity: Medium (false statement about the user's chart). Reproducibility: 3/3 (T69 percentages, T71 donut
@@ -1538,6 +1609,9 @@ the asked-for result cannot be reached or needs several retries; **Low** = cosme
 
 ### BUG-35: Preview charts are cut off on the right
 - Severity: Low. Reproducibility: 2/2 (T65 axis title "Catego…", T68 pies cut in half; window 1366 px).
+
+- **Fix:** Side by side only when each chart gets at least 560 px; otherwise one at a time with the Now / After switch (as dashboards already did), also when the window is resized
+- **Status: Verified.** At 1366 px: the pie's legend now reads "delivered 97.02% / Other 2.98%" (was cut to dots); Now view the same; a bar chart shows its axis titles in full. At 1920 px still side by side.
 
 ### BUG-36: One half of a two-part request silently dropped
 - Severity: Medium. Reproducibility: 6 times (T75, T122 green dropped, T129 series names, T133 move dropped, T150 13th change dropped, T152 ₹ dropped).
@@ -1577,6 +1651,9 @@ the asked-for result cannot be reached or needs several retries; **Low** = cosme
 - "Let 8 charts follow the State filter" → "already connected to every chart … that can use it". One of the 8,
   "Customer growth over time", uses the non-Kaggle customers table and cannot follow a Kaggle state filter.
 
+- **Fix:** The "Let N charts follow the filter" card only names charts the filter can really reach (the filter's column is read from a chart it is on)
+- **Status: Verified.** Kaggle preview copies with a Customer State, Order Status and Payment Type filter on every chart they fit: the old rule offered 7, 4 and 12 charts that cannot follow; now no card. With one chart that can follow unlinked → the card names only that chart (3/3).
+
 ### BUG-42: A two-measure chart is built with only one measure, under a title naming both
 - Severity: **High** (substitution; the title claims revenue is shown). Reproducibility: 3/3 (T98, T155 twice; one joins payments, so its "orders" count counts payment rows).
 
@@ -1613,9 +1690,15 @@ the asked-for result cannot be reached or needs several retries; **Low** = cosme
   plainly; an admin can give access. Charts built without SQL (propose_new_chart, propose_query) still work."
   Tool names and instructions meant for the model reach the user.
 
+- **Fix:** Refusals reach people through one exit (`main.py` error handler, `ai/plain.py`): sentences with tool names or instructions to the AI are dropped
+- **Status: Verified.** Developer tools: an unknown tab, one colour for a pie, wrong arguments → plain sentences only ("Ask which slice …" and "Check each argument's type …" were also dropped after the first run).
+
 ### BUG-45: "None" shown as a value
 - Severity: Low. Reproducibility: 2/2 (T125 removed filter, T131 description).
 - The reply says "Customer State → None" while the panel says "(empty)".
+
+- **Fix:** No value is shown as (empty) in summaries and replies, as in the review panel
+- **Status: Verified.** Three description changes on charts with none: "description (empty) -> \"QA test note\"".
 
 ### BUG-46: "I cannot create a brand new dashboard" when the request also has tabs and a filter
 - Severity: Medium (false statement; the feature exists). Reproducibility: 1/1 (T132).

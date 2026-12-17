@@ -21,6 +21,7 @@ from app.changes import dashboard as dashboard_changes
 from app.changes import format as format_changes
 from app.changes import query as query_changes
 from app.changes import removals
+from app.changes.drafts import open_on_change
 from app.core import pricing, tracing
 from app.core.types import JsonDict, Proposal
 from app.db.store import Store
@@ -135,13 +136,18 @@ def _public_one(p: Proposal) -> JsonDict:
                 f'{p.get("chart_name")}: {p["new"]}'
                 if p.get("kind") in ("duplicate_chart", "duplicate_dashboard", "query", "new_chart", "new_dashboard")
                 else (
-                    f'{p.get("chart_name")}: "{p["old"]}" -> "{p["new"]}"'
+                    f'{p.get("chart_name")}: {shown(p["old"])} -> {shown(p["new"])}'
                     if p.get("kind") in ("filter", "layout", "dashboard_edit", "format")
-                    else f'{p.get("chart_name") or "Chart " + str(p["chart_id"])}: {label} "{p["old"]}" -> "{p["new"]}"'
+                    else f'{p.get("chart_name") or "Chart " + str(p["chart_id"])}: {label} {shown(p["old"])} -> {shown(p["new"])}'
                 )
             )
         ),
     }
+
+
+def shown(value: Any) -> str:
+    """A value in words: quoted, or (empty) when there is none (BUG-45: a description "None")."""
+    return "(empty)" if value is None or str(value).strip() in ("", "None") else f'"{value}"'
 
 
 def _same_target(a: Proposal, b: Proposal) -> bool:
@@ -387,6 +393,13 @@ class Service:
     def context(self, user_id: int, dashboard_ids: Iterable[int] | None = None) -> tools.Context:
         ids = dashboard_ids if dashboard_ids is not None else [d["id"] for d in self.dashboards(user_id)]
         return tools.Context(user_id, ids)
+
+    def proposal(self, user_id: int, proposal_id: str) -> Proposal:
+        """One of the user's proposals as it is now (a reopened preview checks it is still waiting: BUG-29)."""
+        p = self.store.get_proposal(proposal_id)
+        if not p or p["user_id"] != user_id:
+            raise ServiceError(404, "Proposal not found.")
+        return p
 
     def _mine(self, user_id: int, proposal_id: str, allowed_status: set[str]) -> Proposal:
         p = self.store.get_proposal(proposal_id)
@@ -705,6 +718,13 @@ class Service:
         except m.MetabaseError as e:
             log.error("preview failed (%s proposal): %s", p.get("kind") or "chart", e)  # full error, for the developer
             raise ServiceError(502, f"Could not build the preview: {e}")
+        try:  # the preview opens on the tab with the change (BUG-10); only how it is shown, so never fatal
+            tab = open_on_change(p)
+            if tab:
+                p["warnings"] = [*(p.get("warnings") or []), f'The preview opens on the "{tab}" tab, where the change '
+                                 "is. Only in this preview is that tab first: the tab order does not change."]  # fmt: skip
+        except Exception as e:  # noqa: BLE001
+            log.warning("could not open the preview on the changed tab: %s", e)
         for older in self.store.pending_for(user_id, dashboard_id):  # only once the new preview worked
             self._close(older, "superseded")
         removed = removals.removed_charts(p.get("items") or [p])

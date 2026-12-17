@@ -109,10 +109,13 @@
   }
 
   /* chat */
-  #chatLog { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+  #chatLog { flex: 1; min-height: 180px; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
   .msg { max-width: 92%; overflow-wrap: anywhere; white-space: pre-wrap; }
   .msg.user { align-self: flex-end; background: var(--accent-soft); padding: 8px 12px; border-radius: 10px 10px 2px 10px; }
-  .msg.assistant { align-self: flex-start; }
+  .msg.assistant { align-self: flex-start; white-space: normal; }
+  .msg.assistant .para { white-space: pre-wrap; margin: 0 0 6px; }
+  .msg.assistant ul, .msg.assistant ol { margin: 0 0 6px; padding-left: 20px; } .msg.assistant li { margin: 2px 0; }
+  .msg.assistant > :last-child { margin-bottom: 0; }
   .msg.error { align-self: flex-start; color: var(--bad); background: var(--bad-soft); padding: 8px 12px; border-radius: var(--radius); }
   .msg.note { align-self: stretch; text-align: center; color: var(--faint); font-size: 12.5px; }
   .msg.proposal { align-self: stretch; border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 12px; font-size: 13px; display: flex; align-items: center; gap: 8px; }
@@ -127,7 +130,7 @@
   .suggest { display: block; width: 100%; text-align: left; border: 1px solid var(--line); background: var(--surface); border-radius: var(--radius); padding: 8px 12px;
              margin-bottom: 8px; cursor: pointer; color: var(--text); }
   .suggest:hover { border-color: var(--line-strong); background: var(--subtle); }
-  .ideas { flex: 0 0 auto; max-height: 42%; overflow-y: auto; border-bottom: 1px solid var(--line); padding: 10px 16px; background: var(--subtle); }
+  .ideas { flex: 0 1 auto; min-height: 0; max-height: 42%; overflow-y: auto; border-bottom: 1px solid var(--line); padding: 10px 16px; background: var(--subtle); }
   .ideas-head { display: flex; align-items: center; gap: 6px; width: 100%; background: none; border: 0; padding: 2px 0; cursor: pointer;
                 font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; text-align: left; }
   .ideas-head .chev { margin-left: auto; font-size: 14px; }
@@ -162,8 +165,9 @@
   .help .suggest { font-size: 13px; padding: 6px 10px; margin-bottom: 6px; }
   .help .item.soon { background: var(--subtle); }
   .help .item.soon p { margin: 0; }
-  details.dev { flex: 0 0 auto; border-top: 1px solid var(--line); padding: 8px 12px; font-size: 12.5px; color: var(--muted); }
+  details.dev { flex: 0 1 auto; min-height: 0; overflow-y: auto; border-top: 1px solid var(--line); padding: 8px 12px; font-size: 12.5px; color: var(--muted); }
   details.dev input, details.dev select { height: 28px; padding: 0 6px; margin: 4px 4px 0 0; border: 1px solid var(--line-strong); border-radius: 4px; max-width: 100%; }
+  @media (max-height: 820px) { .ideas { max-height: 30%; } details.dev[open] { max-height: 30%; } }
 
   /* ---------- floating notice (after a change is applied) and toast ---------- */
   .notice { position: fixed; left: 16px; bottom: 16px; z-index: 30; display: flex; align-items: center; gap: 12px; max-width: min(640px, calc(100vw - 32px));
@@ -241,6 +245,12 @@
     .compare { grid-template-columns: 1fr; min-height: 700px; } .compare.flip { min-height: 600px; }
     .brand span { display: none; } .top { gap: 8px; } .top-actions .label { display: none; }
   }
+  @media (max-width: 600px) {   /* a phone: the dashboard name gets the room (BUG-23: it was cut to one letter) */
+    .top { gap: 6px; padding: 0 6px 0 8px; } .top .brand, .top .sep, #usageBtn { display: none; }
+    .top-actions { gap: 0; } .top-actions .btn.quiet { padding: 0 6px; } #askBtn { padding: 0 8px; } #askBtn .label-s { display: none; }
+    .dash-btn { max-width: 100%; padding: 6px 8px; } .dash-btn .n { display: none; }
+    .pending { padding: 0 6px; } .pending .label-s { display: none; }
+  }
 </style>
 </head>
 <body>
@@ -288,11 +298,11 @@
       </div>
     </div>
     <div class="top-actions">
-      <button class="btn small pending" id="pendingBtn" hidden><span class="dot"></span>Change to review</button>
+      <button class="btn small pending" id="pendingBtn" hidden><span class="dot"></span><span class="label-s">Change to review</span></button>
       <button class="btn quiet" id="historyBtn" title="Changes made on this dashboard"><svg class="icon"><use href="#i-clock"/></svg><span class="label">History</span></button>
       <button class="btn quiet" id="usageBtn" title="Cost and quality of the assistant" hidden><span class="label">Usage</span></button>
       <button class="btn quiet" id="helpBtn" title="What the assistant can do"><svg class="icon"><use href="#i-help"/></svg><span class="label">Help</span></button>
-      <button class="btn primary" id="askBtn"><svg class="icon"><use href="#i-chat"/></svg>Ask AI</button>
+      <button class="btn primary" id="askBtn"><svg class="icon"><use href="#i-chat"/></svg><span class="label-s">Ask AI</span></button>
       <span class="sep"></span>
       <div class="user">
         <button class="avatar" id="avatar" aria-haspopup="true" aria-expanded="false" title="Account"></button>
@@ -453,13 +463,20 @@ function showDashboard() {
 }
 
 /* ---------------------------------------------------------------- floating notice (applied -> Undo) */
+/* it goes by itself after a while (BUG-31: an "Applied ... Undo" stayed for an hour): Undo stays in History.
+   Not while the pointer or keyboard is on it. */
+let bannerTimer = null;
+function bannerLater(ms) { clearTimeout(bannerTimer); bannerTimer = setTimeout(hideBanner, ms); }
 function banner(text, actions) {
   $('bannerText').textContent = text;
   const box = $('bannerActions'); box.innerHTML = '';
   (actions || []).forEach(a => box.appendChild(btn(a.cls || 'small', a.label, a.fn)));
-  $('banner').hidden = false;
+  $('banner').hidden = false; bannerLater(20000);
 }
-function hideBanner() { $('banner').hidden = true; }
+function hideBanner() { clearTimeout(bannerTimer); $('banner').hidden = true; }
+$('banner').addEventListener('mouseenter', () => clearTimeout(bannerTimer));
+$('banner').addEventListener('focusin', () => clearTimeout(bannerTimer));
+$('banner').addEventListener('mouseleave', () => bannerLater(8000));
 
 /* ---------------------------------------------------------------- side panel */
 function showTab(name) {
@@ -494,8 +511,34 @@ $('avatar').onclick = e => { e.stopPropagation(); toggleMenu($('userMenu').hidde
 document.addEventListener('click', e => { if (!$('userMenu').hidden && !$('userMenu').contains(e.target)) toggleMenu(false); });
 
 /* ---------------------------------------------------------------- chat */
+/* the assistant writes a little markdown: **bold**, "- " and "1. " lists, "# " headings. Shown as such, built from
+   text nodes only, never as HTML (BUG-01: "**Change charts:**" was shown as it was typed) */
+function richText(box, text) {
+  const inline = (parent, line) => line.split(/(\*\*[^*\n]+\*\*)/).forEach(part => {
+    if (/^\*\*[^*\n]+\*\*$/.test(part)) parent.appendChild(el('b', '', part.slice(2, -2)));
+    else if (part) parent.appendChild(document.createTextNode(part));
+  });
+  let list = null, lines = [];
+  const flush = () => {
+    if (!lines.length) return;
+    const p = el('div', 'para'); lines.forEach((l, i) => { if (i) p.appendChild(document.createTextNode('\n')); inline(p, l); });
+    box.appendChild(p); lines = [];
+  };
+  String(text || '').split('\n').forEach(raw => {
+    const line = raw.replace(/^\s*#{1,4}\s+(.+)$/, '**$1**');
+    const m = line.match(/^\s*(?:([-*\u2022])|(\d+)[.)])\s+(.*)$/);
+    if (m) {
+      flush();
+      const tag = m[1] ? 'UL' : 'OL';
+      if (!list || list.tagName !== tag) { list = el(tag.toLowerCase()); if (m[2] && m[2] !== '1') list.start = +m[2]; box.appendChild(list); }
+      const li = el('li'); inline(li, m[3]); list.appendChild(li);
+    } else { list = null; if (line.trim()) lines.push(line); else flush(); }
+  });
+  flush();
+}
 function bubble(kind, text) {
-  const b = el('div', 'msg ' + kind, text); const log = $('chatLog'); log.appendChild(b); log.scrollTop = log.scrollHeight; return b;
+  const b = el('div', 'msg ' + kind, kind === 'assistant' ? undefined : text);
+  if (kind === 'assistant') richText(b, text); const log = $('chatLog'); log.appendChild(b); log.scrollTop = log.scrollHeight; return b;
 }
 /* thumbs on a reply: saved on that reply's trace, so the usage page shows which prompt versions answer well */
 function thumbs(b, traceId) {
@@ -765,7 +808,9 @@ function proposalLine(p) {
 function settleLine(id, text) {
   const row = $('chatLog').querySelector(`.msg.proposal[data-id="${id}"]`); if (!row) return;
   delete row.dataset.open; row.querySelector('button')?.remove();
-  row.appendChild(el('span', 'tag', text)); row.classList.add('settled');
+  const tag = row.querySelector('span.tag');   // one tag, always the latest (BUG-05: "Applied" stayed after Undo)
+  if (tag) tag.textContent = text; else row.appendChild(el('span', 'tag', text));
+  row.classList.add('settled');
 }
 
 /* ---------------------------------------------------------------- review */
@@ -819,7 +864,7 @@ function openReview(p) {
       cb.onchange = () => { li.classList.toggle('off', !cb.checked); bundleTicks(); };
       li.append(cb, el('span', '', (i + 1) + '. ' + it.summary)); ul.appendChild(li);
     });
-    const note = el('p', 'bundle-note', 'All of them are applied together, or none. Undo takes them all back.');
+    const note = el('p', 'bundle-note', ALL_TOGETHER); note.id = 'bundleNote';
     const upd = btn('small', 'Update preview', () => keepOnly(p)); upd.id = 'keepBtn'; upd.hidden = true;
     box.append(ul, note, upd);
   } else if (p.kind === 'sql') {
@@ -835,8 +880,7 @@ function openReview(p) {
     wb.appendChild(el('b', '', p.removes > 0 ? 'This removes charts from the dashboard' : 'Check the preview before approving')); const ul = el('ul');
     p.warnings.forEach(w => ul.appendChild(el('li', '', w))); wb.appendChild(ul); wb.hidden = false;
   } else wb.hidden = true;
-  $('compare').classList.toggle('flip', isDash); $('seg').hidden = !isDash;
-  if (isDash) setView('after'); else $('compare').querySelectorAll('figure').forEach(f => f.classList.remove('off'));
+  state.reviewDash = isDash; fitCompare(true);
   $('capBefore').textContent = isDash ? 'Now (live dashboard)' : 'Now (live chart)';
   $('capAfter').textContent = ['duplicate_dashboard', 'new_dashboard'].includes(p.kind) ? 'The new dashboard (preview)' : 'After change (preview)';
   if (isDash) {
@@ -848,10 +892,34 @@ function openReview(p) {
     mount($('afterHolder'), 'metabase-question', 'question-id', p.draft_id, withTitle);
   }
   $('reviewPane').hidden = false;
-  $('approveBtn').disabled = $('rejectBtn').disabled = false; $('approveBtn').focus();
+  $('approveBtn').disabled = $('rejectBtn').disabled = false; $('approveBtn').title = ''; $('approveBtn').focus();
+  if (p.id) api('GET', `/api/proposals/${p.id}`).then(q => { if (state.pending === p && q.status !== 'pending') outOfDate(p, q.status); }).catch(() => {});
 }
+/* a preview reopened after it was replaced, approved or ended: say so, offer no Approve (BUG-29) */
+const ENDED = {superseded: 'it was replaced by a newer change', applied: 'it was already applied', rejected: 'it was rejected',
+               expired: 'it expired', undone: 'it was applied and then undone', stale: 'the dashboard changed since'};
+function outOfDate(p, status) {
+  $('approveBtn').disabled = $('rejectBtn').disabled = true; $('approveBtn').title = 'This preview is out of date';
+  const wb = $('warnBox'); wb.classList.add('danger'); wb.replaceChildren(el('b', '', 'This preview is out of date'),
+    el('div', '', `Nothing will be applied from it: ${ENDED[status] || 'it is ' + status}. Ask again for a new preview.`));
+  wb.hidden = false; state.pending = null; settleLine(p.id, status === 'superseded' ? 'Replaced by a newer change' : 'No longer available');
+}
+const ALL_TOGETHER = 'All of them are applied together, or none. Undo takes them all back.';
+/* side by side only when each chart gets enough width; else one at a time with the Now / After switch
+   (BUG-35: at 1366 px a pie's legend and an axis title were cut off) */
+const MIN_CHART_WIDTH = 560;
+function fitCompare(opening) {
+  const side = window.innerWidth > 900 ? 340 : 0, flip = state.reviewDash || (window.innerWidth - side - 36) / 2 < MIN_CHART_WIDTH;
+  const was = $('compare').classList.contains('flip');
+  $('compare').classList.toggle('flip', flip); $('seg').hidden = !flip;
+  if (flip && (opening || !was)) setView('after'); else if (!flip) $('compare').querySelectorAll('figure').forEach(f => f.classList.remove('off'));
+}
+window.addEventListener('resize', () => { if (!$('reviewPane').hidden) fitCompare(); });
 function bundleTicks() {
   const boxes = [...$('changeBox').querySelectorAll('.bundle input')], on = boxes.filter(b => b.checked).length;
+  $('bundleNote').textContent = on === boxes.length ? ALL_TOGETHER   // says what will really happen (BUG-03)
+    : !on ? 'Nothing is ticked: tick at least one change, or press Reject.'
+    : `Only the ${on} ticked change${on === 1 ? '' : 's'} will be kept. Press "Update preview" to see ${on === 1 ? 'it' : 'them'} before approving.`;
   $('keepBtn').hidden = on === boxes.length;
   $('approveBtn').disabled = on !== boxes.length;  // the preview must match what is approved
   $('approveBtn').title = on === boxes.length ? '' : 'Press "Update preview" first';
@@ -901,7 +969,13 @@ async function undo(id) {
   undoing.add(id);
   try {
     await api('POST', `/api/proposals/${id}/undo`);
-    hideBanner(); showDashboard(); toast('Change undone. It is back to how it was.'); bubble('note', 'Change undone.');
+    hideBanner(); settleLine(id, 'Undone'); toast('Change undone. It is back to how it was.');
+    const me = await api('GET', '/api/me').catch(() => null);   // an undone new dashboard leaves the list (BUG-21)
+    if (me) state.dashboards = me.dashboards;
+    if (state.current && !state.dashboards.some(d => d.id === state.current)) {
+      if (state.dashboards.length) await selectDashboard(state.dashboards[0].id);
+      else { state.current = null; renderTabs(); showDashboard(); }
+    } else { renderTabs(); showDashboard(); bubble('note', 'Change undone.'); }
   } catch (e) { toast(e.message, true); }
   undoing.delete(id);
   loadHistory(); loadSuggestions();

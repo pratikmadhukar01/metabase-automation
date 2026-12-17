@@ -104,56 +104,56 @@ re-tested in the app the way it was found).
 | BUG-01 | Chat replies show raw markdown (`**bold**`) | Low–Medium | Open | | |
 | BUG-02 | A dashboard copy renames every chart "… - Duplicate" without saying so | Low | Open | | |
 | BUG-03 | "All of them are applied together, or none" stays while a change is unticked | Low | Open | | |
-| BUG-04 | "orange" is drawn yellow | Medium | Open | | |
+| BUG-04 | "orange" is drawn yellow | Medium | **Verified** | Orange is #F2A86F and yellow #F9D45C (they were swapped near-yellows) | tests + eval; live 3/3: orange on 3 charts, saved as #F2A86F |
 | BUG-05 | A change still shows "Applied" after it was undone | Low | Open | | |
-| BUG-06 | A chart named casually ("the signup trend chart") is refused | Medium–High | Open | | |
+| BUG-06 | A chart named casually ("the signup trend chart") is refused | Medium–High | **Verified** | A casual name that matches exactly one chart by its distinctive words ("signup trend chart") is accepted; two or more matches still ask | tests + eval; live 3/3: "signup trend chart", "signup chart", "segment chart" each found the right chart |
 | BUG-07 | When a guard refuses, the user gets a generic "tell me once more" | Medium | **Verified** | When nothing was prepared (a refusal, a false "preview ready", or out of AI rounds), the AI is asked once more for an answer in words with the real reason or question; if it still gives none, the code gives the last refusal ("Which chart do you mean: A, B or C?") | 5 tests, 2 eval cases; live chat: 2 out-of-rounds requests that gave "try asking in a simpler way" now give the real reason; an unclear chart gets "Which chart …?" |
 | BUG-08 | Reply repeats "I've prepared a preview" twice | Low | Open | | |
-| BUG-09 | Splitting a dashboard without tabs into two named tabs fails with a false statement | Medium | Open | | |
+| BUG-09 | Splitting a dashboard without tabs into two named tabs fails with a false statement | Medium | **Verified** | A dashboard with no tabs takes the first tab's name from the other name the user gave; the same new tab proposed twice in one turn keeps the last; a chart named "on its own tab" must be moved there (no empty tab) | tests + eval; live 3/3: "split into 2 tabs, Customers by City on its own tab" → "call them Cities and Overview" → Overview (others) + Cities (the chart). Runs before the fixes found the double-proposal and empty-tab cases |
 | BUG-10 | A preview opens on the first tab, not on the tab with the change | Low–Medium | Open | | |
-| BUG-11 | "Stacked" bar charts are built side by side | Medium | Open | | |
+| BUG-11 | "Stacked" bar charts are built side by side | Medium | **Verified** | New charts take `stacked` and set the stack type; the preview says "bars stacked" | tests; live 3/3: three new stacked bar charts (city × segment, month × segment), preview "bars stacked" |
 | BUG-12 | A follow-up correction changes the wrong (existing) chart | High | **Verified** | With a new chart waiting in the preview, a correction ("those bars …") goes to that new chart; changing an existing chart the user did not name is refused; new charts take `stacked` | tests; live on First Sales Dashboard: "I wanted them side by side" and the QA wording "I wanted them stacked" both re-made the new chart, existing charts untouched |
-| BUG-13 | A pending new chart is dropped by the next, unrelated proposal | Medium | Open | | |
+| BUG-13 | A pending new chart is dropped by the next, unrelated proposal | Medium | **Verified** | A new change keeps the earlier waiting parts it does not redo; the preview says "Still in this preview from before, not yet approved: …" | tests; live 3/3: a new chart left open, then an unrelated change → both in one preview, with the note |
 | BUG-14 | An unsupported request is answered with a different change | High | **Verified** | Stacking is now a tool option (`stacked`); a stack request may only produce stacking, or a data change adding only the split the user named; one series → honest "nothing to stack" | tests + 1 eval case; live: 2 one-series charts honestly refused; "stack … by order status" → stacked bars, setting checked in Metabase |
-| BUG-15 | Misleading capability answer ("Yes, stacked bars are possible") with an offer to delete a chart | Medium | Open | | |
-| BUG-16 | New charts asked for "at the top" are added at the bottom | Medium | Open | | |
-| BUG-17 | Moving charts "to the top" stacks them in one column / never in the asked order | Medium | Open | | |
+| BUG-15 | Misleading capability answer ("Yes, stacked bars are possible") with an offer to delete a chart | Medium | **Verified** | The capability answer is honest: stacking needs a second split; one series has nothing to stack | tests; live 3/3: "can you make stacked bar charts?", "is it possible to stack…", "can Customers by City be stacked?" → honest, offers a split by segment |
+| BUG-16 | New charts asked for "at the top" are added at the bottom | Medium | **Verified** | `position: top` for new charts (inferred from "at the top"): placed after opening headings, in a new first row; the preview says "at the top" | tests + eval; live 3/3: a number, a pie and two headline numbers "at the top" → "… at the top" |
+| BUG-17 | Moving charts "to the top" stacks them in one column / never in the asked order | Medium | **Verified** | move_to_top takes `together_with`: the charts go side by side in the order named, sharing the row; the tool refuses if the user named more charts than it moves, or in another order; the preview shows the widths | tests + 2 eval cases; live: run 1 moved one chart (fixed), then the preview failed for a copy (fixed), then the order was wrong once (fixed); final 3/3 in the order said, 12 of 24 columns each |
 | BUG-18 | New dashboard silently replaces asked-for measures with unrelated charts | High | **Verified** | Charts a request lists are the only ones built, and each listed title must describe its data; a "yes" keeps the user's list; the same chart twice is refused; a new-dashboard request never changes the open dashboard; what was left out is said | tests + 1 eval case; live: QA T35 prompt → no fake charts, says which need date calculations and asks |
 | BUG-19 | The assistant says data does not exist when it does | High | **Verified** | A reply saying data is missing is checked against the columns: if columns matching the user's words exist, the AI is told them and answers again | tests + 1 eval case; live: QA T36 prompt → names order_delivered_customer_date and order_estimated_delivery_date |
 | BUG-20 | "only show 2017" becomes "this year" | High | **Verified** | One period reader for every date: a named year/month/quarter/date range becomes exactly that range; a change using a different period than the user named is refused | period tests, 2 eval cases; live chat: "only show 2017" → is in 2017, "only the year 2018" → is in 2018 |
 | BUG-21 | Dashboard picker still lists a dashboard after its creation was undone | Low | Open | | |
 | BUG-22 | The undo for "new dashboard" is not on that dashboard's History | Low | Open | | |
 | BUG-23 | On a phone the dashboard name is cut to one letter | Low | Open | | |
-| BUG-24 | A new dashboard can contain the same chart twice | Medium | Open | | |
-| BUG-25 | "The AI took too long to answer" | Medium | Open | | |
+| BUG-24 | A new dashboard can contain the same chart twice | Medium | **Verified** | A new dashboard refuses the same chart twice (QA T35) | tests; live 3/3 new dashboards (3 different charts each), no duplicates |
+| BUG-25 | "The AI took too long to answer" | Medium | **Fixed** | When time runs out after changes were prepared, the preview is shown instead of an error | 2 tests (a timeout on the final answer, with and without prepared changes); not forced live: a real timeout cannot be made on demand |
 | BUG-26 | Self-contradicting answer ("Yes, I can!" … then it cannot) | Low–Medium | Open | | |
-| BUG-27 | "As percentages of total" just adds a % sign to the counts | Medium | Open | | |
-| BUG-28 | Help says joins and other tables are not possible, but they work | Medium | Open | | |
+| BUG-27 | "As percentages of total" just adds a % sign to the counts | Medium | **Verified** | A % style is refused when the user asks for a share of the total, or when the numbers are above 100 (they are counts, not percentages) | tests + eval; live 3/3: refused for a share of counts (offers a pie); a share of revenue and a share of customers → a pie |
+| BUG-28 | Help says joins and other tables are not possible, but they work | Medium | **Verified** | Help text rewritten: joins and other tables of the database work; "Not possible yet" lists the real limits | live: Help → "Change what a chart shows …", "joining tables where needed"; the old text is gone |
 | BUG-29 | An already-superseded preview still shows an old "Now" and an Approve button | Low | Open | | |
 | BUG-30 | In a narrower window the conversation is about two lines tall | Low–Medium | Open | | |
 | BUG-31 | An old "Applied … Undo" toast stays on screen for a long time | Low | Open | | |
 | BUG-32 | The header Help button closes the open panel instead of showing Help | Low | Open | | |
 | BUG-33 | Colours set for pie slices that are hidden in "Other" | Low | Open | | |
-| BUG-34 | Says the pie cannot do what it already does | Medium | Open | | |
+| BUG-34 | Says the pie cannot do what it already does | Medium | **Verified** | A pie's percentages (legend / inside / both / off) and its total, and a number's prefix/suffix, can be set; `get_chart` lists what a chart already shows | tests + eval; live 3/3: percentages on the slices, total + percentages, "orders" after Total Orders |
 | BUG-35 | Preview charts are cut off on the right | Low | Open | | |
-| BUG-36 | One half of a two-part request silently dropped | Medium | Open | | |
-| BUG-37 | "A filter that works on all charts" connects 3 of 13, without saying why | Medium | Open | | |
+| BUG-36 | One half of a two-part request silently dropped | Medium | **Verified** | A second colour rule in the same message builds on the first instead of replacing it | tests + eval; live 3/3: "red below 1.5 crore and green above 2 crore" and two others → both rules in one preview |
+| BUG-37 | "A filter that works on all charts" connects 3 of 13, without saying why | Medium | **Verified** | A filter "on all charts" connects through joins and linked tables too, and names each chart left out with the reason | tests + eval; live 3/3 on the Kaggle dashboard: state 7 of 16, order status 10 of 16, product category 3 of 16, each with "Not connected: … (reason)" |
 | BUG-38 | "Last 12 months" becomes "last year" | High | **Verified** | Filter defaults take any "last N days/weeks/months/years" (past12months), plus years, months, quarters and date ranges, in the form the filter type takes; "lastyear" for "last 12 months" is refused | period tests, 3 flow tests, 2 eval cases; live chat: default "the last 12 months" and "2017"; Metabase returns 45,101 orders for 2017 = database |
-| BUG-39 | Renaming a filter to its current name renames it to something else | Medium | Open | | |
-| BUG-40 | Layout sizes worked out wrong | Medium | Open | | |
+| BUG-39 | Renaming a filter to its current name renames it to something else | Medium | **Verified** | A filter rename must use the name the user gave; renaming to the current name is refused | tests + eval; live 3/3: "to Customer City", "call it Town" → exact names; "rename City to City" → "already called City" |
+| BUG-40 | Layout sizes worked out wrong | Medium | **Verified** | `width`/`height`/`times` for exact sizes (half, a third, twice as tall) | tests + 2 eval cases; live 3/3: half → 12 of 24, twice as tall 6 → 12 rows, a third → 8 of 24 |
 | BUG-41 | An idea card offers a change the assistant then refuses | Low | Open | | |
 | BUG-42 | A two-measure chart is built with only one measure, under a title naming both | High | **Verified** | A chart can hold up to 3 measures (`more`), drawn as bars/lines in a combo chart; one measure under a title or "in one chart" request naming two is refused; a join that repeats rows (orders → payments) may not count or sum them; "distinct" of an amount is refused | 17 tests, 3 eval cases; live chat on Second Sales Dashboard: both QA wordings built with both measures; Metabase numbers = database |
 | BUG-43 | "Sort lowest first" turns a Top 10 into a bottom 10 | High | **Verified** | Kept the top N: `then_sort` re-orders a top N in a second query step; flipping a top N to ascending is refused unless the user asked for the smallest; SQL the same (sort outside the old query) | tests + 2 eval cases; live: "Top 10 customer cities in ascending order" → same 10 cities, smallest first (Metabase = database); SQL chart wrapped in an outer ORDER BY |
 | BUG-44 | The model's internal instructions shown to the user | Low | Open | | |
 | BUG-45 | "None" shown as a value | Low | Open | | |
-| BUG-46 | "I cannot create a brand new dashboard" when the request also has tabs and a filter | Medium | Open | | |
+| BUG-46 | "I cannot create a brand new dashboard" when the request also has tabs and a filter | Medium | **Verified** | New dashboards take `tabs` (each chart names its tab) and filters; a listed chart's place ("on Trends") and a filter in the list are not read as chart names; "over time" is a date | tests + 2 eval cases; live 3/3 after the fixes: City Review, Payments Overview, Order Insights, each with its tabs, charts and filter |
 | BUG-47 | A new number tile on the Kaggle dashboard counts the demo table | High | **Verified** | A new chart, query change or SQL may not use a same-named table from another schema than the one the dashboard reads, unless the user names that schema; joins by bare name stay in the chart's own schema | 4 tests, 2 eval cases; live chat on Second Sales Dashboard: the AI tried the demo orders, was refused, switched to kaggle.orders |
-| BUG-48 | "Undo only one change of a bundle" by chat is misunderstood | Medium | Open | | |
-| BUG-49 | Confidently wrong about earlier messages in a long chat | Medium | Open | | |
+| BUG-48 | "Undo only one change of a bundle" by chat is misunderstood | Medium | **Verified** | The approved parts with their exact old values reach the model in every context version (the app uses v1, which had none). An "undo one part" answered without a proposal is sent back once with the parts; if still none, the app proposes the reverse of the one part named itself. Guards: the reverse goes to the chart that part changed, and a title goes back only to the old title. A colour can go back to the default when the user asks to undo or reset it | tests; live: "undo only the rename, keep the orange colour", "revert just the title change …, not the colour", "put the old title back on Orders Trend but leave the colour" → exact old title "Orders over Time" (3/3); "undo just the colour change" → that chart's colour to default |
+| BUG-49 | Confidently wrong about earlier messages in a long chat | Medium | **Verified** | In a long chat the first message sent to the AI starts with an app note: how many messages and the user's first message (every context version, v1 included) | tests + eval; live 3/3 (65 messages): "what was the first thing I asked?", "how did this conversation start?", "remind me what my very first request was" → "rename Customers by Segment to Segments", the real first message |
 | BUG-50 | "Revenue by product category" sums catalogue prices | High | **Verified** | Under a sales word, a sum of a list table's column (pointed to, points to nothing, e.g. products) or of a unit price beside a quantity is refused with the right table and the honest way out (SQL) | 8 tests, 2 eval cases; live chat on Third Sales Dashboard: after the final fix 4 runs, never a wrong revenue chart; 2 honest answers, 2 generic replies (out of AI rounds = BUG-07) |
-| BUG-51 | With Metabase down, a reload shows the sign-in page | Medium | Open | | |
-| BUG-52 | History lists only the 20 newest changes, so older ones cannot be undone | Medium–High | Open | | |
-| BUG-53 | Undo refused for the oldest change after the newer ones were undone | Medium | Open | | |
+| BUG-51 | With Metabase down, a reload shows the sign-in page | Medium | **Verified** | When Metabase or the server is down, the page says so with "Try again" and keeps the user signed in; only a real 401 shows the sign-in form | live (mocked responses): 502, 503 and no network → the down message, no sign-in form; Try again → the app; a 401 → the sign-in form |
+| BUG-52 | History lists only the 20 newest changes, so older ones cannot be undone | Medium–High | **Verified** | History always includes every applied change, plus a "Show all N changes" button (the API sends the total) | tests; live: an applied change appears in the first 20 with 60 changes in all; "Show all 62 changes" shown |
+| BUG-53 | Undo refused for the oldest change after the newer ones were undone | Medium | **Verified** | Change fingerprints are keyed by chart and tab names, not ids, so a new id after an undo still matches | tests; live 3/3: three changes approved and undone newest first, three times; the dashboard back exactly as it was |
 | BUG-54 | Any preview of a chart saved inside its dashboard showed on the live dashboard | High | **Verified** | Chart copies are made from the chart's fields, never inside a dashboard (`copy_card`) | 3 tests; live chat: title and type previews of Count by City, live dashboard kept its 4 charts |
 
 ## Patterns
@@ -1286,6 +1286,68 @@ Before committing, each fix was re-tested by chat, the way it was found. All pre
   asks before building the rest. **Pass.**
 - **BUG-19:** the QA T36 prompt → "kaggle.orders has order_delivered_customer_date and
   order_estimated_delivery_date". **Pass.**
+
+### L7. Medium–High and Medium bugs (live chat, real AI, each 3 times)
+Tested on the First and Third Sales Dashboards; the Kaggle dashboard only through previews, all rejected. Every
+change approved for a test was undone afterwards; no previews left open.
+- **BUG-04:** orange on three charts → saved as #F2A86F each time. **Pass.**
+- **BUG-06:** `the signup trend chart`, `the signup chart`, `the segment chart` → the right chart each time. **Pass.**
+- **BUG-40:** `half width` → 12 of 24; `twice as tall` → 6 to 12 rows; `a third of the width` → 8 of 24. **Pass.**
+- **BUG-17:** `move Customers by Segment and Count by City to the top, side by side`, and two others. Fails found and fixed:
+  - Run 1: only one chart moved. Fixed: the tool refuses if the user named more charts than it moves.
+  - Next: "One of the charts to move is no longer on the dashboard": the preview copy has new ids. Fixed.
+  - Next: two full-width charts were "side by side" one under the other. Fixed: they share the row.
+  - Next: once in the wrong order. Fixed: the order named is enforced.
+
+  Final 3/3: side by side, in the order said, 12 of 24 columns each. **Pass.**
+- **BUG-16:** a number, a pie and two headline numbers "at the top" → "… at the top". **Pass.**
+- **BUG-09:** `split this dashboard into 2 tabs, with Customers by City on its own tab` → `call them Cities and
+  Overview`. Fails found and fixed:
+  - The same tab was proposed twice in one turn, then refused as "already exists". Fixed: the last one is kept.
+  - `the segment chart on its own tab` made an empty tab. Fixed: a named chart must be moved there.
+
+  Final 3/3. **Pass.**
+- **BUG-11:** three new stacked bar charts → "bars stacked". `new chart: …, as stacked bars` also said "Not in this
+  preview: as stacked bars"; fixed (how to draw a chart is not another chart). **Pass.**
+- **BUG-15:** three capability questions → honest: one series has nothing to stack, offers a split. **Pass.**
+- **BUG-27:** a share of counts → refused, offers a pie. A share of revenue or of customers → a pie. **Pass.**
+- **BUG-34:** percentages on the slices; total plus percentages; "orders" after Total Orders. **Pass.**
+- **BUG-36:** three "red below X and green above Y" on number tiles → both rules in one preview. **Pass.**
+- **BUG-37:** a state, an order status and a product category filter "on all charts" (Kaggle, 16 charts) → 7, 10
+  and 3 connected, the rest named with the reason. **Pass.**
+- **BUG-24:** three new dashboards → three different charts each. A new dashboard also took filters from earlier,
+  finished requests; fixed: filters only from this request. **Pass.**
+- **BUG-46:** new dashboards with two tabs and a filter. "orders over time on Trends" was read as a chart name, and
+  "over time" was not seen as a date; both fixed. Final 3/3. **Pass.**
+- **BUG-39:** a City filter added for the test, then: `rename … to Customer City` and `call the city filter Town`
+  → exact names; `rename the City filter to City` → "already called City". Filter undone. **Pass.**
+- **BUG-13:** a new chart left open, then an unrelated change, three times → both in one preview, with the note.
+  The second new chart first failed: it took the SQL copy route, and the error now names propose_new_chart. **Pass.**
+- **BUG-53:** three changes approved and undone newest first, three rounds → dashboard exactly as before. **Pass.**
+- **BUG-52:** an approved change is listed among the first 20 of 60; "Show all 62 changes" shown. **Pass.**
+- **BUG-51:** responses mocked: 502, 503 and no network → the down message, still signed in; "Try again" → the
+  app; a 401 → the sign-in form. **Pass.**
+- **BUG-28:** Help shows the corrected text. **Pass.**
+- **BUG-48:** one approved two-part change (title and colour), then "undo one part". Fails found and fixed:
+  - The title came back with another capital letter. Fixed: the exact old title.
+  - The app runs context v1, which never showed the AI the recent changes. Fixed: they are used in code for every
+    version.
+  - The AI said "it already has that title", or wrote "I've prepared a preview" without making one. Fixed: it is
+    sent back once with the parts, then the app proposes the reverse itself.
+  - It once invented a title ("Monthly Orders"), and once undid the colour of the wrong chart. Fixed: both
+    refused by code.
+
+  Final: `undo only the rename, keep the orange colour`, `revert just the title change …, not the colour`, `put
+  the old title back on Orders Trend but leave the colour` → "Orders over Time" exactly (3/3); `undo just the
+  colour change` → the right chart's colour to default. **Pass.**
+- **BUG-49:** a 65-message chat. `what was the first thing I asked you in this chat?`, `how did this conversation
+  start?`, `remind me what my very first request here was` → "rename Customers by Segment to Segments", the real
+  first message (3/3). The note first reached only v2/v3; now every version. **Pass.**
+- Gemini: the old key's project hit its monthly cap; the new key is on the free tier (500 requests a day, 15 a
+  minute), so the last runs were paced one message every 90 s.
+- Cleanup: another user (user 4) changed colours on the Third Sales Dashboard during the run, so Undo of the test
+  change was refused (correctly); only its title was put back ("Orders over Time"). Their colours were left.
+- **BUG-25:** covered by tests only; a real timeout cannot be forced.
 
 ---
 

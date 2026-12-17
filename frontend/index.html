@@ -45,7 +45,8 @@
   #loginView { min-height: 100%; display: grid; place-items: center; padding: 24px; }
   .login { width: 100%; max-width: 360px; }
   .login .brand { margin-bottom: 24px; }
-  .login form { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 24px; }
+  .login form, .login #downBox { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 24px; }
+  #downBox p { color: var(--muted, #667); font-size: 13px; }
   .login h1 { font-size: 18px; margin: 0 0 4px; }
   .login p { margin: 0 0 20px; color: var(--muted); }
   .login label { display: block; font-size: 13px; font-weight: 500; margin-bottom: 4px; }
@@ -266,6 +267,11 @@
       <button class="btn primary" id="loginBtn" type="submit">Sign in</button>
       <div id="loginMsg" role="alert"></div>
     </form>
+    <div id="downBox" hidden>
+      <h1>Metabase is not reachable</h1>
+      <p id="downMsg">The dashboards cannot be loaded right now. You are still signed in: nothing to type again.</p>
+      <button class="btn primary" id="retryBtn" type="button">Try again</button>
+    </div>
     <div class="foot">Every change is previewed and applied only after you approve it.</div>
   </div>
 </div>
@@ -387,13 +393,14 @@ const state = { dashboards: [], current: null, pending: null, charts: [], filter
                 sugg: null, ideasAsked: {}, ideasLoading: null, ideasNote: '', ideasClosed: localStorage.getItem('ideasClosed') === '1' };
 
 /* ---------------------------------------------------------------- helpers */
-async function api(method, path, body) {
+async function api(method, path, body, onHeaders) {
   const r = await fetch(path, { method, credentials: 'same-origin',
     headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
   const data = await r.json().catch(() => ({}));
   // signed out meanwhile (session expired, password changed): back to the sign-in page instead of errors everywhere
   if (r.status === 401 && path !== '/api/me' && !path.startsWith('/api/auth/')) { location.reload(); }
   if (!r.ok) { const e = new Error(data.detail || 'Something went wrong.'); e.status = r.status; throw e; }
+  if (onHeaders) onHeaders(r.headers);
   return data;
 }
 let toastTimer;
@@ -546,7 +553,7 @@ function renderGuide() {
   const all = ideas(), g = $('guide'); g.innerHTML = '';
   const info = {
     'Charts': 'Change the chart type (bar, line, area, pie, table and more), the title or the description.',
-    'Data': 'Change what a chart shows: top 5, group by, totals or averages, filters. Or add a brand new chart. Only tables already on this dashboard are used.',
+    'Data': 'Change what a chart shows: top 5, group by, totals or averages, filters, two or three measures in one chart. Or add a brand new chart from any table in the dashboard\'s database, joining tables where needed (orders with their customers, for example).',
     'Filters': 'Add a new filter (a list of values or a date range), connect a filter to more charts, or set or clear its default value.',
     'Build': 'Add a tab, a heading or a note, or build a whole new dashboard with its own charts. Only tables this dashboard already uses.',
     'Layout': 'Move or resize a chart, make it full width, or remove it from this dashboard (the chart itself is kept).',
@@ -559,7 +566,7 @@ function renderGuide() {
     g.appendChild(card);
   });
   const soon = el('div', 'item soon'); soon.append(el('h4', '', 'Not possible yet'),
-    el('p', '', 'Deleting a chart or dashboard completely, filters with several default values, tables this dashboard does not use, and charts that use joins or custom columns.'));
+    el('p', '', 'Deleting a chart or dashboard completely, filters with several default values, tables from another database, and calculated columns (such as days between two dates) outside SQL charts.'));
   g.appendChild(soon);
 }
 /* ---------------------------------------------------------------- suggestions (tips from the app, ideas from Gemini) */
@@ -906,8 +913,12 @@ $('laterBtn').onclick = closeReview;
 /* ---------------------------------------------------------------- history */
 async function loadHistory() {
   const id = state.current; if (!id) return;
-  let rows = [];
-  try { rows = await api('GET', `/api/dashboards/${id}/history`); } catch (e) { return; }
+  let rows = [], total = 0;
+  const every = state.historyAll === id;   // "Show all changes" was clicked on this dashboard
+  try {
+    rows = await api('GET', `/api/dashboards/${id}/history${every ? '?every=true' : ''}`, undefined,
+      h => { total = Number(h.get('X-Total-Count')) || 0; });
+  } catch (e) { return; }
   if (id !== state.current) return;   // another dashboard was opened meanwhile
   const box = $('history'); box.innerHTML = '';
   if (!rows.length) box.appendChild(el('div', 'empty', 'No changes on this dashboard yet.'));
@@ -922,6 +933,10 @@ async function loadHistory() {
     if (acts.children.length) d.appendChild(acts);
     box.appendChild(d);
   });
+  if (total > rows.length) {   // older finished changes; anything that can still be undone is always listed above
+    const more = btn('quiet small', `Show all ${total} changes`, () => { state.historyAll = id; loadHistory(); });
+    more.classList.add('more'); box.appendChild(more);
+  }
   const pending = rows.find(r => r.status === 'pending');
   if ($('reviewPane').hidden) state.pending = pending || null;
   updatePending();
@@ -1010,7 +1025,16 @@ $('devBtn').onclick = async () => {
   } catch (e) { toast(e.message, true); }
 };
 
-start().catch(e => { if (e.status !== 401) { $('loginMsg').textContent = e.message; } });
+/* signed out (401): the sign-in form. Anything else (Metabase down: 502/503/504, no network): say so and offer a
+   retry, never the sign-in form, which would make people type their password for nothing (BUG-51). */
+function startFailed(e) {
+  if (e.status === 401) { $('loginForm').hidden = false; $('downBox').hidden = true; return; }
+  $('loginForm').hidden = true; $('downBox').hidden = false;
+  $('downMsg').textContent = (e.status >= 500 ? 'Metabase is not answering right now' : 'The server could not be reached')
+    + '. You are still signed in: nothing to type again. ' + (e.message && e.status ? '(' + e.message + ')' : '');
+}
+$('retryBtn').onclick = () => { $('retryBtn').disabled = true; start().then(() => { $('downBox').hidden = true; $('loginForm').hidden = false; }).catch(startFailed).finally(() => { $('retryBtn').disabled = false; }); };
+start().catch(startFailed);
 </script>
 </body>
 </html>

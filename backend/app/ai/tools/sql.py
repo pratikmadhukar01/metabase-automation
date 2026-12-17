@@ -14,7 +14,8 @@ from app.safety import sqlcheck
 QB_MESSAGE = "This chart is built with the query builder, not SQL: use get_query and propose_query to change its data."
 QB_NEW_CHART = (
     "This chart is built with the query builder, so a new chart with its own SQL cannot be based on it. "
-    "Pick a SQL chart instead, or change this chart's data with propose_query."
+    "For a new chart, use propose_new_chart (a table from get_tables and a query: no SQL needed); to change this "
+    "chart's own data, use propose_query."
 )
 
 

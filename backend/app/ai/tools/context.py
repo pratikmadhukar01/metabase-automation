@@ -19,6 +19,7 @@ class Context:
         self._dash: dict[int, JsonDict] = {}
         self.said = ""  # the user's message now ("" outside a chat: no guess checks then)
         self.earlier = ""  # the chat before it and recent changes: what "it" can point to
+        self.thread = ""  # the user's earlier messages of the request still being worked out (answers to questions)
         self.last_ask = ""  # the user's previous message ("rename the tabs" -> "the first two")
         self.last_reply = ""  # the assistant's previous message (what a "yes" agrees to)
         self.pending_new: list[str] = []  # titles of new charts waiting in an open preview (BUG-12)
@@ -123,6 +124,27 @@ def mentioned(name: Any, text: str) -> bool:
     return str(name).lower() in text.lower() or len(want & have) * 2 >= len(want)
 
 
+def _stem5(text: Any) -> set[str]:
+    return {w[:5] for w in words(text)}
+
+
+_TREND = re.compile(r"\b(trend|over time|timeline)\b", re.I)
+
+
+def only_match(target: JsonDict, charts: Any, said: str) -> bool:
+    """The chart the model picked is the only one the user's words point to: it shares a word with them ("signup"
+    for "Customers by Signup Date") and no other chart does. BUG-06: a casual name was refused as unclear. "trend"
+    counts for a line or area chart."""
+    said_words = _stem5(said)
+
+    def hits(c: JsonDict) -> int:
+        trend = bool(_TREND.search(said)) and c.get("display") in ("line", "area")
+        return len(_stem5(c.get("name")) & said_words) + trend
+
+    best = hits(target)
+    return best > 0 and all(hits(c) < best for c in charts if c is not target and c.get("id") != target.get("id"))
+
+
 def unclear_chart(ctx: "Context", dashboard_id: int, chart_id: Any) -> str | None:
     """'make it a line chart' with no chart named now or before: Gemini must ask, not pick one."""
     charts = ctx.charts_on(dashboard_id) if ctx.said else {}
@@ -133,6 +155,8 @@ def unclear_chart(ctx: "Context", dashboard_id: int, chart_id: Any) -> str | Non
         return None
     target = charts.get(int(chart_id)) if str(chart_id).isdigit() else None
     if target and mentioned(target["name"], ctx.earlier):
+        return None
+    if target and only_match(target, charts.values(), ctx.said):  # "the signup trend chart": one chart says signup
         return None
     names = ", ".join(f'"{c["name"]}"' for c in list(charts.values())[:8])
     return f"The user did not say which chart they mean. Do not guess: ask them which one ({names})."

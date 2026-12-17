@@ -992,3 +992,110 @@ def test_a_table_written_inside_the_query_is_the_charts_table(svc, store, shop, 
     p, err = _new_chart(svc, store, alice, "add a chart of orders per month", None,
                         {"metric": "count", "group_by": ["city"]}, title="Orders")  # fmt: skip
     assert p is None and 'needs "table" (beside "query"' in err and "'None'" not in err
+
+
+def _new_ids(mb):
+    """What Metabase does when an Undo re-adds cards and tabs: the same cards and tabs come back with new ids."""
+    d = mb.dashboards[4]
+    tabs = {t["id"]: t["id"] + 500 for t in d.get("tabs") or []}
+    for t in d.get("tabs") or []:
+        t["id"] = tabs[t["id"]]
+    for dc in d["dashcards"]:
+        dc["id"] += 1000
+        dc["dashboard_tab_id"] = tabs.get(dc.get("dashboard_tab_id"), dc.get("dashboard_tab_id"))
+
+
+@pytest.mark.parametrize("tool, args", [
+    ("propose_rename", {"renames": [{"what": "tab", "name": "Tab 1", "new_name": "Sales"}]}),
+    ("propose_move_to_tab", {"tab": "Tab 1", "chart_ids": [50]}),
+])  # fmt: skip
+def test_undo_still_works_when_newer_undos_gave_the_cards_new_ids(svc, mb, alice, tool, args):
+    """BUG-53: after the newer changes were undone, Metabase had re-added cards and tabs with new ids, and the
+    older change's Undo was refused as "changed again after your update"."""
+    _split_tabs(mb)
+    p = build(svc, alice, tool, **args)
+    svc.approve(alice, p["id"])
+    _new_ids(mb)
+    assert svc.undo(alice, p["id"])["status"] == "undone"
+
+
+def test_undo_is_still_refused_after_a_real_newer_edit(svc, mb, alice):
+    _split_tabs(mb)
+    p = build(svc, alice, "propose_move_to_tab", tab="Tab 1", chart_ids=[50])
+    svc.approve(alice, p["id"])
+    _new_ids(mb)
+    mb.dashboards[4]["dashcards"][0]["col"] += 1  # someone moved a chart
+    expect(409, svc.undo, alice, p["id"])
+
+
+def test_new_charts_asked_at_the_top_go_to_the_top_side_by_side(svc, mb, alice):
+    """BUG-16: "add headline numbers at the top" put them at the bottom."""
+    chart = {"table": "orders", "display": "scalar", "query": {"metric": "count"}}
+    p = build(svc, alice, "propose_new_chart", title="Orders", position="top", **chart)
+    assert "at the top" in public(p)["new"]
+    svc.approve(alice, p["id"])
+    q = build(svc, alice, "propose_new_chart", title="Revenue", position="top",
+              **dict(chart, query={"metric": "sum", "column": "amount"}))  # fmt: skip
+    svc.approve(alice, q["id"])
+    cards = mb.dashboards[4]["dashcards"]
+    new = {dc["card_id"]: (dc["row"], dc["col"]) for dc in cards if dc["card_id"] in (p["new_card_id"], q["new_card_id"])}
+    assert new[p["new_card_id"]] == (0, 0) and new[q["new_card_id"]] == (0, 12)  # side by side, in order
+    others = [dc for dc in cards if dc["card_id"] not in new]
+    assert min(dc["row"] for dc in others) >= 6  # the old charts moved down, none overlaps
+    from app.changes.layout import overlaps
+    assert not any(overlaps(a, b) for i, a in enumerate(cards) for b in cards[i + 1:])
+
+
+def test_a_new_dashboard_with_tabs_and_a_filter_on_all_of_it(svc, store, mb, alice):
+    """BUG-46: "a new dashboard ... with two tabs ... and a filter on all of it" was answered "I can only edit the
+    current dashboard"."""
+    charts = [dict(CHARTS[0], tab="Orders"), dict(CHARTS[1], tab="Money"), dict(CHARTS[2], tab="Money")]
+    p = svc.propose_tool(alice, 4, "propose_new_dashboard", {
+        "name": "Payments", "charts": charts, "tabs": ["Orders", "Money"], "filters": [{"column": "city"}]},
+        "a new dashboard Payments with two tabs Orders and Money and a city filter on all of it")  # fmt: skip
+    dash = mb.dashboards[p["new_dashboard_id"]]
+    tab = {t["id"]: t["name"] for t in dash["tabs"]}
+    assert [t["name"] for t in dash["tabs"]] == ["Orders", "Money"]
+    on = {mb.cards[dc["card_id"]]["name"]: tab[dc["dashboard_tab_id"]] for dc in dash["dashcards"] if dc["card_id"]}
+    assert on == {"Orders by mode": "Orders", "Amount by month": "Money", "Total amount": "Money"}
+    assert all(len(dc["parameter_mappings"]) == 1 for dc in dash["dashcards"] if dc["card_id"])
+    assert "Tabs: Orders, Money" in public(p)["new"]
+
+
+def test_a_filter_reaches_charts_on_linked_tables_and_names_the_rest(monkeypatch):
+    """BUG-37: a state filter "on all charts" connected 3 of 13 and did not say why the others were left out."""
+    from app.changes import dashboard as d
+    from app.integrations import metabase as mm
+
+    meta = {"tables": [
+        {"id": 1, "fields": [{"id": 10, "name": "id"}, {"id": 11, "name": "state"}]},  # customers
+        {"id": 2, "fields": [{"id": 20, "name": "order_id"}, {"id": 21, "name": "customer_id", "fk_target_field_id": 10}]},
+        {"id": 3, "fields": [{"id": 30, "name": "seller_id"}]},  # no link
+    ]}  # fmt: skip
+    monkeypatch.setattr(mm, "db_metadata", lambda db: meta)
+
+    def qb(cid, name, table, joins=None):
+        stage = {"lib/type": "mbql.stage/mbql", "source-table": table, **({"joins": joins} if joins else {})}
+        return {"card": {"id": cid, "name": name, "database_id": 7, "dataset_query": {"stages": [stage]}}}
+
+    joined = [{"alias": "Customers", "stages": [{"source-table": 1}]}]
+    dash = {"dashcards": [qb(1, "Customers", 1), qb(2, "Orders", 2), qb(3, "Sellers", 3), qb(4, "Joined", 3, joined),
+                          {"card": {"id": 5, "name": "Top SQL", "database_id": 7,
+                                    "dataset_query": {"type": "native", "native": {"query": "SELECT 1"}}}}]}  # fmt: skip
+    state = {"id": 11, "table_id": 1, "name": "state", "base_type": "type/Text", "kind": "text"}
+    yes, no = d.linkable(dash, state, why=True)
+    assert yes == ["Customers", "Orders", "Joined"]
+    assert no == ["Sellers (its data has no link to the column's table)", "Top SQL (a SQL chart without a {{state}} variable)"]
+    via = d.link_target(dash["dashcards"][1]["card"], state, {})
+    assert via[1][2]["source-field"] == 21
+    assert d.link_target(dash["dashcards"][3]["card"], state)[1][2]["join-alias"] == "Customers"
+
+
+def test_the_same_new_tab_proposed_twice_keeps_the_last(svc, store, mb, alice):
+    """BUG-09 live: "call them Cities and Overview" -> the Cities tab proposed twice in one turn; the preview then
+    refused it as "There is already a tab called Cities"."""
+    one = {"name": "propose_add_tab", "args": {"name": "Cities", "chart_ids": [50]}}
+    two = {"name": "propose_add_tab", "args": {"name": "Cities", "chart_ids": [50], "first_tab_name": "Overview"}}
+    res, _ = run_agent(svc, store, alice, 4, [Turn(calls=[one, two]), Turn(text="ok")], "call them Cities and Overview")
+    p = res["proposal"]
+    assert p and p["kind"] == "dashboard_edit" and p["edit"]["first_tab"] == "Overview"

@@ -58,9 +58,14 @@ PROPOSAL_FIELDS = (
     "table_id",
     "new_charts",
     "new_filters",
+    "new_tabs",
     "heading",
     "items",
     "tab_name",
+    "position",
+    "layout_args",
+    "tool",  # the tool call that made it, so a later unrelated change can preview it again with its own (BUG-13)
+    "args",
     "fingerprint",
     "ops",  # a chart's look: each setting it sets or removes (app/changes/format.py)
     "tiles",  # the same look on visualizer tiles of that chart (their own settings win over the chart's)
@@ -265,14 +270,20 @@ class Store:
             )
         }
 
-    def history(self, user_id: int, dashboard_id: int, limit: int = 20) -> list[Proposal]:
-        rows = self._all(
-            select(change_proposals)
-            .where(change_proposals.c.user_id == user_id, change_proposals.c.metabase_dashboard_id == dashboard_id)
-            .order_by(change_proposals.c.created_at.desc())
-            .limit(limit)
-        )
+    def history(self, user_id: int, dashboard_id: int, limit: int | None = 20) -> list[Proposal]:
+        """The newest changes, and every change that can still be undone however old it is (BUG-52: after 20 newer
+        changes an applied one dropped off the list and could no longer be undone). limit=None: all of them."""
+        mine = (change_proposals.c.user_id == user_id, change_proposals.c.metabase_dashboard_id == dashboard_id)
+        newest = select(change_proposals).where(*mine).order_by(change_proposals.c.created_at.desc())
+        rows = self._all(newest if limit is None else newest.limit(limit))
+        if limit is not None:
+            seen = {r.id for r in rows}
+            rows += [r for r in self._all(newest.where(change_proposals.c.status == "applied")) if r.id not in seen]
         return [_to_proposal(r) for r in rows]
+
+    def history_count(self, user_id: int, dashboard_id: int) -> int:
+        return len(self._all(select(change_proposals.c.id).where(
+            change_proposals.c.user_id == user_id, change_proposals.c.metabase_dashboard_id == dashboard_id)))  # fmt: skip
 
     # ---- chat ----
     def add_message(self, user_id: int, dashboard_id: int, role: str, content: str) -> None:
@@ -281,6 +292,14 @@ class Store:
                 user_id=user_id, metabase_dashboard_id=dashboard_id, role=role, content=content, created_at=_dt()
             )
         )
+
+    def chat_start(self, user_id: int, dashboard_id: int) -> tuple[int, str | None]:
+        """(how many messages the chat has, the user's first message)."""
+        mine = (chat_messages.c.user_id == user_id, chat_messages.c.metabase_dashboard_id == dashboard_id)
+        total = self._all(select(func.count()).select_from(chat_messages).where(*mine))[0][0]
+        first = self._all(select(chat_messages.c.content).where(*mine, chat_messages.c.role == "user")
+                          .order_by(chat_messages.c.id).limit(1))  # fmt: skip
+        return int(total or 0), (first[0].content if first else None)
 
     def messages(self, user_id: int, dashboard_id: int, limit: int = 50) -> list[JsonDict]:
         rows = self._all(

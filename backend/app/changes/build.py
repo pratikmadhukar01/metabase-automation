@@ -105,6 +105,7 @@ def _like(dash: JsonDict, card: JsonDict, p: Proposal) -> JsonDict:
         "size_x": CHART_W,
         "size_y": CHART_H,
         "parameter_mappings": _mappings_for(dash, card, fields, p["table_id"]),
+        "at_top": p.get("position") == "top",
     }
 
 
@@ -170,29 +171,39 @@ def preview_new_dashboard(p: Proposal) -> JsonDict:
         dashcards: list[JsonDict] = []
         cards: dict[int, JsonDict] = {}
         warnings: list[str] = []
-        row = 0
-        if p.get("heading"):
-            dashcards.append(_heading(p["heading"], -100))
-            row = 1
         charts = p.get("new_charts") or []
-        for i, item in enumerate(charts):
-            card, w = make_card(item, collection_id)
-            made.append(card["id"])
-            warnings += w
-            width = GRID if len(charts) == 1 or (i == len(charts) - 1 and i % 2 == 0) else CHART_W
-            dc_id = -(i + 1)
-            dashcards.append(
-                {"id": dc_id, "card_id": card["id"], "row": row + (i // 2) * CHART_H, "col": (i % 2) * CHART_W,
-                 "size_x": width, "size_y": CHART_H, "parameter_mappings": [], "visualization_settings": {}}
-            )  # fmt: skip
-            cards[dc_id] = card
+        names = [str(t) for t in p.get("new_tabs") or []]  # BUG-46: a new dashboard may have tabs
+        tabs = [{"id": -(200 + i), "name": n, "position": i} for i, n in enumerate(names)]
+        tab_of = {n.lower(): t["id"] for n, t in zip(names, tabs)}
+        groups: dict[Any, list[JsonDict]] = {}
+        for item in charts:  # each tab's charts in the order given; no tab named = the first tab
+            groups.setdefault(tab_of.get(str(item.get("tab") or "").lower(), tabs[0]["id"] if tabs else None), []).append(item)
+        n = 0
+        for tab_id, items in groups.items():
+            row = 0
+            if p.get("heading") and (tab_id is None or tab_id == tabs[0]["id"]):
+                dashcards.append(dict(_heading(p["heading"], -100), **({"dashboard_tab_id": tab_id} if tabs else {})))
+                row = 1
+            for i, item in enumerate(items):
+                card, w = make_card(item, collection_id)
+                made.append(card["id"])
+                warnings += w
+                width = GRID if len(items) == 1 or (i == len(items) - 1 and i % 2 == 0) else CHART_W
+                n += 1
+                dc_id = -n
+                dc = {"id": dc_id, "card_id": card["id"], "row": row + (i // 2) * CHART_H, "col": (i % 2) * CHART_W,
+                      "size_x": width, "size_y": CHART_H, "parameter_mappings": [], "visualization_settings": {}}  # fmt: skip
+                if tabs:
+                    dc["dashboard_tab_id"] = tab_id
+                dashcards.append(dc)
+                cards[dc_id] = card
         params = []
         for f in p.get("new_filters") or []:
             col = f["column"]
             prm = new_param(f["name"], col)
             params.append(prm)
             _link_all(dashcards, cards, prm["id"], col)
-        m.update_dashboard(dash["id"], {"dashcards": dashcards, "parameters": params})
+        m.update_dashboard(dash["id"], {"dashcards": dashcards, "parameters": params} | ({"tabs": tabs} if tabs else {}))
         m.publish_dashboard(dash["id"])
         p["warnings"] = warnings
     except Exception:

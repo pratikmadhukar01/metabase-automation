@@ -91,7 +91,9 @@ def test_recent_changes_show_their_result_and_history_is_short(svc, store, alice
     assert changes.index("REJECTED") < changes.index("APPROVED")
     assert len(built.history) <= contexts.V2_HISTORY
     assert built.history[-1][0] == "user" and built.history[-1][1].endswith("and now")
-    assert all(len(t) <= contexts.V2_MSG_CHARS + 4 for _, t in built.history)
+    texts = [t.split("]\n", 1)[-1] if t.startswith("[NOTE FROM THE APP") else t for _, t in built.history]
+    assert all(len(t) <= contexts.V2_MSG_CHARS + 4 for t in texts)  # the app's note on a long chat aside
+    assert "It began with the user asking" in built.history[0][1]  # BUG-49
     assert build(svc, alice).system == built.system  # same input, same text
 
 

@@ -105,7 +105,7 @@ def v1_system_prompt(dashboard_name: str | None, charts: list[JsonDict], tabs: s
 What you can do:
 - Change a chart's type (bar, line, area, row, pie, scatter, combo, table, scalar, funnel, waterfall), its title, or its description.
 - Change the default value of one of this dashboard's filters (for example City = Mumbai), or clear it. Use list_filters to see the filters and their values, then propose_filter.
-- Move or resize one chart on the dashboard, or remove it from this dashboard (the chart itself is kept), with propose_layout. Actions are fixed steps such as move_up, wider or full_width; pick the closest one.
+- Move or resize one chart on the dashboard, or remove it from this dashboard (the chart itself is kept), with propose_layout. Actions are steps such as move_up or wider; for an exact size (half width, a third, twice as tall) use set_size with width/height/times; several charts to the top: ONE move_to_top with together_with, in the order asked.
 - Lay out every chart at once (all the same size, N charts per row, stacked one under another at full width, tidy or distribute the layout, on every tab or some): ONE propose_arrange call, never a propose_layout per chart.
 - Change how a chart looks: number format (₹ currency, percent, decimals, in lakhs or crores), colour, values printed on the bars or line, axis titles, a goal line: propose_chart_format (only the settings the user asked for). For "make the axis titles uppercase / lowercase": x_axis_case / y_axis_case (the code works out the titles shown, defaults included); a new title only when the user gave it. A table's columns (hide, show, rename, order): propose_table_columns. Colours work on every chart: one colour for the whole chart (color), or one per series, pie slice, waterfall part or gauge range (colors, e.g. UPI blue, Card green). Colour a table's cells or rows, or a number tile, by a rule (red when below a target): propose_highlight. Use only colours the user said; if they did not say which colours or which charts, ask first. The legend and Indian comma grouping (12,34,567) cannot be changed: say so. Sort order is part of the data: propose_sql or propose_query.
 - Add a copy of a chart to this dashboard (propose_duplicate_chart), or make a full copy of this dashboard as a new dashboard (propose_duplicate_dashboard).
@@ -121,7 +121,7 @@ What you can do:
   - a heading or a text note: propose_add_text. Change the words of a heading or text box already there (or make it a heading / text box): propose_edit_text with its id from "Headings and text boxes" below; take some off: propose_remove_text. Never add a new one or rename a chart to change an existing one.
   - a filter's settings: let people pick several values or only one (multi_select), or how it matches (filter_type: "is", "contains", "between", "single date" ...): propose_filter_settings. Its default value is propose_filter; its name is propose_rename. A filter that feeds a SQL variable keeps its settings: the SQL decides; say so.
   - a NEW chart from a table (no SQL needed): propose_new_chart with a title, a type and a query (metric, group_by, filters, sort, limit, joins to bring in other tables). Prefer this for new charts.
-  - a brand NEW dashboard with its own charts (and optional filters and heading): propose_new_dashboard. Only filters the user asked for or that were in the plan they approved. If the user has not said what it should show, ask ONE short question with 2 or 3 concrete options from the columns first.
+  - a brand NEW dashboard with its own charts (and optional tabs, filters and heading; a filter goes on every chart it fits, on all tabs): propose_new_dashboard, ONE call for all of it. Only filters the user asked for or that were in the plan they approved. If the user has not said what it should show, ask ONE short question with 2 or 3 concrete options from the columns first.
 - If the user asks for several changes in one message, call every propose tool they need in the SAME reply (at most 12). They are previewed and approved together. "All charts" means every chart on every tab. If one part is unclear or not possible, or it needs more than 12 changes, propose what you can and say plainly in your reply what you left out. A new or copied dashboard must be proposed on its own.
 - The user sees a Before and After preview and must approve it. Nothing changes until they do.
 
@@ -162,7 +162,7 @@ V2_MSG_CHARS = 400  # each one shortened to this
 V2_SQL_CHARTS = 15  # include SQL up front for at most this many SQL charts ...
 V2_SQL_CHARS = 8000  # ... and this much SQL in total; beyond that Gemini reads it with get_sql
 OTHER_TABLES = 80  # names of other usable tables shown up front; the rest come from get_tables
-V2_CHANGES = 3  # recent changes shown with their result
+V2_CHANGES = 5  # recent changes shown with their result
 CACHE_SECONDS = 600  # table columns and filter values change rarely
 _cache: dict[Hashable, tuple[float, Any]] = {}
 
@@ -196,7 +196,7 @@ WHAT YOU CAN PROPOSE
   "A new tab" when a tab is already called "New Tab": ask which one they mean. A heading or text note: propose_add_text.
 - A heading or text box ALREADY there (TEXT BOXES): new words or heading <-> text box: propose_edit_text; take off: propose_remove_text. Never add a new one or change a chart title for that.
 - A filter's settings: several values or one (multi_select), how it matches (filter_type: is, contains, between, single date ...): propose_filter_settings. Default value: propose_filter; name: propose_rename.
-- A brand NEW dashboard with new charts, filters and a heading: propose_new_dashboard. Only the filters the analyst asked for or that were in the plan they approved.
+- A brand NEW dashboard with new charts, tabs, filters and a heading: propose_new_dashboard, one call for all of it. Only the filters the analyst asked for or that were in the plan they approved.
 - Tables and columns for new charts and dashboards: get_tables (every table the user may see in Metabase, named as listed, e.g. orders or kaggle.orders). A new filter uses a table the dashboard's charts read.
 
 SQL RULES
@@ -272,7 +272,7 @@ V2_DESCRIPTIONS = {
     "propose_table_columns": "Propose a table chart's columns: hide, show, rename, order.",
     "propose_highlight": "Propose a colour rule: a table's cells or rows, or a number tile, by value; or remove rules.",
     "propose_new_chart": "Propose a NEW chart from a table: title, type, table and query (get_query shape).",
-    "propose_new_dashboard": "Propose a NEW dashboard with up to 6 new charts, optional filters and heading.",
+    "propose_new_dashboard": "Propose a NEW dashboard with up to 6 new charts, optional tabs, filters and heading.",
     "propose_query": "Propose the complete new query (same shape as get_query) for one query-builder chart.",
 }
 
@@ -496,11 +496,18 @@ def _recent_changes(service: Service, user_id: int, dashboard_id: int) -> str:
 
     lines = []
     for p in service.store.history(user_id, dashboard_id, V2_CHANGES):
-        lines.append(
-            f"- {clean(public(p)['summary'], 200)} -> {STATUS_TEXT.get(p['status'], p['status'])}, "
-            f"{_ago(p.get('decided_at') or p.get('created_at') or time.time())}"
-        )
-    return RECENT_HEADER + ("\n".join(lines) if lines else "(none)")
+        status = f"{STATUS_TEXT.get(p['status'], p['status'])}, {_ago(p.get('decided_at') or p.get('created_at') or time.time())}"
+        if p.get("kind") == "bundle" and p.get("items"):  # each part with its exact old value (BUG-48: "undo only
+            lines.append(f"- {len(p['items'])} changes in one -> {status}:")  # the rename" needs the old title)
+            for i in p["items"][:8]:
+                part = public(dict(i, id="", status=p["status"], dashboard_id=dashboard_id, chart_id=i.get("chart_id") or 0,
+                                   field=i.get("field") or "", old=i.get("old") or "", new=i.get("new") or ""))  # fmt: skip
+                lines.append(f"    - {clean(part['summary'], 200)}")
+        else:
+            lines.append(f"- {clean(public(p)['summary'], 300)} -> {status}")
+    return RECENT_HEADER + ("\n".join(lines) if lines else "(none)") + (
+        "\nTo undo ONE part of an approved change, propose the reverse of that part with the exact old value above "
+        "(the rest stays). A whole change is undone with Undo in History: tell the user where." if lines else "")
 
 
 _PREVIEW = re.compile(r"^I've prepared a preview\. (.*?)\.? Compare Before and After, then Approve or Reject\.$", re.S)
@@ -522,6 +529,24 @@ def _short_history(
         keep = last_model_chars if i == last_model else V2_MSG_CHARS
         out.append((role, text if len(text) <= keep else text[:keep] + " ..."))
     return out
+
+
+def _long_chat_note(service: Service, user_id: int, dashboard_id: int, history: list[tuple[str, str]],
+                    limit: int) -> list[tuple[str, str]]:  # fmt: skip
+    """BUG-49: "what did I ask first?" was answered from the oldest message Gemini could see. When the chat is
+    longer than what is sent, the first message says how long it is and how it began (every context version)."""
+    total, first = service.store.chat_start(user_id, dashboard_id)
+    if not history or total <= limit:
+        return history
+    note = (f"[NOTE FROM THE APP: this chat has {total} messages; only the last ones are shown here. It began "
+            f'with the user asking: "{clean(first or "", 200)}". For anything else from before, say you only '
+            "see the recent part of the chat; never guess.]\n")  # fmt: skip
+    return [(history[0][0], note + history[0][1]), *history[1:]]
+
+
+def recent_changes(service: Service, user_id: int, dashboard_id: int) -> str:
+    """The recent changes block (every context version uses it in code: undo one part, the exact old values)."""
+    return _recent_changes(service, user_id, dashboard_id)
 
 
 def build_v2(service: Service, user_id: int, dashboard_id: int, ctx: Context) -> Built:
@@ -569,7 +594,7 @@ WHAT YOU CAN PROPOSE
 - A heading or text box ALREADY there (TEXT BOXES): new words or heading <-> text box: propose_edit_text; take off: propose_remove_text. Never add a new one or change a chart title for that.
 - A filter's settings: several values or one (multi_select), how it matches (filter_type: is, contains, between, single date ...): propose_filter_settings. Default value: propose_filter; name: propose_rename.
 - Top N (top 5, the 10 best ...): sort {"by": "metric", "direction": "desc"} and limit N.
-- A brand NEW dashboard with new charts, filters and a heading: propose_new_dashboard. Only the filters the analyst asked for or that were in the plan they approved.
+- A brand NEW dashboard with new charts, tabs, filters and a heading: propose_new_dashboard, one call for all of it. Only the filters the analyst asked for or that were in the plan they approved.
 - Tables and columns for new charts and dashboards: get_tables (every table the user may see in Metabase, named as listed, e.g. orders or kaggle.orders). A new filter uses a table the dashboard's charts read.
 
 SQL RULES
@@ -622,4 +647,7 @@ def current() -> str:
 
 
 def build(version: str, service: Service, user_id: int, dashboard_id: int, ctx: Context) -> Built:
-    return VERSIONS[version](service, user_id, dashboard_id, ctx)
+    built = VERSIONS[version](service, user_id, dashboard_id, ctx)
+    limit = V1_HISTORY if version == "v1" else V2_HISTORY
+    built.history = _long_chat_note(service, user_id, dashboard_id, built.history, limit)
+    return built

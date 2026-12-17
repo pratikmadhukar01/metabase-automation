@@ -245,8 +245,10 @@ def messages(dashboard_id: int, user: JsonDict = Depends(current_user)) -> list[
 
 
 @app.get("/api/dashboards/{dashboard_id}/history")
-def history(dashboard_id: int, user: JsonDict = Depends(current_user)) -> list[JsonDict]:
-    return service.history(user["id"], dashboard_id)
+def history(dashboard_id: int, response: Response, every: bool = False,
+            user: JsonDict = Depends(current_user)) -> list[JsonDict]:  # fmt: skip
+    response.headers["X-Total-Count"] = str(service.history_total(user["id"], dashboard_id))
+    return service.history(user["id"], dashboard_id, every)
 
 
 @app.post("/api/proposals/{proposal_id}/approve")

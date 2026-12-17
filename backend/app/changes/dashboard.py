@@ -15,7 +15,7 @@ from collections.abc import Callable
 from typing import Any
 
 from app.changes.drafts import _in_copy, discard_draft, no_backup
-from app.changes.layout import GRID, signature
+from app.changes.layout import GRID, card_keys, signature, signature_by_id
 from app.core.types import BackupFn, JsonDict, Proposal
 from app.integrations import mbql
 from app.integrations import metabase as m
@@ -79,9 +79,26 @@ def column_info(field: JsonDict, table_id: int) -> JsonDict:
     }
 
 
-def link_target(card: JsonDict, column: JsonDict) -> list[Any] | None:
+Links = dict[int, dict[int, list[JsonDict]]]  # database id -> table id -> its columns (read once per call)
+
+
+def _columns_of(card: JsonDict, links: Links) -> dict[int, list[JsonDict]]:
+    db = card.get("database_id")
+    if not isinstance(db, int):
+        return {}
+    if db not in links:
+        try:
+            links[db] = {t["id"]: t.get("fields") or [] for t in m.db_metadata(db).get("tables", []) if "id" in t}
+        except m.MetabaseError:
+            links[db] = {}
+    return links[db]
+
+
+def link_target(card: JsonDict, column: JsonDict, links: Links | None = None) -> list[Any] | None:
     """How a filter on this column reaches this chart, or None if it cannot.
-    Query-builder chart on the same table: the column itself. SQL chart: a {{variable}} with the column's name
+    Query-builder chart on the same table: the column itself; on a table it joins: the joined column; on a table that
+    links to the column's table (customer_id -> customers): the column through that link, as Metabase does it
+    (BUG-37: a filter "on all charts" reached 3 of 13). SQL chart: a {{variable}} with the column's name
     (text/number/date variable), or a field-filter variable on that exact column."""
     if native_sql(card) is not None:
         for tag in template_tags(card):
@@ -93,9 +110,34 @@ def link_target(card: JsonDict, column: JsonDict) -> list[Any] | None:
             if tag.get("type") in TAG_FITS[column["kind"]] and name.lower() == column["name"].lower():
                 return ["variable", ["template-tag", name]]
         return None
-    if mbql.table_of(card) == column["table_id"]:
+    table = mbql.table_of(card)
+    if table is None:
+        return None
+    if table == column["table_id"]:
         return ["dimension", ["field", column["id"], {"base-type": column["base_type"]}], {"stage-number": 0}]
-    return None
+    stage = (card.get("dataset_query") or {}).get("stages", [{}])[0]
+    for j in stage.get("joins") or []:  # a table the chart joins
+        if ((j.get("stages") or [{}])[0]).get("source-table") == column["table_id"] and j.get("alias"):
+            return ["dimension", ["field", column["id"], {"base-type": column["base_type"], "join-alias": j["alias"]}],
+                    {"stage-number": 0}]  # fmt: skip
+    if links is None:
+        return None
+    tables = _columns_of(card, links)
+    theirs = {f.get("id") for f in tables.get(column["table_id"], [])}
+    via = next((f for f in tables.get(table, []) if f.get("fk_target_field_id") in theirs and f.get("id")), None)
+    if via is None:
+        return None
+    return ["dimension", ["field", column["id"], {"base-type": column["base_type"], "source-field": via["id"]}],
+            {"stage-number": 0}]  # fmt: skip
+
+
+def why_not(card: JsonDict, column: JsonDict) -> str:
+    """Why a filter on this column cannot reach this chart, in the user's words."""
+    if native_sql(card) is not None:
+        return f"a SQL chart without a {{{{{column['name']}}}}} variable"
+    if mbql.table_of(card) is None:
+        return "built on another saved question"
+    return "its data has no link to the column's table"
 
 
 def _ints(value: Any) -> list[int]:
@@ -104,14 +146,20 @@ def _ints(value: Any) -> list[int]:
     return [value] if isinstance(value, int) and not isinstance(value, bool) else []
 
 
-def linkable(dash: JsonDict, column: JsonDict) -> tuple[list[str], list[str]]:
-    """(names of charts a filter on this column can reach, names of charts it cannot)."""
+def linkable(dash: JsonDict, column: JsonDict, why: bool = False) -> tuple[list[str], list[str]]:
+    """(names of charts a filter on this column can reach, names of charts it cannot; with why=True each with its
+    reason, "Top sellers (a SQL chart without a {{state}} variable)")."""
     yes: list[str] = []
     no: list[str] = []
+    links: Links = {}
     for dc in dash.get("dashcards", []):
         card = dc.get("card") or {}
         if card.get("id"):
-            (yes if link_target(card, column) else no).append(card.get("name") or "a chart")
+            name = card.get("name") or "a chart"
+            if link_target(card, column, links):
+                yes.append(name)
+            else:
+                no.append(f"{name} ({why_not(card, column)})" if why else name)
     return yes, no
 
 
@@ -126,9 +174,10 @@ def new_param(name: str, column: JsonDict, default: Any = None) -> JsonDict:
 
 def _link_all(dashcards: list[JsonDict], cards: dict[int, JsonDict], param_id: str, column: JsonDict) -> None:
     """Add a mapping for this filter to every card it can reach (cards: dashcard id -> chart)."""
+    links: Links = {}
     for dc in dashcards:
         card = cards.get(dc["id"])
-        target = link_target(card, column) if card else None
+        target = link_target(card, column, links) if card else None
         if card is None or target is None:
             continue
         maps = [pm for pm in dc.get("parameter_mappings") or [] if pm.get("parameter_id") != param_id]
@@ -499,7 +548,23 @@ def _check_grid(dashcards: list[JsonDict]) -> None:
 # ---------------------------------------------------------------- noticing other people's edits
 def structure(dash: JsonDict) -> JsonDict:
     """Filters (all their settings), tabs, filter links, card places and tabs, and text boxes: if any of these
-    changed, a proposal is stale, and Undo would overwrite someone's newer edit."""
+    changed, a proposal is stale, and Undo would overwrite someone's newer edit. Cards are known by what they show
+    and tabs by name, not by Metabase's ids, which change when an Undo re-adds them (BUG-53)."""
+    cards = dash.get("dashcards", [])
+    key = card_keys(cards)
+    tab = {t.get("id"): str(t.get("name")) for t in dash.get("tabs") or []}
+    return {
+        "params": sorted(json.dumps(p, sort_keys=True, default=str) for p in dash.get("parameters") or []),
+        "tabs": sorted(tab.values()),
+        "links": sorted([key[dc.get("id")], str(pm.get("parameter_id")), json.dumps(pm.get("target"), default=str)]
+                        for dc in cards for pm in dc.get("parameter_mappings") or []),  # fmt: skip
+        "cards": signature(cards),
+        "card_tabs": sorted([key[dc.get("id")], tab.get(dc.get("dashboard_tab_id"), "")] for dc in cards),
+    }
+
+
+def structure_by_id(dash: JsonDict) -> JsonDict:
+    """The old form, by Metabase's ids, still stored on changes approved before BUG-53 was fixed."""
     links = sorted(
         [dc.get("id"), pm.get("parameter_id")]
         for dc in dash.get("dashcards", [])
@@ -509,7 +574,7 @@ def structure(dash: JsonDict) -> JsonDict:
         "params": sorted(json.dumps(p, sort_keys=True, default=str) for p in dash.get("parameters") or []),
         "tabs": sorted(str(t.get("name")) for t in dash.get("tabs") or []),
         "links": links,
-        "cards": signature(dash.get("dashcards", [])),
+        "cards": signature_by_id(dash.get("dashcards", [])),
         # which tab each card is on, and what a heading or text box says: Undo puts these back too
         "card_tabs": sorted([dc.get("id"), str(dc.get("dashboard_tab_id"))] for dc in dash.get("dashcards", [])),
         "texts": sorted(
@@ -522,7 +587,8 @@ def structure(dash: JsonDict) -> JsonDict:
 
 def matches(p: Proposal) -> bool:
     """True while the dashboard is exactly as our approved change left it (so Undo is safe)."""
-    return structure(m.get_dashboard(p["dashboard_id"])) == p["before_state"]["after_sig"]
+    live = m.get_dashboard(p["dashboard_id"])
+    return p["before_state"]["after_sig"] in (structure(live), structure_by_id(live))
 
 
 # ---------------------------------------------------------------- preview / approve / undo

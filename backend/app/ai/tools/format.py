@@ -15,7 +15,7 @@ from app.core.types import JsonDict, ToolResult
 from app.integrations import metabase as m
 
 COLORS = {  # names people say -> Metabase's own palette
-    "blue": "#509EE3", "green": "#88BF4D", "red": "#EF8C8C", "orange": "#F9D45C", "yellow": "#F2D45C",
+    "blue": "#509EE3", "green": "#88BF4D", "red": "#EF8C8C", "orange": "#F2A86F", "yellow": "#F9D45C",
     "purple": "#A989C5", "teal": "#4CC5C0", "pink": "#F297C8", "grey": "#B8BBC3", "gray": "#B8BBC3",
     "dark blue": "#2D6BB3", "dark green": "#5A8F2E", "dark red": "#C24B4B", "black": "#4C5773", "brown": "#A7854B",
 }  # fmt: skip
@@ -154,6 +154,24 @@ def number_words(fmt: JsonDict) -> str:
     if fmt.get("column_title"):
         parts.append(f"titled \"{fmt['column_title']}\"")
     return ", ".join(parts) or "plain number"
+
+
+_SHARE = re.compile(r"\b(of (the )?(total|all|whole)|share|proportion|percentage of|percent of|% of)\b", re.I)
+
+
+def share_error(card_id: int, columns: list[str], said: str) -> str | None:
+    """A percent format only changes how numbers look: it never works out a share of the total (BUG-27: 96,478
+    orders would read "96,478%"). A share of the total is refused, and so is a % sign on numbers that are no
+    percent (above 100)."""
+    big = [c for c in columns if (top := m.column_max(card_id, c)) is not None and top > 100]
+    if _SHARE.search(said or "") or big:
+        return (
+            "A percent format cannot turn these numbers into a share of the total: it only changes how they look "
+            f"({'the counts' if big else 'the values'} would just get a % sign, which is wrong). Tell the user so, "
+            "and offer what works: a pie chart shows each part's share in percent, or a 100% stacked bar when the "
+            "bars are split. Never set a percent format for this."
+        )
+    return None
 
 
 def _number_format(
@@ -338,6 +356,7 @@ def propose_chart_format(
     show_values: Any = None, x_axis_title: str | None = None, y_axis_title: str | None = None,
     goal_value: Any = None, goal_label: str | None = None, remove_goal: Any = None, colors: list[Any] | None = None,
     x_axis_case: str | None = None, y_axis_case: str | None = None, stacked: str | None = None,
+    prefix: str | None = None, suffix: str | None = None, pie_percent: str | None = None, pie_total: Any = None,
 ) -> ToolResult:  # fmt: skip
     """Number format, colour, values on the chart, axis titles, goal line and stacking of ONE chart."""
     card = _chart(ctx, chart_id)
@@ -377,6 +396,10 @@ def propose_chart_format(
             return {"error": "decimals must be a whole number from 0 to 6."}
         if currency and len(str(currency)) != 3:
             return {"error": "currency must be a 3-letter code like INR or USD."}
+        if style == "percent":
+            err = share_error(card["id"], which, ctx.said)
+            if err:
+                return {"error": err}
         for name in which:
             key = ["column_settings", column_key(name)]
             now: JsonDict = dict(get_path(vs, key) or {}) if isinstance(get_path(vs, key), dict) else {}
@@ -416,6 +439,42 @@ def propose_chart_format(
                 "shown" if on else "hidden",
             )
         )
+
+    if prefix is not None or suffix is not None:  # BUG-34: "cannot add a suffix" on a number tile
+        asked = True
+        which = _which(card, cols, column, measures, "a prefix or suffix")
+        if isinstance(which, str):
+            return {"error": which}
+        for name in which:
+            key = ["column_settings", column_key(name)]
+            now = dict(get_path(vs, key) or {}) if isinstance(get_path(vs, key), dict) else {}
+            for k, v in (("prefix", prefix), ("suffix", suffix)):
+                if v is None:
+                    continue
+                v = str(v)[:20]
+                if (now.get(k) or "") != v:
+                    ops.append(op(vs, key + [k], v) if v else op(vs, key + [k]))
+                label = next(c["label"] for c in cols if c["name"] == name)
+                lines.append((f"{label} {k}", repr(now.get(k) or "none"), repr(v or "none")))
+
+    if pie_percent is not None or pie_total is not None:
+        asked = True
+        if display != "pie":
+            return {"error": f"Percentages and the total in the middle are pie settings; this is a {display}."}
+        if pie_percent is not None:
+            want = PIE_PERCENT.get(str(pie_percent).lower())
+            if want is None:
+                return {"error": f"pie_percent must be one of: {', '.join(PIE_PERCENT)}."}
+            had = seen_vs.get("pie.percent_visibility") or "legend"
+            if had != want:
+                ops.append(op(vs, ["pie.percent_visibility"], want))
+            lines.append(("percentages", PIE_PERCENT_WORDS[had], PIE_PERCENT_WORDS[want]))
+        if pie_total is not None:
+            on = str(pie_total).lower() in ("true", "1", "yes")
+            had_total = seen_vs.get("pie.show_total", True) is not False
+            if had_total != on:
+                ops.append(op(vs, ["pie.show_total"], on))
+            lines.append(("total in the middle", "shown" if had_total else "hidden", "shown" if on else "hidden"))
 
     if stacked not in (None, ""):
         asked = True
@@ -488,8 +547,39 @@ def propose_chart_format(
         lines.append(("goal line", f"at {_full(vs['graph.goal_value'], scale_before)}", "same amount, in the new unit"))
 
     if not asked:
-        return {"error": "Say what to change: number_style, decimals, unit, color, show_values, axis titles, a goal or stacked."}
+        return {"error": "Say what to change: number_style, decimals, unit, prefix, suffix, color, show_values, axis "
+                         "titles, a goal, stacked, or a pie's percentages and total."}
     return _save(ctx, card, ops, lines, warnings)
+
+
+PIE_PERCENT = {"legend": "legend", "inside": "inside", "on the slices": "inside", "both": "both", "off": "off",
+               "none": "off", "hidden": "off"}  # fmt: skip
+PIE_PERCENT_WORDS = {"legend": "shown next to the names", "inside": "shown on the slices", "both": "shown on the "
+                     "slices and next to the names", "off": "hidden"}  # fmt: skip
+
+
+def look_now(card: JsonDict) -> list[str]:
+    """What the chart shows now, Metabase's defaults included, so the AI never says it cannot do what it already
+    does (BUG-34: "the pie cannot show percentages" when it did, as a donut with the total in the middle)."""
+    vs: JsonDict = card.get(FIELD) or {}
+    display = card.get("display")
+    out: list[str] = []
+    if display == "pie":
+        out.append("a donut (Metabase pies have a hole in the middle)")
+        if vs.get("pie.show_total", True) is not False:
+            out.append("the total in the middle")
+        out.append("percentages " + PIE_PERCENT_WORDS[vs.get("pie.percent_visibility") or "legend"])
+    if display in GRAPHS and vs.get("stackable.stack_type"):
+        out.append(f"bars {STACK_WORDS.get(vs['stackable.stack_type'], 'stacked')}")
+    if vs.get("graph.show_values"):
+        out.append("each value printed on the chart")
+    for col, fmt in (vs.get("column_settings") or {}).items():
+        if isinstance(fmt, dict):
+            name = col.split('"')[1] if '"' in col else col
+            for k in ("prefix", "suffix"):
+                if fmt.get(k):
+                    out.append(f'{name} numbers with {k} "{fmt[k]}"')
+    return out
 
 
 STACK_CHARTS = ("bar", "area", "row")
@@ -606,6 +696,13 @@ def _colour_word(hexcode: str) -> str:
     return next((n for n, h in COLORS.items() if h.upper() == hexcode.upper()), hexcode)
 
 
+DEFAULT_COLOUR = {"default", "none", "reset", "original", "auto", "automatic", "no colour", "no color"}
+_RESET_ASK = re.compile(
+    r"\b(undo|revert|reset|default|original|back|remove|clear|take (it )?off|get rid|no (colou?r)|as (it was|before))\b",
+    re.I,
+)
+
+
 def _said_colours(ctx: Context, wanted: list[str], dashboard_id: int | None = None) -> str | None:
     """Colours come from the user, never from Gemini. Each must be one the user said (now or just before), one the
     assistant offered that the user just agreed to ("Shall I make them red?" - "yes"), or, when the user asks for
@@ -689,22 +786,26 @@ def _color_ops(
             return 'Each colour must be like {"name": "UPI", "color": "blue"}.'
         pairs.append((str(item["name"]), str(item["color"])))
     asked = [c for _, c in pairs] + ([str(color)] if color is not None else [])
-    unheard = _said_colours(ctx, asked, ctx.dashboard_of(card["id"]))
+    reset = {c for c in asked if c.strip().lower() in DEFAULT_COLOUR}  # back to Metabase's own colour
+    if reset and ctx.said and not _RESET_ASK.search(f"{ctx.said} {ctx.last_ask}"):  # (outside a chat: no check)
+        return "The user did not ask for the default colour. Use the colours they said, or ask."
+    unheard = _said_colours(ctx, [c for c in asked if c not in reset], ctx.dashboard_of(card["id"]))
     if unheard:
         return unheard
-    hexes = {c: _color(c, COLORS) for c in asked}
-    bad = [c for c, h in hexes.items() if h is None]
+    hexes = {c: None if c in reset else _color(c, COLORS) for c in asked}
+    bad = [c for c, h in hexes.items() if h is None and c not in reset]
     if bad:
         return f"Unknown colour '{bad[0]}'. Use a colour name (blue, white, navy, light green ...) or a #hex code."
 
     if display in _NO_COLOURS:
         return _NO_COLOURS[display]
 
-    def change(path: list[str], new: str, what: str) -> None:
+    def change(path: list[str], new: str | None, what: str) -> None:
+        """new None: the setting is removed, so Metabase draws its own colour (BUG-48: undo a colour change)."""
         before = get_path(vs, path)
         named = path[-1] == "color" and isinstance(get_path(vs, [*path[:-1], "color_name"]), str)
         shown = shown_colour(get_path(vs, path[:-1])) if named else before
-        ops.append(op(vs, path, new))  # kept even when already so: a visualizer tile of the chart may differ
+        ops.append(op(vs, path, new) if new is not None else op(vs, path))  # kept even when already so: a
         if named:  # the name would win over the new colour: remove it (Undo puts it back)
             ops.append(op(vs, [*path[:-1], "color_name"]))
         lines.append((what, _color_name(shown), _color_name(new)))
@@ -714,9 +815,9 @@ def _color_ops(
         keys = m.column_values(card["id"], split) if split else _metrics(card, cols)
         if not keys:
             return "This chart has no series to colour."
-        targets: dict[str, str] = {}
+        targets: dict[str, str | None] = {}
         if color is not None:
-            targets = {k: hexes[str(color)] or "" for k in keys}
+            targets = {k: hexes[str(color)] for k in keys}
             if len(keys) > 1:
                 warnings.append(
                     f"Every series ({', '.join(keys[:6])}) gets the same colour, so they cannot be told apart. "
@@ -726,7 +827,7 @@ def _color_ops(
             key = _match(name, keys)
             if key is None:
                 return f"This chart has no series '{name}'. Its series: {', '.join(keys)}."
-            targets[key] = hexes[c] or ""
+            targets[key] = hexes[c]
         for key, hex_color in targets.items():
             change(["series_settings", key, "color"], hex_color, f"{key} colour" if len(keys) > 1 else "colour")
         return None
@@ -745,10 +846,10 @@ def _color_ops(
             key = _match(name, slices)
             if key is None:
                 return f"This pie has no slice '{name}'. Its slices: {', '.join(slices)}."
-            change(["pie.colors", key], hexes[c] or "", f"{key} slice colour")
+            change(["pie.colors", key], hexes[c], f"{key} slice colour")
             for r in rows:  # colours saved in pie.rows win over pie.colors: keep them in step
                 if str(r.get("key")) == key:
-                    r.update(color=hexes[c], defaultColor=False)
+                    r.update(color=hexes[c], defaultColor=False) if hexes[c] else r.update(defaultColor=True)
                     r.pop("color_name", None)  # a saved name would win over the new colour
         if rows and rows != vs.get("pie.rows"):
             ops.append(op(vs, ["pie.rows"], rows))
@@ -761,18 +862,22 @@ def _color_ops(
             key = WATERFALL_PARTS.get(name.strip().lower())
             if key is None:
                 return "A waterfall's colours are increase, decrease and total."
-            change([key], hexes[c] or "", key.split(".")[1].replace("_color", "") + " colour")
+            change([key], hexes[c], key.split(".")[1].replace("_color", "") + " colour")
         return None
 
     if display == "progress":
         if pairs or color is None:
             return "A progress bar has one colour."
-        change(["progress.color"], hexes[str(color)] or "", "colour")
+        change(["progress.color"], hexes[str(color)], "colour")
         return None
 
     if display in ("gauge", "scalar", "smartscalar"):
         key = "gauge.segments" if display == "gauge" else "scalar.segments"
         segments = [dict(x) for x in vs.get(key) or [] if isinstance(x, dict)]
+        if display != "gauge" and color is not None and not pairs and hexes[str(color)] is None:  # default again
+            ops.append(op(vs, [key]))
+            lines.append(("number colour", "set", "default"))
+            return None
         if display != "gauge" and color is not None and not pairs:  # the number in one colour, whatever its value
             new = [{"min": None, "max": None, "color": hexes[str(color)], "label": ""}]
             ops.append(op(vs, [key], new))
@@ -917,6 +1022,9 @@ def propose_highlight(
         return {"error": f"Which column? This table's columns: {', '.join(c['label'] for c in cols)}."}
     rules = [dict(r) for r in vs.get("table.column_formatting") or [] if isinstance(r, dict)]
     mine = [r for r in rules if col["name"] in (r.get("columns") or [])]
+    before, done = _same_turn(ctx, card, "table.column_formatting")
+    if before is not None:  # a rule asked in the same message: this one goes with it, never instead of it (BUG-36)
+        rules = [dict(r) for r in before]
     if str(remove).lower() in ("true", "1", "yes"):
         if not mine:
             return {"error": f"The {col['label']} column has no colour rules."}
@@ -953,16 +1061,22 @@ def propose_highlight(
     if any({k: v for k, v in r.items() if k != "id"} == {k: v for k, v in rule.items() if k != "id"} for r in rules):
         return {"error": "That colour rule is already there."}
     name = next((n for n, h in RULE_COLORS.items() if h == hex_color), hex_color)
-    what = f"{'rows' if row else 'cells'} {name} when {col['label']} {sign} {rule_value}"
+    what = done + [f"{'rows' if row else 'cells'} {name} when {col['label']} {sign} {rule_value}"]
     had = f"{len(mine)} rule{'' if len(mine) == 1 else 's'}" if mine else "none"
-    return _save(ctx, card, [op(vs, ["table.column_formatting"], rules + [rule])],
-                 [(f"{col['label']} colour rules", had, f"+ {what}")])  # fmt: skip
+    out = _save(ctx, card, [op(vs, ["table.column_formatting"], rules + [rule])],
+                [(f"{col['label']} colour rules", had, "; ".join(f"+ {w}" for w in what))])  # fmt: skip
+    _rule_words(ctx, out, what)
+    return out
 
 
 def _number_rule(ctx: Context, card: JsonDict, operator: Any, value: Any, color: Any, remove: Any) -> ToolResult:
     """A number tile's colour by its value: Metabase's colour ranges (scalar.segments), one range per rule."""
     vs: JsonDict = card.get(FIELD) or {}
     segments = [dict(x) for x in vs.get("scalar.segments") or [] if isinstance(x, dict)]
+    had = f"{len(segments)}" if segments else "none"
+    before, done = _same_turn(ctx, card, "scalar.segments")
+    if before is not None and str(remove).lower() not in ("true", "1", "yes"):  # BUG-36: red below AND green above
+        segments = [dict(x) for x in before]
     if str(remove).lower() in ("true", "1", "yes"):
         if not segments:
             return {"error": "This number has no colour rules."}
@@ -988,9 +1102,28 @@ def _number_rule(ctx: Context, card: JsonDict, operator: Any, value: Any, color:
     if seg in segments:
         return {"error": "That colour rule is already there."}
     name = next((n for n, h in RULE_COLORS.items() if h == hex_color), hex_color)
-    what = f"{name} when {sign} {bound:,}"
-    return _save(ctx, card, [op(vs, ["scalar.segments"], segments + [seg])],
-                 [("number colour rules", f"{len(segments)}" if segments else "none", f"+ {what}")])  # fmt: skip
+    what = done + [f"{name} when {sign} {bound:,}"]
+    out = _save(ctx, card, [op(vs, ["scalar.segments"], segments + [seg])],
+                [("number colour rules", had, "; ".join(f"+ {w}" for w in what))])  # fmt: skip
+    _rule_words(ctx, out, what)
+    return out
+
+
+def _same_turn(ctx: Context, card: JsonDict, key: str) -> tuple[list[Any] | None, list[str]]:
+    """Rules this chart got earlier in the same message (each rule is its own call, and the later call used to
+    replace the earlier: "red below 1.5 lakh and green above 2 lakh" kept only green): (the rules after them,
+    their words). (None, []) when there are none."""
+    for p in reversed(list(ctx.proposals.values())):
+        if p.get("kind") == "format" and p.get("chart_id") == card["id"]:
+            new = next((o["new"] for o in p.get("ops") or [] if o.get("path") == [key] and o.get("set")), None)
+            if isinstance(new, list):
+                return new, list(p.get("rule_words") or [])
+    return None, []
+
+
+def _rule_words(ctx: Context, out: ToolResult, words: list[str]) -> None:
+    if out.get("proposal_id") in ctx.proposals:
+        ctx.proposals[out["proposal_id"]]["rule_words"] = words
 
 
 def look_words(card: JsonDict) -> str:
@@ -1039,7 +1172,8 @@ DECLARATIONS = [
                 "color": {
                     "type": "string",
                     "description": "One colour for the whole chart (every series): any colour name (blue, white, "
-                    "navy ...) or #hex. Only a colour the user said, as they said it.",
+                    "navy ...) or #hex. Only a colour the user said, as they said it. \"default\": back to Metabase's "
+                    "own colour (when the user asks to undo, reset or remove a colour).",
                 },
                 "colors": {
                     "type": "array",
@@ -1055,6 +1189,13 @@ DECLARATIONS = [
                     },
                 },
                 "show_values": {"type": "boolean", "description": "Print each value on the bars or line."},
+                "prefix": {"type": "string", "description": "Text before each number (any chart, number tiles "
+                           "too), e.g. \"₹\" or \"Total: \". Empty string removes it."},
+                "suffix": {"type": "string", "description": "Text after each number, e.g. \" orders\". Never "
+                           "\"%\" to make counts a share of the total: that needs a pie or a 100% stack."},
+                "pie_percent": {"type": "string", "enum": ["legend", "inside", "both", "off"],
+                                "description": "Pie: where the percentages show."},
+                "pie_total": {"type": "boolean", "description": "Pie: the total in the middle of the donut."},
                 "stacked": {
                     "type": "string",
                     "enum": ["stacked", "100%", "none"],

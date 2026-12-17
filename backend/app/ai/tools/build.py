@@ -406,7 +406,7 @@ def propose_add_filter(
                 return {"error": wrong}
         else:
             value = [str(default)]
-    yes, no = linkable(dash, col)
+    yes, no = linkable(dash, col, why=True)
     if not yes:
         return {
             "error": f"No chart on this dashboard can be filtered by {col['name']}, so the filter would do nothing."
@@ -421,8 +421,9 @@ def propose_add_filter(
     )  # fmt: skip
     if no:
         ctx.proposals[out["proposal_id"]]["warnings"] = [
-            f"These charts cannot use this filter and will not change: {_names(no)}."
+            f"These charts cannot use this filter and will not change: {'; '.join(no)}."
         ]
+        ctx.proposals[out["proposal_id"]]["new"] += f". Not connected: {'; '.join(no)}"
     return out
 
 
@@ -445,7 +446,7 @@ def propose_connect_filter(
         for pm in dc.get("parameter_mappings") or []
         if pm.get("parameter_id") == prm["id"]
     }
-    yes, _ = linkable(dash, col)
+    yes, no = linkable(dash, col, why=True)
     already = [(dc.get("card") or {}).get("name") for dc in dash["dashcards"] if dc["id"] in linked]
     if not yes or len(already) >= len(yes):
         return {"error": "This filter is already connected to every chart that can use it." if yes else
@@ -453,7 +454,7 @@ def propose_connect_filter(
     return _edit(
         ctx, dashboard_id, dash, {"type": "connect_filter", "param_id": prm["id"], "column": col}, f"{prm.get('name')} filter",
         _connected(len(already)) + (f": {_names([str(a) for a in already])}" if already else ""),
-        f"{_connected(len(yes))}: {_names(yes)}",
+        f"{_connected(len(yes))}: {_names(yes)}" + (f". Not connected: {'; '.join(no)}" if no else ""),
     )  # fmt: skip
 
 
@@ -488,6 +489,20 @@ def _keep_check(ctx: Context, keep: bool, has_charts: bool) -> str | None:
     return None
 
 
+_OWN_TAB = re.compile(r"\b(own|separate|its own|their own)\s+tab\b|\bon\s+(a|its|one)\s+(new\s+)?tab\b", re.I)
+_TWO_NAMES = re.compile(
+    r"\b(?:call(?:ed)?|name(?:d)?|tabs?)\s+(?:them\s+|it\s+)?[\"'“]?([\w][\w &/-]{0,38}?)[\"'”]?\s+and\s+"
+    r"[\"'“]?([\w][\w &/-]{0,38}?)[\"'”]?\s*(?:$|[.,!?;])",
+    re.I,
+)
+
+
+def two_tab_names(said: str) -> tuple[str, str] | None:
+    """The two tab names in "call them Cities and Overview" / "two tabs Sales and Costs"."""
+    found = _TWO_NAMES.search(said or "")
+    return (found.group(1).strip(), found.group(2).strip()) if found else None
+
+
 def propose_add_tab(
     ctx: Context, dashboard_id: int | None = None, name: str | None = None, chart_ids: list[int] | None = None,
     keep_original: bool = False, first_tab_name: str | None = None,
@@ -500,6 +515,10 @@ def propose_add_tab(
         return {"error": "The new tab needs a name. Ask the user what to call it."}
     tabs = [t.get("name") for t in dash.get("tabs") or []]
     first = str(first_tab_name or "").strip()[:40] if not tabs else ""
+    if not tabs and not first:  # BUG-09: "call them Cities and Overview" -> the first tab is the other name
+        pair = two_tab_names(ctx.said)
+        if pair and name.lower() in (pair[0].lower(), pair[1].lower()):
+            first = pair[1] if pair[0].lower() == name.lower() else pair[0]
     if first and first.lower() == name.lower():
         return {"error": "The first tab and the new tab need different names."}
     if any(str(t).lower() == name.lower() for t in tabs):
@@ -511,6 +530,13 @@ def propose_add_tab(
         ids = list(dict.fromkeys(int(c) for c in chart_ids or []))  # a chart given twice moves once
     except (TypeError, ValueError):
         return {"error": "chart_ids must be chart ids (numbers)."}
+    if not ids and _OWN_TAB.search(ctx.said or ""):  # "with the segment chart on its own tab" made an empty tab
+        from app.ai.tools.layout import charts_named
+
+        wanted = charts_named(dash, ctx.said)
+        if wanted:
+            return {"error": "The user wants " + ", ".join(f"{n} ({c})" for c, n in wanted) + " on the new tab: "
+                             "pass their ids in chart_ids."}  # fmt: skip
     keep = bool(keep_original)
     err = _keep_check(ctx, keep, bool(ids))
     if err:
@@ -696,6 +722,19 @@ def propose_remove_filter(
     return out
 
 
+_RENAME_VERB = re.compile(r"\b(rename|retitle)\b", re.I)
+_TO_NAME = re.compile(r"\b(?:to|as)\s+[\"'“]?([^\"'”,.?!]+?)[\"'”]?\s*(?=$|[,.?!]|\band\b)", re.I)
+
+
+def rename_targets(said: str) -> list[str]:
+    """New names the user wrote after "rename ... to" ("rename the state filter to Customer State", "rename Tab 1
+    to Sales and Tab 2 to Costs")."""
+    verb = _RENAME_VERB.search(said or "")
+    if not verb:
+        return []
+    return [t.strip() for t in _TO_NAME.findall(said[verb.end():]) if t.strip() and len(t.strip()) <= 60]
+
+
 def propose_rename(ctx: Context, dashboard_id: int | None = None, renames: list[Any] | None = None) -> ToolResult:
     """Rename tabs and/or filters (not charts: those use propose_change). Several in one call."""
     dash = _owned(ctx, dashboard_id)
@@ -719,6 +758,15 @@ def propose_rename(ctx: Context, dashboard_id: int | None = None, renames: list[
             return {"error": f"No {what} called '{key}'. Use the {what}'s exact name; the {what}s are: {names}."}
         if not new:
             return {"error": f'What should the {what} "{found.get("name")}" be called? Ask the user.'}
+        targets = rename_targets(ctx.said)
+        if any(t.lower() == str(found.get("name")).lower() for t in targets) and new.lower() != str(found.get("name")).lower():
+            return {"error": f'The {what} is already called "{found.get("name")}", the name the user asked for. Tell '
+                             "them so; nothing needs renaming. Never rename it to something else."}  # fmt: skip
+        if targets and new.lower() not in {t.lower() for t in targets}:  # BUG-39: "to Customer State" became "State"
+            return {"error": f'The user asked for the name {" or ".join(chr(34) + t + chr(34) for t in targets)}; '
+                             f'"{new}" is not it. Use exactly the name they gave.'}  # fmt: skip
+        if new.lower() == str(found.get("name")).lower():
+            return {"error": f'The {what} is already called "{found.get("name")}". Tell the user; nothing to rename.'}
         if new != found.get("name") and not named_by_user(ctx, new):
             return {"error": ask_for_names(what, [new])}
         if new != found.get("name"):
@@ -1015,10 +1063,13 @@ def _chart_spec(ctx: Context, dashboard_id: int, item: Any) -> JsonDict | str:
             "query": spec, "words": mbql.describe(spec)}  # fmt: skip
 
 
+_AT_TOP = re.compile(r"\b(at|to|on)\s+the\s+(very\s+)?top\b|\bfirst\s+row\b|\btop\s+of\s+the\s+dashboard\b", re.I)
+
+
 def propose_new_chart(
     ctx: Context, dashboard_id: int | None = None, title: str | None = None, display: str | None = None,
     table: str | None = None, query: JsonDict | None = None, explain: str | None = None, tab: str | None = None,
-    stacked: str | None = None,
+    stacked: str | None = None, position: str | None = None,
 ) -> ToolResult:  # fmt: skip
     dash = _owned(ctx, dashboard_id)
     if dash is None or dashboard_id is None:
@@ -1029,17 +1080,22 @@ def propose_new_chart(
         return {"error": spec}
     tab = str(tab or "").strip()[:100] or None  # may be a tab added earlier in the same message: checked on preview
     where = f' on the "{tab}" tab' if tab else ""
+    said_top = bool(_AT_TOP.search(ctx.said or "")) and not re.search(r"\btop\s+\d", ctx.said or "")
+    position = str(position or "").lower() if str(position or "").lower() in ("top", "bottom") else (
+        "top" if said_top else "bottom")  # fmt: skip
+    where += " at the top" if position == "top" else ""
     return _save(
         ctx, dashboard_id, kind="new_chart", field="new_chart", chart_name=spec["title"], new_title=spec["title"],
         new_display=spec["display"], new_query=spec["query"], database_id=spec["database_id"], table_id=spec["table_id"],
         old_sig=signature(dash["dashcards"]), explain=(explain or "").strip()[:300], old="Does not exist yet",
         new=f'A new {spec["display"]} chart "{spec["title"]}"{where}: {spec["words"]}', tab_name=tab,
+        position=position,
     )  # fmt: skip
 
 
 def propose_new_dashboard(
     ctx: Context, dashboard_id: int | None = None, name: str | None = None, charts: list[Any] | None = None,
-    filters: list[Any] | None = None, heading: str | None = None,
+    filters: list[Any] | None = None, heading: str | None = None, tabs: list[Any] | None = None,
 ) -> ToolResult:  # fmt: skip
     dash = _owned(ctx, dashboard_id)
     if dash is None or dashboard_id is None:
@@ -1071,19 +1127,36 @@ def propose_new_dashboard(
         if isinstance(col, str):
             return {"error": col}
         label = (f.get("label") if isinstance(f, dict) else None) or col["name"].replace("_", " ").capitalize()
-        said = f"{ctx.said} {ctx.earlier}"
+        # what the user asked in this request (and the plan a "yes" agreed to); not an earlier, finished request's
+        # filters (live: three rejected filter previews became filters on the next new dashboard)
+        said = f"{ctx.said} {ctx.thread} {ctx.last_reply if agrees(ctx.said) else ''}"
         if ctx.said and not (_FILTER_WORD.search(said) and (mentioned(col["name"], said) or mentioned(label, said))):
             return {"error": f'The user did not ask for a "{label}" filter (it is not in their request or the plan '
                              "they approved). Leave it out; offer it afterwards if it would help."}  # fmt: skip
         new_filters.append({"name": str(label)[:60], "column": col})
-    lines = [f'{s["title"]} ({s["display"]}): {s["words"]}' for s in specs]
+    tab_names = list(dict.fromkeys(str(t).strip()[:40] for t in tabs or [] if str(t).strip()))  # BUG-46
+    if len(tab_names) == 1:
+        return {"error": "One tab is no tabs: leave tabs out, or give two or more."}
+    unnamed = [t for t in tab_names if not named_by_user(ctx, t)]
+    if unnamed:
+        return {"error": ask_for_names("tab", unnamed)}
+    for item, s in zip(charts, specs):
+        want = str(item.get("tab") or "").strip() if isinstance(item, dict) else ""
+        if tab_names and want and want.lower() not in [t.lower() for t in tab_names]:
+            return {"error": f'Chart "{s["title"]}" is on tab "{want}", which is not one of tabs: {", ".join(tab_names)}.'}
+        if tab_names and not want:
+            return {"error": f'Say which tab chart "{s["title"]}" goes on ("tab" in each chart).'}
+        s["tab"] = want or None
+    lines = [f'{s["title"]} ({s["display"]}{", tab " + s["tab"] if s.get("tab") else ""}): {s["words"]}' for s in specs]
     new = f'A new dashboard "{name}" with {len(specs)} chart{"s" if len(specs) > 1 else ""}: ' + "; ".join(lines)
     if new_filters:
-        new += ". Filters: " + ", ".join(str(f["name"]) for f in new_filters)
+        new += ". Filters: " + ", ".join(str(f["name"]) for f in new_filters) + " (on every chart they fit, all tabs)"
+    if tab_names:
+        new += ". Tabs: " + ", ".join(tab_names)
     return _save(
         ctx, dashboard_id, kind="new_dashboard", field="new_dashboard", chart_name="New dashboard", new_title=name,
-        new_charts=[{k: s[k] for k in ("title", "display", "database_id", "table_id", "query")} for s in specs],
-        new_filters=new_filters, heading=(heading or "").strip()[:200] or None, old="Does not exist yet", new=new,
+        new_charts=[{k: s.get(k) for k in ("title", "display", "database_id", "table_id", "query", "tab")} for s in specs],
+        new_tabs=tab_names or None, new_filters=new_filters, heading=(heading or "").strip()[:200] or None, old="Does not exist yet", new=new,
     )  # fmt: skip
 
 
@@ -1377,6 +1450,9 @@ DECLARATIONS = [
                 "explain": {"type": "string", "description": "One short sentence: what the chart shows."},
                 "stacked": {"type": "string", "enum": ["stacked", "100%", "none"],
                             "description": "Bars of two or more series on top of each other (100% = filled)."},
+                "position": {"type": "string", "enum": ["top", "bottom"],
+                             "description": "top when the user wants it at the top (several: side by side, in the "
+                             "order given); default bottom."},
                 "tab": {
                     "type": "string",
                     "description": "Name of the tab to put the chart on: an existing tab, or one propose_add_tab adds "
@@ -1402,10 +1478,13 @@ DECLARATIONS = [
                         "properties": {
                             "title": {"type": "string"}, "display": {"type": "string"},
                             "table": {"type": "string"}, "query": _QUERY,
+                            "tab": {"type": "string", "description": "The tab (one of tabs) it goes on."},
                         },
                         "required": ["title", "display", "table", "query"],
                     },
                 },
+                "tabs": {"type": "array", "items": {"type": "string"},
+                         "description": "Tab names, in order, when the user wants tabs (two or more)."},
                 "filters": {
                     "type": "array",
                     "items": {

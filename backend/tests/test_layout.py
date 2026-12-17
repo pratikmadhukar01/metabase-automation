@@ -339,3 +339,72 @@ def test_a_size_the_user_asks_for_is_kept(svc, store, mb, alice):
     res, _ = run_agent(svc, store, alice, 8, [call("propose_arrange", per_row=2), Turn(text="ok")],
                        "still not in the same row")  # fmt: skip
     assert res["proposal"]["arrange"]["per_row"] == 2  # the size was given just before
+
+
+def test_exact_sizes_half_width_and_twice_as_tall():
+    """BUG-40: "both half width" made each a third (8 of 24); "twice as tall" made 6 rows 8."""
+    from app.changes.layout import apply_layout
+    cards = [{"id": 1, "card_id": 11, "row": 0, "col": 0, "size_x": 8, "size_y": 6},
+             {"id": 2, "card_id": 12, "row": 0, "col": 8, "size_x": 8, "size_y": 6}]  # fmt: skip
+    out = apply_layout(cards, 1, "set_size", {"size_x": 12})
+    out = apply_layout(out, 2, "set_size", {"size_x": 12})
+    assert [(c["col"], c["size_x"]) for c in out] in ([(0, 12), (8, 12)], [(0, 12), (12, 12)]) or all(
+        c["size_x"] == 12 for c in out)
+    out = apply_layout(cards, 1, "set_size", {"size_y": 12})
+    assert out[0]["size_y"] == 12
+
+
+def test_several_charts_to_the_top_side_by_side_in_order():
+    """BUG-17: both number charts were set to column 1, row 1 (one under the other); now one row, in order."""
+    from app.changes.layout import apply_layout, overlaps
+    cards = [{"id": 1, "card_id": 11, "row": 0, "col": 0, "size_x": 12, "size_y": 6},
+             {"id": 2, "card_id": 12, "row": 0, "col": 12, "size_x": 12, "size_y": 6},
+             {"id": 3, "card_id": 13, "row": 6, "col": 0, "size_x": 12, "size_y": 4},
+             {"id": 4, "card_id": 14, "row": 6, "col": 12, "size_x": 12, "size_y": 4}]  # fmt: skip
+    out = {c["id"]: c for c in apply_layout(cards, 4, "move_to_top", None, [3])}
+    assert (out[4]["row"], out[4]["col"]) == (0, 0) and (out[3]["row"], out[3]["col"]) == (0, 12)
+    assert out[1]["row"] >= 4 and out[2]["row"] >= 4
+    assert not any(overlaps(a, b) for a in out.values() for b in out.values() if a is not b)
+
+
+def test_charts_named_in_the_order_said():
+    from app.ai.tools.layout import charts_named
+    dash = {"dashcards": [{"card": {"id": i, "name": n}} for i, n in (
+        (1, "Count by City"), (2, "Customers by Segment"), (3, "Customers by City"), (4, "Customers by Signup Date"))]}
+    assert charts_named(dash, "move Customers by Segment and Count by City to the top") == [
+        (2, "Customers by Segment"), (1, "Count by City")]
+    assert [c for c, _ in charts_named(dash, "the signup chart and the segment chart to the top")] == [4, 2]
+
+
+def test_two_charts_asked_at_the_top_must_move_together(svc, mb, alice):
+    """BUG-17 live: "move X and Y to the top, side by side" moved only X."""
+    from app.ai import tools
+    ctx = svc.context(alice, [4])
+    names = {(dc.get("card") or {}).get("name"): (dc.get("card") or {}).get("id") for dc in ctx.dashboard(4)["dashcards"]}
+    a, b = [n for n in names if n][-2:]
+    ctx.said = f"move {a} and {b} to the top, side by side"
+    err = tools.run_tool(ctx, "propose_layout", {"chart_id": names[a], "action": "move_to_top"})
+    assert "together_with" in err["error"]
+    ok = tools.run_tool(ctx, "propose_layout", {"chart_id": names[a], "action": "move_to_top",
+                                                "together_with": [names[b]]})  # fmt: skip
+    assert "error" not in ok and "side by side" in ok["to"]
+
+
+def test_moving_two_charts_to_the_top_previews_and_applies(svc, mb, alice):
+    """BUG-17 live: the preview failed with "One of the charts to move is no longer on the dashboard"."""
+    p = svc.propose_tool(alice, 4, "propose_layout", {"chart_id": 43, "action": "move_to_top", "together_with": [42]},
+                         "move By City and By Mode to the top")  # fmt: skip
+    svc.approve(alice, p["id"])
+    d = mb.dashboards[4]["dashcards"]
+    at = {dc["card_id"]: (dc["row"], dc["col"]) for dc in d}
+    assert at[43] == (0, 0) and at[42][0] == 0 and at[42][1] > 0 and no_overlap(d)
+
+
+def test_full_width_charts_moved_to_the_top_together_share_the_row():
+    """BUG-17 live: two full-width charts "side by side" at the top would still sit one under the other."""
+    from app.changes.layout import apply_layout
+    cards = [{"id": i, "card_id": 10 + i, "row": 6 * i, "col": 0, "size_x": 24, "size_y": 6} for i in range(1, 4)]
+    out = {c["id"]: c for c in apply_layout(cards, 3, "move_to_top", None, [2])}
+    assert (out[3]["row"], out[3]["col"], out[3]["size_x"]) == (0, 0, 12)
+    assert (out[2]["row"], out[2]["col"], out[2]["size_x"]) == (0, 12, 12)
+    assert out[1]["row"] >= 6 and out[1]["size_x"] == 24

@@ -1,9 +1,10 @@
 """Gemini tools: list and read charts, propose a title / chart type / description change."""
 
+import re
 import uuid
 
 from app.ai.tools.context import Context, summary, tab_rename
-from app.ai.tools.format import as_drawn, axis_titles, propose_tile_display
+from app.ai.tools.format import as_drawn, axis_titles, look_now, propose_tile_display
 from app.changes.charts import ALLOWED_DISPLAY, display_warnings
 from app.core.types import ToolResult
 from app.integrations import metabase as m
@@ -30,6 +31,9 @@ def get_chart(ctx: Context, chart_id: int) -> ToolResult:
     titles = axis_titles(as_drawn(dict(tile, card=card)) if tile else card)
     if titles:  # what the axes show now (a default title is Metabase's, from the columns)
         out["axis_titles"] = {k: v or "none shown" for k, v in titles.items()}
+    shows = look_now(as_drawn(dict(tile, card=card)) if tile else card)
+    if shows:  # what it already does: never "it cannot" for these
+        out["shows_now"] = shows
     return out
 
 
@@ -47,6 +51,10 @@ def propose_change(ctx: Context, chart_id: int, field: str, new_value: str | Non
             }
     if field == "name" and not new_value:
         return {"error": "A chart title cannot be empty."}
+    if field == "name" and new_value not in ctx.said:  # a title put back is the exact old one, not a re-cased copy
+        # (BUG-48 live: "undo only the rename" gave "Orders Over Time" for "Orders over Time")
+        new_value = next((q for q in re.findall(r'"([^"\n]{1,120})"', ctx.earlier) if q.lower() == new_value.lower()),
+                         new_value)  # fmt: skip
     if field == "name":
         dashboard_id = ctx.dashboard_of(chart_id)
         guard = tab_rename(ctx, dashboard_id, new_value) if dashboard_id is not None else None
@@ -59,7 +67,10 @@ def propose_change(ctx: Context, chart_id: int, field: str, new_value: str | Non
             return on_tile
     old = card.get(field)
     if old == new_value:
-        return {"error": f"The chart's {field} is already '{new_value}'."}
+        was = re.findall(rf'title "([^"\n]{{1,120}})" -> "{re.escape(str(new_value))}"', ctx.earlier) if field == "name" else []
+        back = f' It was "{was[0]}" before: to undo that rename, propose new_value "{was[0]}".' if was else ""
+        return {"error": f"The chart's {field} is already '{new_value}'.{back} To undo an earlier change, use the old "
+                         "value shown for it in RECENT CHANGES (or tell the user to Undo it in History)."}
     pid = uuid.uuid4().hex[:8]
     warnings = display_warnings(card, new_value) if field == "display" else []
     ctx.proposals[pid] = {

@@ -29,7 +29,10 @@ class FakeModel:
 
     def send_results(self, results):
         self.results.append(results)
-        return self.script.pop(0) if self.script else Turn()
+        nxt = self.script.pop(0) if self.script else Turn()
+        if isinstance(nxt, Exception):  # a scripted failure: too slow, busy ...
+            raise nxt
+        return nxt
 
     def say(self, note):
         """The app's note asking for an answer in words; with nothing scripted left, the model says nothing."""

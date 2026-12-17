@@ -187,12 +187,141 @@ def off_plan(call: str, args: JsonDict, plan: list[str], said: str) -> str | Non
 
 # ---------------------------------------------------------------- the charts a request lists (BUG-18)
 _GENERIC = {"order", "count", "numbe", "total", "avera", "sum", "chart", "value", "amoun", "graph", "breakdown"}
+_LOOKS = {"stack", "bars", "bar", "pie", "donut", "line", "lines", "area", "table", "colou", "color", "side", "top",
+          "full", "width", "wide", "small", "big", "large", "green", "red", "blue", "orang", "purpl", "yello", "label",
+          "legen", "perce", "shown", "show", "displ", "style", "chart", "graph", "visua", "each", "a", "as", "in", "with"}
 
 
 def _stems(text: str) -> set[str]:
     """Word stems ("deliveries", "delivered", "delivery" -> "deliv"), without filler words."""
-    return {w[:5] if len(w) > 5 else w.rstrip("s") for w in re.findall(r"[a-z0-9]+", text.lower())
-            if w not in _PLAIN and w not in {"vs", "per", "on", "in", "for", "with", "show", "showing", "chart"}}  # fmt: skip
+    words = [re.sub(r"ies$", "y", w) for w in re.findall(r"[a-z0-9]+", text.lower())]  # "cities" is "city"
+    return {w[:5] if len(w) > 5 else w.rstrip("s") for w in words
+            if w not in _PLAIN and w not in {"vs", "per", "on", "in", "for", "with", "show", "showing", "chart", "top",
+                                             "each", "over"}}  # fmt: skip
+
+
+_UNDO_PART = re.compile(
+    r"\b(undo|revert|reverse|roll ?back|put (the )?(old|previous|original) \w+ back|put back|change (it )?back|restore|"
+    r"go back to (the )?(old|previous|original))\b",
+    re.I,
+)
+
+
+def approved_parts(recent: str) -> list[str]:
+    """The parts of the changes listed as approved and live ("Chart: what old -> new")."""
+    parts, inside = [], False
+    for line in recent.splitlines():
+        if line.startswith("- "):
+            inside = "APPROVED and live" in line
+            if inside and not line.rstrip().endswith(":"):
+                parts.append(line[2:].rsplit(" -> APPROVED", 1)[0])
+        elif inside and line.strip().startswith("- "):
+            parts.append(line.strip()[2:])
+    return parts
+
+
+_PART_KINDS = [
+    (re.compile(r"\bcolou?rs?\b", re.I), "colour"),
+    (re.compile(r"\b(rename|renamed|title|name)\b", re.I), "title "),
+    (re.compile(r"\b(type|bar|line|pie|area|table)\b", re.I), "chart type"),
+]
+
+
+def undo_target(call: str, args: JsonDict, said: str, recent: str, charts: list[JsonDict]) -> str | None:
+    """An undo of a part goes to a chart that part changed (BUG-48 live: "undo just the colour change" reset the
+    colour of another chart), unless the user named the chart."""
+    if call not in PROPOSERS or "chart_id" not in args or not _UNDO_PART.search(said):
+        return None
+    parts = approved_parts(recent)
+    for words, mark in _PART_KINDS:  # "undo just the colour change": only the colour parts
+        if words.search(_KEEP.split(said)[0]) and (kind := [p for p in parts if mark in p.lower()]):
+            parts = kind
+            break
+    names = {c.get("id"): str(c.get("name") or "") for c in charts}
+    name = names.get(args["chart_id"]) or names.get(_int(args["chart_id"]))
+    touched = {p.split(":", 1)[0].strip().lower() for p in parts} | {  # a renamed chart goes by its new title now
+        t.lower() for p in parts for t in re.findall(r'title "[^"]*" -> "([^"]*)"', p)}
+    olds = [t for p in approved_parts(recent) for t in re.findall(r'title "([^"]*)" -> "', p)]
+    new = str(args.get("new_value") or "")
+    if (call == "propose_change" and args.get("field") == "name" and olds and new not in olds
+            and new.lower() not in said.lower()):  # "put the old title back" -> an invented "Monthly Orders"
+        return (f'"{new}" is not the old title. The approved renames, old title first: '
+                + "; ".join(p for p in approved_parts(recent) if "title " in p) + ". Use the old title exactly.")
+    if not parts or not name or name.lower() in touched or name.lower() in said.lower():
+        return None
+    return (f'"{name}" was not changed by the approved changes the user means. The parts that can be undone: '
+            + "; ".join(parts[:10]) + ". Propose the reverse of the part they named, on that chart.")
+
+
+def _int(x: Any) -> Any:
+    try:
+        return int(x)
+    except (TypeError, ValueError):
+        return x
+
+
+_KEEP = re.compile(r"\b(?:but\s+)?(?:keep|keeping|leave|leaving|not|except|without)\b", re.I)
+_TITLE_PART = re.compile(r'^(?P<chart>.+?): title "(?P<old>[^"]*)" -> "(?P<new>[^"]*)"$')
+_COLOUR_PART = re.compile(r'^(?P<chart>.+?): "colour: (?P<old>[^"]*)" -> "colour: (?P<new>[^"]*)"$')
+
+
+def undo_reverse(said: str, recent: str, charts: list[JsonDict]) -> JsonDict | None:
+    """The reverse of the one approved part the user named ("undo only the rename"), as a tool call; None when it
+    is not exactly one part, or not a title or a colour."""
+    if not _UNDO_PART.search(said):
+        return None
+    parts = approved_parts(recent)
+    said = _KEEP.split(said)[0]  # "undo only the rename, keep the colour": the colour stays
+    kinds = [kind for words, mark in _PART_KINDS if words.search(said) and (kind := [p for p in parts if mark in p.lower()])]
+    if len(kinds) != 1 or len(kinds[0]) != 1:
+        return None
+    part = kinds[0][0]
+    ids = {str(c.get("name") or "").lower(): c.get("id") for c in charts}
+    if m := _TITLE_PART.match(part):
+        cid = ids.get(m["new"].lower())
+        return {"name": "propose_change", "args": {"chart_id": cid, "field": "name", "new_value": m["old"]}} if cid else None
+    if m := _COLOUR_PART.match(part):
+        renamed = {t["old"].lower(): t["new"].lower() for p in parts if (t := _TITLE_PART.match(p))}
+        cid = ids.get(m["chart"].lower()) or ids.get(renamed.get(m["chart"].lower(), ""))  # renamed in the same change
+        return {"name": "propose_chart_format", "args": {"chart_id": cid, "color": m["old"]}} if cid else None
+    return None
+
+
+def undo_part_note(said: str, recent: str) -> str | None:
+    """When the user asks to undo part of a change and approved changes are listed, the note that sends the model
+    back to propose the reverse of that part, with each part's exact old value (BUG-48)."""
+    if not _UNDO_PART.search(said):
+        return None
+    parts = approved_parts(recent)
+    if not parts:
+        return None
+    return (
+        "NOTE FROM THE APP (not the user): the user asks to undo part of a change they approved. Those changes are "
+        "live now, so the chart shows the NEW value; undoing a part means proposing the reverse: set that part back "
+        "to its OLD value (the left side), exactly as written, and leave the other parts as they are. Approved parts:\n"
+        + "\n".join(f"- {x}" for x in parts[:10])
+        + "\nPropose the reverse of the part the user named now; if it is unclear which part, ask."
+    )
+
+
+def request_thread(history: list[tuple[str, str]]) -> str:
+    """The user's earlier messages of the request still being worked out: going back while the assistant answered
+    with a question ("What should the tab be called?"). An earlier request that got a preview, or an answer, is done:
+    its words ("a city filter") must not count as asked for again."""
+    out: list[str] = []
+    asked = False
+    for role, text in reversed(history):
+        if role == "model":
+            asked = text.rstrip().rstrip("*_ )").endswith("?")
+            if not asked:
+                break
+        elif asked:
+            out.append(text)
+    return " ".join(reversed(out))
+
+
+_PLACED = re.compile(r"\s+(?:on|in|under|to)\s+(?:the\s+)?(?:(?:[A-Z][\w&-]*\s*)+(?:tab)?|[\w&-]+(?:\s+[\w&-]+)?\s+tab)$")
+_NOT_A_CHART = re.compile(r"\b(filters?|tabs?|heading|title)\b\s*$|^\s*(a|an|one|two|three|\d+)?\s*\w*\s*filters?\b", re.I)
 
 
 def listed_items(said: str) -> list[str]:
@@ -205,9 +334,12 @@ def listed_items(said: str) -> list[str]:
     if ":" not in said and not inside:
         return []
     tail = said.split(":", 1)[1] if ":" in said else inside[-1]
-    items = [re.sub(r"^\s*(and|&)\s+", "", x).strip(" .") for x in re.split(r"[,;]", tail)]
-    items = [x for x in items if len(_stems(x)) >= 2]
-    return items if len(items) >= 2 else []
+    items = [re.sub(r"^\s*(and|&|plus|also)\s+", "", x).strip(" .") for x in re.split(r"[,;]", tail)]
+    # where a chart goes is not part of it ("orders over time on Trends", "... in the Sales tab"), and a filter,
+    # tab or heading in the list is not a chart
+    items = [y for y in (_PLACED.sub("", x).strip() for x in items) if not _NOT_A_CHART.search(y)]
+    items = [x for x in items if len(_stems(x)) >= 2 and _stems(x) - _LOOKS - _GENERIC]  # "as stacked bars" is how
+    return items if len(items) >= 2 else []  # to draw one, not another chart
 
 
 _VERSUS = re.compile(r"\b(?:vs\.?|versus|against|compared (?:to|with))\b", re.I)
@@ -229,7 +361,8 @@ def matches_item(title: str, items: list[str]) -> bool:
 # words for the same thing in a request and in a chart's data ("revenue" is a sum of amount; "monthly" a date unit)
 _SAME_THING = [
     ({"reven", "sales", "sale", "turno", "incom", "earni", "amoun", "price", "value", "payme", "spend", "gmv"}, "$money"),
-    ({"trend", "daily", "weekl", "month", "quart", "year", "yearl", "date", "creat", "times", "purch"}, "$time"),
+    ({"trend", "daily", "weekl", "month", "quart", "year", "yearl", "date", "creat", "time", "times", "timel",
+      "purch", "histo"}, "$time"),
     ({"avg"}, "avera"), ({"distinct"}, "numbe"),
 ]
 
@@ -460,7 +593,9 @@ class Agent:
         # must not switch the guards on or off
         ctx.last_ask = next((text for role, text in reversed(built.history[:-1]) if role == "user"), "")
         ctx.last_reply = next((text for role, text in reversed(built.history[:-1]) if role == "model"), "")
-        ctx.earlier = " ".join(text for _, text in built.history[:-1]) + " " + contexts.recent_block(built.system)
+        recent = contexts.recent_changes(service, user_id, dashboard_id)  # in code for every context version
+        ctx.earlier = " ".join(text for _, text in built.history[:-1]) + " " + recent
+        ctx.thread = request_thread(built.history[:-1])
         ctx.pending_new = [  # new charts waiting in the open preview: what "those bars" may mean (BUG-12)
             str(p.get("new_title") or p.get("chart_name") or "")
             for p in service.store.pending_for(user_id, dashboard_id)
@@ -582,6 +717,8 @@ class Agent:
         failed_once = lambda: any(st.get("error") for st in steps)  # noqa: E731
 
         rechecked = False  # told once that the data it called missing is there
+        undo_parts = undo_part_note(message, recent)  # BUG-48: told once
+        undo_asked = False
 
         for step in range(MAX_STEPS):
             if not turn.calls and not prepared and not rechecked and step < MAX_STEPS - 1 and hasattr(session, "say"):
@@ -595,6 +732,19 @@ class Agent:
                     )
                     steps.append({"tool": "recheck_data", "args": {"columns": found}, "error": None})
                     turn = ask(partial(session.say, note), note if traced else None)
+                    continue
+            if not turn.calls and not prepared and undo_parts and step < MAX_STEPS - 1 and hasattr(session, "say"):
+                # "undo only the rename" answered with "it already has that title": the old values are there
+                steps.append({"tool": "undo_part", "args": {}, "error": None})
+                turn = ask(partial(session.say, undo_parts), undo_parts if traced else None)
+                undo_parts, undo_asked = None, True
+                continue
+            if not turn.calls and not prepared and undo_asked and step < MAX_STEPS - 1:
+                undo_asked = False  # told and still nothing proposed: the app makes the reverse itself, when the
+                reverse = undo_reverse(message, recent, charts)  # part is clear (live: "I've prepared ..." in words)
+                if reverse:
+                    steps.append({"tool": "undo_reverse", "args": reverse, "error": None})
+                    turn = Turn(calls=[reverse], text=None)
                     continue
             if not turn.calls:
                 if prepared:  # Gemini finished (perhaps asking about one part): preview what it did prepare
@@ -626,7 +776,7 @@ class Agent:
                     call["name"], args, listed
                 ) or off_intent(
                     ctx, call["name"], args, message, charts
-                )
+                ) or undo_target(call["name"], args, message, recent, charts)
                 with tracing.span(
                     call["name"], tracing.TOOL, {"tool.name": call["name"], "input.value": args if traced else None}
                 ) as ts:
@@ -677,7 +827,16 @@ class Agent:
                     ]
             if step == MAX_STEPS - 1:  # no round left: these results are only sent if an answer in words is needed
                 break
-            turn = ask(partial(session.send_results, results), results if traced else None)
+            try:
+                turn = ask(partial(session.send_results, results), results if traced else None)
+            except ModelTimeout:  # BUG-25: out of time mid-way; what is ready is still shown, never thrown away
+                if not prepared:
+                    raise
+                steps.append({"tool": "timeout", "args": {}, "error": "the model took too long; showing what is ready"})
+                try:
+                    return preview(None)
+                except ServiceError as e:
+                    return done(reply=f"Sorry, I could not prepare those changes: {e.message}", proposal=None)
         if prepared:  # out of rounds, but some changes are ready: show those
             try:
                 return preview(None)

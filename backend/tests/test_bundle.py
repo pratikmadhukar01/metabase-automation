@@ -452,3 +452,52 @@ def test_the_new_dashboards_chat_starts_with_what_was_built(svc, store, mb, alic
     first = store.messages(alice, p["new_dashboard_id"])[0]
     assert first["role"] == "assistant" and first["content"].startswith("I built this dashboard from your request")
     assert "Orders by city" in first["content"]
+
+
+def test_a_waiting_new_chart_is_kept_when_another_chart_is_changed(svc, store, mb, alice):
+    """BUG-13: a new chart left in the preview was closed as "replaced" by a change to a different chart."""
+    chart = {"tool": "propose_new_chart", "title": "Orders by city", "display": "bar", "table": "orders",
+             "query": {"metric": "count", "group_by": ["city"]}}  # fmt: skip
+    first = svc.propose_many(alice, 4, [chart])
+    second = svc.propose_many(alice, 4, [{"tool": "propose_add_text", "text": "Notes", "style": "text",
+                                          "position": "bottom"}])  # fmt: skip
+    assert second["kind"] == "bundle" and [i["kind"] for i in second["items"]] == ["new_chart", "dashboard_edit"]
+    assert "Still in this preview from before" in second["warnings"][0]
+    assert store.get_proposal(first["id"])["status"] == "superseded"
+    svc.approve(alice, second["id"])
+    assert any(c["name"] == "Orders by city" for c in mb.cards.values())
+
+
+def test_a_corrected_new_chart_still_replaces_the_first(svc, store, mb, alice):
+    chart = {"tool": "propose_new_chart", "title": "Orders by city", "display": "bar", "table": "orders",
+             "query": {"metric": "count", "group_by": ["city"]}}  # fmt: skip
+    svc.propose_many(alice, 4, [chart])
+    again = svc.propose_many(alice, 4, [dict(chart, display="line")])
+    assert again["kind"] == "new_chart"
+
+
+def test_recent_changes_show_each_part_of_a_bundle_with_its_old_value(svc, store, mb, alice):
+    """BUG-48: "undo only the Review Scores rename" could not be done: the AI did not see the old title."""
+    from app.ai import contexts
+
+    p = run_agent(svc, store, alice, 4, [FOUR], FOUR_ASK)[0]["proposal"]
+    svc.approve(alice, p["id"])
+    text = contexts._recent_changes(svc, alice, 4)
+    assert "4 changes in one -> APPROVED" in text and "Revenue: title \"Revenue\" -> \"Total revenue\"" in text
+    assert "the exact old value" in text
+
+
+def test_a_title_put_back_is_the_exact_old_one(svc, mb, alice):
+    mb.cards[41]["name"] = "City Revenue"
+    """BUG-48 live: "undo only the rename" restored "Orders Over Time" for the old "Orders over Time"."""
+    from app.ai import tools
+
+    ctx = svc.context(alice, [4])
+    ctx.said = "undo only the rename, keep the colour"
+    ctx.earlier = 'RECENT CHANGES: 1. title "Revenue by city" -> "City Revenue"'
+    out = tools.run_tool(ctx, "propose_change", {"chart_id": 41, "field": "name", "new_value": "Revenue By City"})
+    assert "proposal_id" in out, out
+    assert ctx.proposals[out["proposal_id"]]["new"] == "Revenue by city"
+    ctx.said = "rename it to Revenue By City"  # typed by the user: kept as typed
+    out = tools.run_tool(ctx, "propose_change", {"chart_id": 41, "field": "name", "new_value": "Revenue By City"})
+    assert ctx.proposals[out["proposal_id"]]["new"] == "Revenue By City"

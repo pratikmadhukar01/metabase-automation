@@ -153,8 +153,10 @@ def test_a_named_existing_chart_may_still_be_changed_while_a_preview_waits(svc, 
         Turn(calls=[{"name": "propose_change", "args": {"chart_id": 50, "field": "display", "new_value": "line"}}]),
         Turn(text="ok"),
     ], "make Avg by city a line chart, that one")  # fmt: skip
-    assert res["proposal"] and res["proposal"]["chart_id"] == 50
-    svc.reject(alice, res["proposal"]["id"])
+    p = res["proposal"]  # BUG-13: the waiting new chart stays in the preview, with this change
+    assert p and p["kind"] == "bundle" and [i["kind"] for i in p["items"]] == ["new_chart", None]
+    assert p["items"][1]["chart_id"] == 50
+    svc.reject(alice, p["id"])
 
 
 # ---------------------------------------------------------------- BUG-18
@@ -267,3 +269,147 @@ def test_a_new_dashboard_request_never_changes_the_open_one(svc, store, mb, alic
         Turn(text="Late vs on time needs SQL, which a new dashboard cannot hold. Add it here as a SQL chart?"),
     ], T35)  # fmt: skip
     assert "asked for a NEW dashboard" in _errors(model)[0] and res["proposal"] is None
+
+
+def test_out_of_time_still_shows_what_was_ready(svc, store, mb, alice):  # noqa: F811
+    """BUG-25: "The AI took too long" threw away a change that was already prepared."""
+    from app.ai.llm import ModelTimeout
+
+    text = {"name": "propose_add_text", "args": {"text": "Notes", "style": "text", "position": "bottom"}}
+    res, _ = run_agent(svc, store, alice, 4, [Turn(calls=[text]), ModelTimeout("no time left")], "add a note")
+    assert res["proposal"] is not None and res["proposal"]["kind"] == "dashboard_edit"
+
+
+def test_out_of_time_with_nothing_ready_says_so(svc, store, mb, alice):  # noqa: F811
+    from app.ai.llm import ModelTimeout
+
+    read = {"name": "get_tables", "args": {}}
+    with pytest.raises(ModelTimeout):  # the web layer turns it into "The AI took too long ..."
+        run_agent(svc, store, alice, 4, [Turn(calls=[read]), ModelTimeout("no time left")], "add a note")
+
+
+def test_a_long_chat_still_knows_how_it_began(svc, store, mb, alice):  # noqa: F811
+    """BUG-49: after ~40 messages, "what was the first thing I asked?" got the ~30th request, stated as fact."""
+    from app.ai import contexts
+
+    store.add_message(alice, 4, "user", "make the revenue chart a line")
+    for i in range(20):
+        store.add_message(alice, 4, "assistant", f"done {i}")
+        store.add_message(alice, 4, "user", f"request {i}")
+    for version in contexts.VERSIONS:  # every context version, v1 (the one in use) included
+        rows = contexts.build(version, svc, alice, 4, svc.context(alice, [4])).history
+        assert 'It began with the user asking: "make the revenue chart a line"' in rows[0][1], version
+        assert "41 messages" in rows[0][1] and rows[0][0] == "user"
+    rows = contexts._long_chat_note(svc, alice, 5, [("user", "hi")], 8)  # a short chat gets no note
+    assert rows == [("user", "hi")]
+
+
+def test_how_to_draw_a_chart_is_not_another_listed_chart():
+    """Live: "new chart: customers per segment for each city, as stacked bars" said "as stacked bars" was missing."""
+    assert A.listed_items("new chart: customers per segment for each city, as stacked bars") == []
+    assert len(A.listed_items(T35)) == 3
+
+
+def test_top_cities_by_revenue_is_revenue_by_city():
+    """Live: "top cities by revenue" was reported as not in the preview that had "Revenue by City" (top 10)."""
+    items = ["top cities by revenue", "orders per city", "average order value per city"]
+    for title in ["Revenue by City", "Orders per City", "Average Order Value per City"]:
+        assert A.matches_item(title, items)
+    assert not A.matches_item("Orders over Time", ["top cities by revenue"])
+
+
+def test_an_earlier_finished_request_is_not_asked_again():
+    """Live: three rejected filter previews ("add a city filter ...") became filters on the next new dashboard."""
+    done = [("user", "add a city filter that works on all charts"), ("model", "I've prepared a preview. New filter")]
+    assert A.request_thread(done) == ""
+    asking = [("user", "a new dashboard of revenue by city with a city filter"), ("model", "What should I call it?")]
+    assert "city filter" in A.request_thread(done + asking)
+
+
+def test_where_a_listed_chart_goes_is_not_part_of_it():
+    """BUG-46 live: "orders over time on Trends" was refused for "Orders over Time" (the tab is not the chart), and
+    a filter in the list is not a chart."""
+    said = ("make a new dashboard called City Review with two tabs, Sales and Trends: revenue by city on Sales, "
+            "orders over time on Trends, and a city filter")  # fmt: skip
+    assert A.listed_items(said) == ["revenue by city", "orders over time"]
+    assert A.listed_items("add charts: revenue by city in the Sales tab, orders per month, plus a date filter") == [
+        "revenue by city", "orders per month"]  # fmt: skip
+    assert len(A.listed_items(T35)) == 3
+
+
+def test_orders_over_time_is_a_count_by_date():
+    """BUG-46 live: "Orders over Time" (count by month) was refused as not showing "orders over time"."""
+    chart = {"title": "Orders over Time", "table": "orders",
+             "query": {"metric": "count", "group_by": [{"column": "created_at", "unit": "month"}]}}  # fmt: skip
+    assert A.off_list("propose_new_chart", chart, ["orders over time", "revenue by city"]) is None
+
+
+def test_undo_one_part_is_sent_back_with_the_old_values(svc, store, mb, alice):
+    """BUG-48 live: "revert just the title change, not the colour" got "it already has that title"."""
+    two = [{"name": "propose_change", "args": {"chart_id": 50, "field": "name", "new_value": "Orders Trend"}},
+           {"name": "propose_chart_format", "args": {"chart_id": 50, "color": "orange"}}]  # fmt: skip
+    first, _ = run_agent(svc, store, alice, 4, [Turn(calls=two), Turn(text="ok")], "rename Avg by city to Orders Trend and make it orange")
+    assert first["proposal"], [x.get("error") for x in first["steps"]]
+    svc.approve(alice, first["proposal"]["id"])
+    old = "Avg by city"
+    back = {"name": "propose_change", "args": {"chart_id": 50, "field": "name", "new_value": old}}
+    res, model = run_agent(svc, store, alice, 4, [Turn(text="It already has the title Orders Trend."),
+                                                  Turn(calls=[back]), Turn(text="ok")],
+                           "revert just the title change on Orders Trend from my last change, not the colour")  # fmt: skip
+    assert res["proposal"]
+    assert res["proposal"]["new"] == old
+    assert any("undo part of a change" in str(x) for x in model.results)
+    assert A.undo_part_note("make it blue", "- 2 changes in one -> APPROVED and live (can be undone), now:") is None
+
+
+def test_undo_a_part_goes_to_the_chart_it_changed():
+    """BUG-48 live: "undo just the colour change from my last change" reset the colour of another chart."""
+    recent = ("- Orders Trend: \"colour: red\" -> \"colour: default\" -> REJECTED by the user, now\n"
+              "- 2 changes in one -> APPROVED and live (can be undone), 1 min ago:\n"
+              "    - Orders over Time: title \"Orders over Time\" -> \"Orders Trend\"\n"
+              "    - Revenue by Payment Mode: \"colour: default\" -> \"colour: orange\"")  # fmt: skip
+    charts = [{"id": 1, "name": "Orders Trend"}, {"id": 2, "name": "Revenue by Payment Mode"}, {"id": 3, "name": "Map"}]
+    said = "undo just the colour change from my last change"
+    assert A.undo_target("propose_chart_format", {"chart_id": 3}, said, recent, charts)
+    assert A.undo_target("propose_chart_format", {"chart_id": 1}, said, recent, charts)  # renamed, not recoloured
+    assert A.undo_target("propose_chart_format", {"chart_id": 2}, said, recent, charts) is None
+    assert A.undo_target("propose_change", {"chart_id": 1}, "undo only the rename", recent, charts) is None  # renamed
+    assert A.undo_target("propose_chart_format", {"chart_id": 3}, "make Map blue", recent, charts) is None
+
+
+def test_putting_the_old_title_back_uses_the_old_title():
+    """BUG-48 live: "put the old title back on Orders Trend" proposed an invented "Monthly Orders"."""
+    recent = ("- 2 changes in one -> APPROVED and live (can be undone), 1 min ago:\n"
+              "    - Orders over Time: title \"Orders over Time\" -> \"Orders Trend\"\n"
+              "    - Revenue by Payment Mode: \"colour: default\" -> \"colour: orange\"")  # fmt: skip
+    charts = [{"id": 1, "name": "Orders Trend"}]
+    said = "put the old title back on Orders Trend but leave the colour"
+    bad = A.undo_target("propose_change", {"chart_id": 1, "field": "name", "new_value": "Monthly Orders"}, said, recent, charts)
+    assert "Orders over Time" in bad
+    ok = {"chart_id": 1, "field": "name", "new_value": "Orders over Time"}
+    assert A.undo_target("propose_change", ok, said, recent, charts) is None
+
+
+def test_the_app_makes_the_reverse_when_the_model_only_says_it(svc, store, mb, alice):
+    """BUG-48 live: told the exact old title, the model still only wrote "I've prepared a preview" in words."""
+    first, _ = run_agent(svc, store, alice, 4, [Turn(calls=[{"name": "propose_change", "args": {
+        "chart_id": 50, "field": "name", "new_value": "Orders Trend"}}]), Turn(text="ok")],
+        "rename Avg by city to Orders Trend")  # fmt: skip
+    svc.approve(alice, first["proposal"]["id"])
+    words = "I've prepared a preview. Orders Trend: title back. Compare Before and After, then Approve or Reject."
+    res, _ = run_agent(svc, store, alice, 4, [Turn(text="It already has that title."), Turn(text=words),
+                                              Turn(text="ok")], "put the old title back on Orders Trend")  # fmt: skip
+    assert res["proposal"] and res["proposal"]["new"] == "Avg by city"
+    assert any(st["tool"] == "undo_reverse" for st in res["steps"])
+
+
+def test_the_reverse_of_one_named_part():
+    recent = ("- 2 changes in one -> APPROVED and live (can be undone), 1 min ago:\n"
+              "    - Orders over Time: title \"Orders over Time\" -> \"Orders Trend\"\n"
+              "    - Orders over Time: \"colour: default\" -> \"colour: orange\"")  # fmt: skip
+    charts = [{"id": 7, "name": "Orders Trend"}]
+    assert A.undo_reverse("undo just the colour change", recent, charts) == {
+        "name": "propose_chart_format", "args": {"chart_id": 7, "color": "default"}}  # renamed in the same change
+    assert A.undo_reverse("undo only the rename, keep the orange colour", recent, charts)["args"]["new_value"] == (
+        "Orders over Time")  # fmt: skip
+    assert A.undo_reverse("undo my last change", recent, charts) is None  # which part: the model asks

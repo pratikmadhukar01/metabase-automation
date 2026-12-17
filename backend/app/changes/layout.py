@@ -1,5 +1,6 @@
 """Dashboard layout on the 24-column grid: the grid rules, and preview -> approve -> undo."""
 
+import json
 from typing import Any
 
 from app.changes.drafts import _in_copy, discard_draft, no_backup
@@ -21,8 +22,11 @@ LAYOUT_ACTIONS = (
     "taller",
     "shorter",
     "full_width",
+    "set_size",
     "remove",
 )
+WIDTHS = {"full": GRID, "half": GRID // 2, "third": GRID // 3, "two_thirds": GRID * 2 // 3,
+          "quarter": GRID // 4, "three_quarters": GRID * 3 // 4}  # fmt: skip
 ARRANGE = "arrange"  # the whole dashboard (or some tabs) at once: same size for every chart, N per row
 MAX_PER_ROW = 4  # 24 columns: 1, 2, 3 or 4 charts per row (24, 12, 8 or 6 columns each)
 
@@ -86,8 +90,28 @@ def build_dashboard_layout_payload(dash: JsonDict, dashcards: list[JsonDict]) ->
     return payload
 
 
+def card_keys(dashcards: list[JsonDict]) -> dict[Any, str]:
+    """A name for each card on the dashboard that survives Metabase giving it a new id. Undo of a tab change or a
+    removal re-adds cards with new ids, and then the older change's Undo was refused as if someone had edited the
+    dashboard (BUG-53). A chart is known by its chart id (and which copy of it), a text box by what it says."""
+    keys: dict[Any, str] = {}
+    seen: dict[str, int] = {}
+    for dc in sorted(dashcards, key=lambda d: (d.get("row") or 0, d.get("col") or 0, str(d.get("id")))):
+        base = (f"chart {dc['card_id']}" if dc.get("card_id") else
+                "text " + json.dumps((dc.get("visualization_settings") or {}).get("text"), default=str))  # fmt: skip
+        seen[base] = seen.get(base, 0) + 1
+        keys[dc.get("id")] = base if seen[base] == 1 else f"{base} #{seen[base]}"
+    return keys
+
+
 def signature(dashcards: list[JsonDict]) -> list[list[Any]]:
     """Where every card sits. Used to notice that somebody else rearranged the dashboard."""
+    keys = card_keys(dashcards)
+    return sorted([keys[dc.get("id")], dc["row"], dc["col"], dc["size_x"], dc["size_y"]] for dc in dashcards)
+
+
+def signature_by_id(dashcards: list[JsonDict]) -> list[list[Any]]:
+    """The old form (by Metabase's card ids), still stored on changes approved before BUG-53 was fixed."""
     return sorted([dc.get("id"), dc["row"], dc["col"], dc["size_x"], dc["size_y"]] for dc in dashcards)
 
 
@@ -100,9 +124,14 @@ def overlaps(a: JsonDict, b: JsonDict) -> bool:
     )
 
 
-def apply_layout(dashcards: list[JsonDict], target_id: int, action: str) -> list[JsonDict]:
+def apply_layout(
+    dashcards: list[JsonDict], target_id: int, action: str, size: JsonDict | None = None,
+    together: list[int] | None = None,
+) -> list[JsonDict]:  # fmt: skip
     """Return the dashboard's cards (clean copies) after one layout action on card `target_id`.
-    Other cards on the same tab stay where they are unless the moved card lands on them: then they are pushed down."""
+    Other cards on the same tab stay where they are unless the moved card lands on them: then they are pushed down.
+    set_size: size = {"size_x": columns, "size_y": rows} (BUG-40: exact sizes, not steps). move_to_top with
+    `together` (more dashcard ids): all of them form the first row(s) side by side in that order (BUG-17)."""
     cards = [dict(dc) for dc in clean_dashcards(dashcards)]
     target = next(dc for dc in cards if dc["id"] == target_id)
     target_tab = target.get("dashboard_tab_id")
@@ -111,8 +140,41 @@ def apply_layout(dashcards: list[JsonDict], target_id: int, action: str) -> list
         return others
     same_tab_others = [o for o in others if o.get("dashboard_tab_id") == target_tab]
     t = target
-    if action == "move_to_top":
+    tops = [t] + [next(dc for dc in cards if dc["id"] == i) for i in together or [] if i != target_id]
+    if action == "move_to_top" and len(tops) == 1:
+        if size:
+            t["size_x"] = max(2, min(GRID, int(size.get("size_x") or t["size_x"])))
+            t["size_y"] = max(2, min(40, int(size.get("size_y") or t["size_y"])))
         t["row"], t["col"] = 0, 0
+    elif action == "move_to_top":
+        start = 0
+        while True:  # a heading or text box that opens the tab stays first
+            opening = [c for c in same_tab_others if not c.get("card_id") and c["row"] == start and c not in tops]
+            if not opening:
+                break
+            start = max(c["row"] + c["size_y"] for c in opening)
+        row, col, tall = start, 0, 0
+        fit = GRID // min(len(tops), MAX_PER_ROW)  # side by side: they share the row when too wide together
+        squeeze = not (size or {}).get("size_x") and sum(c["size_x"] for c in tops[:MAX_PER_ROW]) > GRID
+        for c in tops:
+            if squeeze:
+                c["size_x"] = min(c["size_x"], fit)
+            c["size_x"] = max(2, min(GRID, int((size or {}).get("size_x") or c["size_x"])))
+            c["size_y"] = max(2, min(40, int((size or {}).get("size_y") or c["size_y"])))
+            if col + c["size_x"] > GRID:
+                row, col, tall = row + tall, 0, 0
+            c["row"], c["col"] = row, col
+            col, tall = col + c["size_x"], max(tall, c["size_y"])
+        rest = sorted([o for o in same_tab_others if o not in tops and o["row"] >= start],
+                      key=lambda d: (d["row"], d["col"]))  # fmt: skip
+        gap = min((o["row"] for o in rest), default=start)
+        for o in rest:  # below the new first row(s), in the same order and places
+            o["row"] += row + tall - gap
+        return _settle(cards, list(tops) + rest)
+    elif action == "set_size":
+        t["size_x"] = max(2, min(GRID, int((size or {}).get("size_x") or t["size_x"])))
+        t["size_y"] = max(2, min(40, int((size or {}).get("size_y") or t["size_y"])))
+        t["col"] = min(t["col"], GRID - t["size_x"])
     elif action in ("move_up", "move_down"):
         if action == "move_up":
             above = [
@@ -160,10 +222,51 @@ def apply_layout(dashcards: list[JsonDict], target_id: int, action: str) -> list
     return cards
 
 
+def _settle(cards: list[JsonDict], order: list[JsonDict]) -> list[JsonDict]:
+    """Cards in `order` keep their places unless one lands on an earlier one: then it moves down."""
+    done: list[JsonDict] = []
+    for o in order:
+        moved = True
+        while moved:
+            moved = False
+            for p in done:
+                if overlaps(o, p):
+                    o["row"] = p["row"] + p["size_y"]
+                    moved = True
+        done.append(o)
+    return cards
+
+
 def position_text(dc: JsonDict | None) -> str:
     if dc is None:
         return "Removed from this dashboard"
     return f"{dc['size_x']} of {GRID} columns wide, {dc['size_y']} rows tall, at column {dc['col'] + 1}, row {dc['row'] + 1}"
+
+
+def _top_spot(cards: list[JsonDict], sx: int, sy: int) -> tuple[int, int]:
+    """A place at the top for a new card (BUG-16: "at the top" went to the bottom): below a heading that opens the
+    tab, then a new first row (the cards below move down). Several new charts asked at the top sit side by side in
+    the order given: a new chart goes beside the top row only when that row holds just charts newer than all the
+    others (the ones added at the top just before it), never beside the dashboard's own charts."""
+    start = 0
+    while True:  # headings and text boxes that open the tab stay first
+        opening = [c for c in cards if not c.get("card_id") and c["row"] == start]
+        if not opening:
+            break
+        start = max(c["row"] + c["size_y"] for c in opening)
+    box = {"row": start, "size_y": sy, "size_x": sx, "col": 0}
+    band = [c for c in cards if overlaps(dict(box, size_x=GRID), c)]
+    rest = [c.get("card_id") or 0 for c in cards if c not in band]
+    newest = bool(band) and all(c.get("card_id") and c["row"] == start for c in band) and (
+        min(c["card_id"] for c in band) > max(rest, default=0))  # fmt: skip
+    if not band or newest:
+        for col in sorted({0} | {c["col"] + c["size_x"] for c in band}):
+            if col + sx <= GRID and not any(overlaps(dict(box, col=col), c) for c in cards):
+                return start, col
+    for c in cards:
+        if c["row"] >= start:
+            c["row"] += sy
+    return start, 0
 
 
 def add_dashcard(dashcards: list[JsonDict], card_id: int, like: JsonDict | None = None) -> list[JsonDict]:
@@ -176,7 +279,9 @@ def add_dashcard(dashcards: list[JsonDict], card_id: int, like: JsonDict | None 
     sy = (like or {}).get("size_y", 6)
     row, col = bottom, 0
     last = [c for c in same_tab if c["row"] + c["size_y"] == bottom]  # the bottom row: is there room next to it?
-    if last:
+    if (like or {}).get("at_top"):
+        row, col = _top_spot(same_tab, sx, sy)
+    elif last:
         top = min(c["row"] for c in last)
         right = max(c["col"] + c["size_x"] for c in same_tab if c["row"] < top + sy and c["row"] + c["size_y"] > top)
         if right + sx <= GRID and top + sy == bottom:
@@ -296,11 +401,20 @@ def arrange_text(
     return f"{count} in {len(sizes)} sizes (columns x rows: {shown})"
 
 
-def _after(dash: JsonDict, p: Proposal, target: JsonDict | None) -> list[JsonDict]:
+def _after(dash: JsonDict, p: Proposal, target: JsonDict | None, live: JsonDict | None = None) -> list[JsonDict]:
+    """The cards after the change. `live`: when `dash` is the preview copy, the live dashboard, to find each chart's
+    copy there (a deep copy gives the charts new ids)."""
     if p.get("layout_action") == ARRANGE:
         return arranged(dash, p)
     assert target is not None
-    return apply_layout(dash["dashcards"], target["id"], p["layout_action"])
+    args = p.get("layout_args") or {}
+    together = []
+    for cid in args.get("together") or []:
+        dc = _in_copy(live, dash, cid) if live is not None else dashcard_for_chart(dash, cid)
+        if dc is None:
+            raise m.MetabaseError("One of the charts to move is no longer on the dashboard.")
+        together.append(dc["id"])
+    return apply_layout(dash["dashcards"], target["id"], p["layout_action"], args.get("size"), together)
 
 
 def preview_layout(p: Proposal) -> JsonDict:
@@ -321,7 +435,7 @@ def preview_layout(p: Proposal) -> JsonDict:
         target = None if whole else _in_copy(live, copy, p["chart_id"])
         if target is None and not whole:
             raise m.MetabaseError("That chart is not on the draft copy of the dashboard.")
-        moved = _after(copy, p, target)
+        moved = _after(copy, p, target, live)
         payload = build_dashboard_layout_payload(copy, moved)
         m.update_dashboard(draft["id"], payload)
         m.publish_dashboard(draft["id"])
@@ -360,7 +474,8 @@ def approve_layout(p: Proposal, backup: BackupFn = no_backup) -> JsonDict:
 
 def layout_matches(p: Proposal) -> bool:
     """True while the dashboard is still exactly as our approved change left it (so Undo is safe)."""
-    return signature(m.get_dashboard(p["dashboard_id"])["dashcards"]) == p["before_state"]["after_sig"]
+    cards = m.get_dashboard(p["dashboard_id"])["dashcards"]
+    return p["before_state"]["after_sig"] in (signature(cards), signature_by_id(cards))
 
 
 def undo_layout(p: Proposal) -> JsonDict:

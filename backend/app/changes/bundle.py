@@ -28,7 +28,7 @@ NOT_IN_BUNDLE = ("duplicate_dashboard", "new_dashboard")  # these make a new das
 ITEM_KEYS = (
     "tool", "args", "kind", "chart_id", "chart_name", "field", "old", "new", "explain", "warnings",
     # what each change is, for the evals and the history (not needed to apply it: it is worked out again)
-    "edit", "new_query", "new_sql", "new_title", "new_display", "layout_action", "arrange", "tab_name", "ops", "tiles",
+    "edit", "new_query", "new_sql", "new_title", "new_display", "layout_action", "arrange", "layout_args", "tab_name", "position", "ops", "tiles",
 )  # fmt: skip
 
 # (item, target dashboard id, {live chart id: chart id on the target}) -> the change worked out on the target.
@@ -39,8 +39,10 @@ Refresh = Callable[[JsonDict, int, dict[int, int]], Proposal]
 _PREPARE = {"duplicate_chart": duplicate.prepare_duplicate_chart, "new_chart": build.prepare_new_chart}
 
 
-def fingerprint(dashboard_id: int) -> str:
-    """One value for everything a bundle could change: filters, tabs, card places and links, and each chart."""
+def fingerprint(dashboard_id: int, by_id: bool = False) -> str:
+    """One value for everything a bundle could change: filters, tabs, card places and links, and each chart. Cards
+    and tabs are taken without Metabase's ids, which change when an Undo re-adds them (BUG-53); by_id=True is the
+    old form, still stored on bundles approved before."""
     dash = m.get_dashboard(dashboard_id)
     charts = []
     for dc in dash.get("dashcards", []):
@@ -51,12 +53,26 @@ def fingerprint(dashboard_id: int) -> str:
                 [cid]
                 + [card.get(k) for k in ("name", "display", "description", "dataset_query", "visualization_settings")]
             )
-    body = {
-        "parameters": dash.get("parameters") or [],
-        "tabs": sorted([t.get("id"), t.get("name"), t.get("position")] for t in dash.get("tabs") or []),
-        "dashcards": sorted(clean_dashcards(dash.get("dashcards", [])), key=lambda d: d.get("id") or 0),
-        "charts": sorted(charts, key=lambda c: c[0]),
-    }
+    if by_id:
+        body = {
+            "parameters": dash.get("parameters") or [],
+            "tabs": sorted([t.get("id"), t.get("name"), t.get("position")] for t in dash.get("tabs") or []),
+            "dashcards": sorted(clean_dashcards(dash.get("dashcards", [])), key=lambda d: d.get("id") or 0),
+            "charts": sorted(charts, key=lambda c: c[0]),
+        }
+    else:
+        tab = {t.get("id"): str(t.get("name")) for t in dash.get("tabs") or []}
+        cards = []
+        for dc in clean_dashcards(dash.get("dashcards", [])):
+            dc = {k: v for k, v in dc.items() if k != "id"}
+            dc["dashboard_tab_id"] = tab.get(dc.get("dashboard_tab_id"), "")
+            cards.append(json.dumps(dc, sort_keys=True, default=str))
+        body = {
+            "parameters": dash.get("parameters") or [],
+            "tabs": sorted([t.get("name"), t.get("position")] for t in dash.get("tabs") or []),
+            "dashcards": sorted(cards),
+            "charts": sorted(charts, key=lambda c: c[0]),
+        }
     return hashlib.sha256(json.dumps(body, sort_keys=True, default=str).encode()).hexdigest()
 
 
@@ -125,7 +141,9 @@ def preview_bundle(p: Proposal, refresh: Refresh) -> JsonDict:
         applied = apply_items(p["items"], draft["id"], chart_map, refresh, lambda name, state: 0)
         for item, q in zip(p["items"], applied):  # each line shows its real effect, after the changes before it
             item["old"], item["new"] = q.get("old"), q.get("new")
-        p["warnings"] = [f"{q.get('chart_name') or 'Dashboard'}: {w}" for q in applied for w in q.get("warnings") or []]
+        p["warnings"] = [w for w in p.get("warnings") or [] if w.startswith("Still in this preview")] + [
+            f"{q.get('chart_name') or 'Dashboard'}: {w}" for q in applied for w in q.get("warnings") or []
+        ]
         m.publish_dashboard(draft["id"])
     except Exception:
         discard_draft(p)
@@ -148,7 +166,7 @@ def approve_bundle(p: Proposal, refresh: Refresh, backup: BackupFn = no_backup) 
 
 def matches(p: Proposal) -> bool:
     """True while the dashboard is exactly as the approved bundle left it (so Undo is safe)."""
-    return fingerprint(p["dashboard_id"]) == p["before_state"]["after_fp"]
+    return p["before_state"]["after_fp"] in (fingerprint(p["dashboard_id"]), fingerprint(p["dashboard_id"], by_id=True))
 
 
 def undo_bundle(p: Proposal) -> JsonDict:

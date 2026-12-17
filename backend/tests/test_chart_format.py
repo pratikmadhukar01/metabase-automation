@@ -82,7 +82,8 @@ def test_approve_is_stale_when_the_setting_changed_after_the_preview(svc, mb, al
     assert vs(mb, 40)["column_settings"][SUM] == {"decimals": 2}
 
 
-def test_percent_stored_as_25_gets_a_percent_sign_not_x100(svc, mb, alice):
+def test_percent_stored_as_25_gets_a_percent_sign_not_x100(svc, mb, alice, monkeypatch):
+    monkeypatch.setattr(m, "column_max", lambda card_id, column: 25.0)
     svc.approve(alice, build(svc, alice, "propose_chart_format", chart_id=40, number_style="percent")["id"])
     assert vs(mb, 40)["column_settings"][SUM] == {"number_style": "decimal", "suffix": "%"}
     p = build(svc, alice, "propose_chart_format", chart_id=40, number_style="number")
@@ -600,3 +601,45 @@ def test_a_slice_spelt_close_to_two_is_not_guessed(svc, split, alice, monkeypatc
         400, build, svc, alice, "propose_chart_format", chart_id=42, colors=[{"name": "cancelled", "color": "red"}]
     )
     assert "no slice 'cancelled'" in err and "canceled, cancelad" in err
+
+
+def test_counts_are_never_made_a_share_of_the_total_by_a_percent_sign(svc, mb, alice):
+    """BUG-27: "show the order counts as percentages of total" gave a % suffix, so 96,478 read "96,478%"."""
+    expect(400, build, svc, alice, "propose_chart_format", chart_id=40, number_style="percent")  # 23,410,000 max
+
+
+def test_number_tile_prefix_and_suffix(svc, mb, alice):
+    """BUG-34: "cannot add a suffix" on a number tile."""
+    p = build(svc, alice, "propose_chart_format", chart_id=40, suffix=" orders", prefix="Total: ")
+    svc.approve(alice, p["id"])
+    assert vs(mb, 40)["column_settings"][SUM] == {"suffix": " orders", "prefix": "Total: "}
+
+
+def test_two_colour_rules_in_one_message_are_both_kept(svc, mb, alice):
+    """BUG-36: "red when below 1.5 lakh and green when above 2 lakh" kept only the green rule."""
+    calls = [{"tool": "propose_highlight", "chart_id": 43, "operator": "below", "value": 150000, "color": "red"},
+             {"tool": "propose_highlight", "chart_id": 43, "operator": "above", "value": 200000, "color": "green"}]  # fmt: skip
+    p = svc.propose_many(alice, 4, calls)
+    assert "red when < 150,000" in p["new"] and "green when > 200,000" in p["new"]
+    svc.approve(alice, p["id"])
+    assert [(x["min"], x["max"], x["color"]) for x in vs(mb, 43)["scalar.segments"]] == [
+        (None, 150000, "#ED6E6E"), (200000, None, "#84BB4C")]  # fmt: skip
+
+
+def test_undo_only_the_colour_puts_the_default_colour_back(svc, mb, alice):
+    """BUG-48 live: "undo just the colour change" was refused: the earlier colour was none, and "none" or "default"
+    was not a colour the user said."""
+    from app.ai import tools
+
+    svc.approve(alice, build(svc, alice, "propose_chart_format", chart_id=40, color="orange")["id"])
+    ctx = svc.context(alice, [4])
+    ctx.said = "make it purple"  # the default colour only when the user asks to undo, reset or remove one
+    assert "default colour" in tools.run_tool(ctx, "propose_chart_format", {"chart_id": 40, "color": "default"})["error"]
+    ctx.said = "undo just the colour change from my last change"
+    out = tools.run_tool(ctx, "propose_chart_format", {"chart_id": 40, "color": "default"})
+    ops = ctx.proposals[out["proposal_id"]]["ops"]
+    assert [(o["path"], o["set"]) for o in ops] == [(["series_settings", "sum", "color"], False)]
+    p = svc.propose_tool(alice, 4, "propose_chart_format", {"chart_id": 40, "color": "default"}, "undo the colour")
+    assert "default" in p["new"]
+    svc.approve(alice, p["id"])
+    assert "color" not in (vs(mb, 40).get("series_settings") or {}).get("sum", {})

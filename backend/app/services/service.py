@@ -144,6 +144,20 @@ def _public_one(p: Proposal) -> JsonDict:
     }
 
 
+def _same_target(a: Proposal, b: Proposal) -> bool:
+    """Both change the same thing, so the later one replaces the earlier: the same chart, a new chart and its
+    correction, or the same dashboard-wide setting (layout of all charts, tabs and filters)."""
+    if a.get("kind") == "new_chart" or b.get("kind") == "new_chart":  # the same new chart, made again
+        if a.get("kind") != b.get("kind"):
+            return False
+        ta, tb = ((x.get("args") or {}).get("table") or x.get("table_id") for x in (a, b))
+        words = [{w for w in str(x.get("new_title") or "").lower().split() if len(w) > 3} for x in (a, b)]
+        return ta == tb or bool(words[0] & words[1])
+    if a.get("chart_id") or b.get("chart_id"):
+        return a.get("chart_id") == b.get("chart_id")
+    return a.get("kind") == b.get("kind")
+
+
 def _last_of_each(items: list[Proposal]) -> list[Proposal]:
     """Two changes to the same thing (the same chart field, the same filter's value): keep the later one."""
 
@@ -154,6 +168,11 @@ def _last_of_each(items: list[Proposal]) -> list[Proposal]:
             return ("filter", i.get("param_id"))
         if i.get("kind") == "format":  # the same settings of the same chart
             return ("format", i.get("chart_id"), json.dumps(sorted(o["path"] for o in i.get("ops") or [])))
+        edit = i.get("edit") or {}
+        if i.get("kind") == "dashboard_edit" and edit.get("type") == "add_tab":  # the same new tab, made again
+            return ("add_tab", str(edit.get("name")).lower())  # (BUG-09 live: "Cities" proposed twice, then refused)
+        if i.get("kind") == "dashboard_edit" and edit.get("type") == "add_filter":
+            return ("add_filter", str((edit.get("param") or {}).get("name")).lower())
         return None
 
     out: list[Proposal] = []
@@ -522,12 +541,16 @@ class Service:
             raise ServiceError(400, res["error"])
         return self._start_preview(user_id, dashboard_id, ctx.proposals[res["proposal_id"]], request_text)
 
-    def start_changes(self, user_id: int, dashboard_id: int, items: list[Proposal], request_text: str = "") -> Proposal:
+    def start_changes(
+        self, user_id: int, dashboard_id: int, items: list[Proposal], request_text: str = "", keep_waiting: bool = True
+    ) -> Proposal:
         """Preview the changes the AI prepared from one message: one change as before, several as one bundle."""
         self.require_dashboard(user_id, dashboard_id)
         if not items:
             raise ServiceError(400, "There is nothing to change.")
-        items = _last_of_each(items)
+        kept = self._still_wanted(user_id, dashboard_id, items) if keep_waiting else []
+        kept_text = [_public_one(dict(i, id="", status="pending", dashboard_id=dashboard_id))["summary"] for i in kept]
+        items = _last_of_each(kept + items)
         self._confirm_big_removal(user_id, dashboard_id, items)
         if len(items) == 1:
             return self._start_preview(user_id, dashboard_id, items[0], request_text)
@@ -535,7 +558,7 @@ class Service:
             raise ServiceError(400, f"At most {bundles.MAX_ITEMS} changes at once. Ask for the rest afterwards.")
         alone = next((i for i in items if i.get("kind") in bundles.NOT_IN_BUNDLE), None)
         if alone is not None:  # a new or copied dashboard goes on its own: preview it, say what was left out
-            rest = [_public_one(dict(i, id="", status="pending"))["summary"] for i in items if i is not alone]
+            rest = [_public_one(dict(i, id="", status="pending", dashboard_id=dashboard_id))["summary"] for i in items if i is not alone]
             p = self._start_preview(user_id, dashboard_id, alone, request_text)
             p["left_out"] = rest
             return p
@@ -551,11 +574,27 @@ class Service:
             "chart_name": f"{len(items)} changes",
             "items": [{k: i.get(k) for k in bundles.ITEM_KEYS} for i in items],
             "old": "",
-            "new": "; ".join(_public_one(dict(i, id="", status="pending"))["summary"] for i in items),
-            "warnings": [],
+            "new": "; ".join(_public_one(dict(i, id="", status="pending", dashboard_id=dashboard_id))["summary"] for i in items),
+            "warnings": [f"Still in this preview from before, not yet approved: {'; '.join(kept_text)}. "
+                         "Reject it to drop everything, or approve all of it."] if kept_text else [],  # fmt: skip
             "status": "pending",
         }
         return self._start_preview(user_id, dashboard_id, p, request_text)
+
+    def _still_wanted(self, user_id: int, dashboard_id: int, items: list[Proposal]) -> list[Proposal]:
+        """The waiting preview's changes that the new ones do not redo (BUG-13: a "Decide later" new chart was closed
+        as replaced by a change to another chart). They go into the new preview with the new changes; a change to the
+        same thing, or one that cannot be combined, is replaced as before."""
+        if any(i.get("kind") in bundles.NOT_IN_BUNDLE or "tool" not in i for i in items):
+            return []
+        kept: list[Proposal] = []
+        for older in self.store.pending_for(user_id, dashboard_id):
+            for part in older.get("items") if older.get("kind") == "bundle" else [older]:
+                if part.get("tool") and part.get("kind") not in bundles.NOT_IN_BUNDLE and not any(
+                    _same_target(part, i) for i in items
+                ):
+                    kept.append({k: part.get(k) for k in bundles.ITEM_KEYS} | {"kept": True})
+        return kept
 
     def _confirm_big_removal(self, user_id: int, dashboard_id: int, items: list[Proposal]) -> None:
         """Taking many (or all) charts off a dashboard needs a "yes" in the chat first: raises ConfirmFirst with the
@@ -581,7 +620,10 @@ class Service:
         items = []
         for c in calls:
             args = {k: v for k, v in c.items() if k != "tool"}
-            res = tools.run_tool(ctx, str(c.get("tool")), dict(args, dashboard_id=dashboard_id))
+            fn = tools.TOOLS.get(str(c.get("tool")))
+            if fn is not None and "dashboard_id" in inspect.signature(fn).parameters:  # chart tools find their own
+                args["dashboard_id"] = dashboard_id
+            res = tools.run_tool(ctx, str(c.get("tool")), args)
             if "error" in res:
                 raise ServiceError(400, f'{c.get("tool")}: {res["error"]}')
             items.append(dict(ctx.proposals[res["proposal_id"]], tool=c.get("tool"), args=args))
@@ -603,7 +645,7 @@ class Service:
             fresh = [refresh(items[i], p["dashboard_id"], {}) for i in chosen]
         except m.MetabaseError as e:
             raise ServiceError(400, str(e))
-        new = self.start_changes(user_id, p["dashboard_id"], fresh, p.get("request_text") or "")
+        new = self.start_changes(user_id, p["dashboard_id"], fresh, p.get("request_text") or "", keep_waiting=False)
         self.store.move_trace(p["id"], new["id"])  # the chat's outcome is the narrowed-down proposal's
         return new
 
@@ -616,8 +658,9 @@ class Service:
                 args["dashboard_id"] = target
             if isinstance(args.get("chart_id"), int):
                 args["chart_id"] = chart_map.get(args["chart_id"], args["chart_id"])
-            if isinstance(args.get("chart_ids"), list):
-                args["chart_ids"] = [chart_map.get(c, c) for c in args["chart_ids"]]
+            for many in ("chart_ids", "together_with"):
+                if isinstance(args.get(many), list):
+                    args[many] = [chart_map.get(c, c) for c in args[many]]
             ctx = tools.Context(user_id, [target])
             res = tools.run_tool(ctx, item["tool"], args)
             if "error" in res:
@@ -857,9 +900,14 @@ class Service:
         self.require_dashboard(user_id, dashboard_id)
         return self.store.messages(user_id, dashboard_id, 50)
 
-    def history(self, user_id: int, dashboard_id: int) -> list[JsonDict]:
+    def history(self, user_id: int, dashboard_id: int, every: bool = False) -> list[JsonDict]:
+        """Newest first. Changes that can be undone are always listed; every=True lists all of them."""
         self.require_dashboard(user_id, dashboard_id)
-        return [public(p) for p in self.store.history(user_id, dashboard_id)]
+        return [public(p) for p in self.store.history(user_id, dashboard_id, None if every else 20)]
+
+    def history_total(self, user_id: int, dashboard_id: int) -> int:
+        self.require_dashboard(user_id, dashboard_id)
+        return self.store.history_count(user_id, dashboard_id)
 
     def cleanup(self, ttl_minutes: float) -> int:
         """Delete preview drafts nobody decided on."""

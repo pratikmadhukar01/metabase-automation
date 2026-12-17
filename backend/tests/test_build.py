@@ -831,17 +831,19 @@ def test_revenue_is_never_a_sum_of_catalogue_prices(svc, store, shop, alice):
     """Reported (QA T152): "revenue by product category" summed products.price."""
     by_cat = {"metric": "sum", "column": "price", "group_by": ["category"]}
     p, err = _new_chart(svc, store, alice, "add a chart of revenue by product category", "products", by_cat)
-    assert p is None and "list table" in err and '"order_items"' in err and "SQL" in err
+    assert p is None and "list table" in err and '"order_items"' in err and '"formula"' in err
     # the same through a join from the sales table: the joined catalogue price is refused too
     joined = {"metric": "sum", "column": "products.price", "group_by": ["products.category"],
               "joins": [{"table": "products", "left": "product_id", "right": "id"}]}  # fmt: skip
     p, err = _new_chart(svc, store, alice, "sales by category please", "order_items", joined)
     assert p is None and "list table" in err
-    # the sales table's unit price alone ignores quantity: refused, with the honest way out
+    # the sales table's unit price alone ignores quantity: refused, with the formula that builds it
     per_unit = dict(joined, column="unit_price")
     p, err = _new_chart(svc, store, alice, "sales by category please", "order_items", per_unit)
-    assert p is None and "quantity × unit_price" in err and "propose_duplicate_chart" in err  # may write SQL here
-    assert "SUM(quantity * unit_price)" in err
+    assert p is None and "quantity × unit_price" in err and '"formula": "quantity * unit_price"' in err
+    calc = {k: v for k, v in joined.items() if k != "column"} | {"formula": "quantity * unit_price", "label": "Sales"}
+    p, err = _new_chart(svc, store, alice, "sales by category please", "order_items", calc)
+    assert p is not None and err is None
     # units sold, or a line total, is a fair sum
     p, err = _new_chart(svc, store, alice, "units sold by category", "order_items", dict(joined, column="quantity"),
                         title="Units sold by category")  # fmt: skip
@@ -861,23 +863,24 @@ def test_catalogue_sums_without_a_sales_word_and_order_totals_are_left_alone(svc
     assert p is not None
 
 
-def test_without_sql_rights_a_calculated_revenue_is_refused_never_swapped(svc, store, shop, alice):
-    """Live re-test: "revenue by category" became "Quantity sold by category" without a word. Without SQL rights the
-    model is told to say so and only ask about another measure."""
+def test_without_sql_rights_a_calculated_revenue_is_built_with_a_formula(svc, store, shop, alice):
+    """Live (dashboard 523): "revenue by category" was refused as needing SQL. Quantity × unit price is a formula in
+    the query builder: no SQL rights needed, and Metabase gets a custom expression inside the sum."""
     shop.rights = {1: {"view-data": "unrestricted", "create-queries": "query-builder"}}
-    joined = {"metric": "sum", "column": "unit_price", "group_by": ["products.category"],
-              "joins": [{"table": "products", "left": "product_id", "right": "id"}]}  # fmt: skip
-    p, err = _new_chart(svc, store, alice, "revenue by category", "order_items", joined)
-    assert p is None and "Do NOT build a different measure" in err and "propose_duplicate_chart" not in err
+    calc = {"metric": "sum", "formula": "quantity * unit_price", "label": "Revenue", "group_by": ["products.category"],
+            "joins": [{"table": "products", "left": "product_id", "right": "id"}]}  # fmt: skip
+    p, err = _new_chart(svc, store, alice, "revenue by category", "order_items", calc)
+    assert p is not None and err is None
+    assert "Sum of quantity × unit_price" in p["new"] and 'named "Revenue"' in p["new"]
 
 
 def test_the_sql_route_is_offered_only_from_a_sql_chart_on_this_dashboard(svc, store, shop, alice):
-    """Live re-test: the SQL route named a SQL chart of another dashboard, and the model then failed."""
+    """Live re-test: the SQL route named a SQL chart of another dashboard, and the model then failed. (Late orders
+    compare two dates: still only SQL can do that.)"""
     shop.dashboards[4]["dashcards"] = [dc for dc in shop.dashboards[4]["dashcards"] if dc.get("card_id") == 50]
     shop.dashboards[6]["dashcards"] = [fakes.dashcard(9, 42)]  # a SQL chart, but on another dashboard
-    joined = {"metric": "sum", "column": "unit_price", "group_by": ["products.category"],
-              "joins": [{"table": "products", "left": "product_id", "right": "id"}]}  # fmt: skip
-    p, err = _new_chart(svc, store, alice, "revenue by category", "order_items", joined)
+    month = {"metric": "count", "group_by": [{"column": "created_at", "unit": "month"}]}
+    p, err = _new_chart(svc, store, alice, "late orders per month", "orders", month, title="Late orders per month")
     assert p is None and "Do NOT build a different measure" in err and "propose_duplicate_chart" not in err
 
 
@@ -897,7 +900,7 @@ def test_after_a_refused_revenue_no_other_chart_stands_in_for_it(svc, store, sho
         Turn(text="Revenue needs a SQL chart here. Would units sold by category help?"),
     ], "add a chart of revenue by product category")  # fmt: skip
     errors = [r[0]["response"].get("error") or "" for r in model.results]
-    assert "quantity × unit_price" in errors[0]
+    assert "quantity × unit_price" in errors[0] and '"formula"' in errors[0]
     assert "Do not propose a different chart" in errors[1] and "counts units, not money" in errors[2]
     assert res["proposal"] is None and "Would units sold" in res["reply"]
     # asked for plainly, units sold is fine
@@ -1153,3 +1156,22 @@ def test_a_new_dashboard_filter_can_be_on_a_joined_table(svc, store, shop, alice
     assert res["proposal"] is not None, model.results
     dash = shop.dashboards[res["proposal"]["draft_id"]]
     assert dash["parameters"] and dash["dashcards"][0]["parameter_mappings"]
+
+
+def test_a_chart_the_user_said_yes_to_is_not_a_stand_in_for_a_refused_measure(svc, store, shop, alice):
+    """Live (dashboard 523): "yes, please" to three suggested charts; revenue was refused, then "Order Status
+    Breakdown" (also suggested) was blocked as if it replaced revenue."""
+    shop.rights = {1: {"view-data": "unrestricted", "create-queries": "query-builder"}}
+    store.add_message(alice, 4, "user", "suggest a few more charts")
+    store.add_message(alice, 4, "assistant", "1. Revenue by category\n2. Orders by payment mode\nShall I build any of these?")
+    joined = {"metric": "sum", "column": "unit_price", "group_by": ["products.category"],
+              "joins": [{"table": "products", "left": "product_id", "right": "id"}]}  # fmt: skip
+    res, model = run_agent(svc, store, alice, 4, [
+        Turn(calls=[{"name": "propose_new_chart", "args": {"title": "Revenue by category", "display": "bar",
+                                                           "table": "order_items", "query": joined}}]),
+        Turn(calls=[{"name": "propose_new_chart", "args": {"title": "Orders by payment mode", "display": "pie",
+                                                           "table": "orders", "query": COUNT}}]),
+        Turn(text="ok"),
+    ], "yes, please")  # fmt: skip
+    assert "formula" in model.results[0][0]["response"]["error"]
+    assert res["proposal"] is not None and "Orders by payment mode" in res["reply"]

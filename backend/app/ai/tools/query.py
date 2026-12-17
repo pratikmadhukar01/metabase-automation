@@ -6,7 +6,10 @@ Gemini never sees or writes Metabase's own query format; app/integrations/mbql.p
 import uuid
 
 from app.ai.tools import tables as _tables
-from app.ai.tools.build import chart_period_error, every_measure_sum, missing_measure, top_n_flip, unpicked_condition
+from app.ai.tools.build import (
+    chart_period_error, dropped_part, every_measure_sum, missing_measure, query_fields, top_n_flip, unasked_formula,
+    unpicked_condition,
+)
 from app.ai.tools.context import Context, asks_bar_stack, mentioned
 from app.changes import query as query_changes
 from app.changes.query import table_fields
@@ -84,6 +87,8 @@ def propose_query(ctx: Context, chart_id: int, query: dict | None, explain: str 
         or missing_measure(ctx, new, "", [str(c.get("name")) for c in ctx.charts_on(dashboard_id).values()])
         or (every_measure_sum(ctx, dashboard_id, base, new, name) if base else None)
         or (unpicked_condition(ctx, dashboard_id, base, new, explain or "") if base else None)
+        or dropped_part(ctx.said, new, query_fields(lookup, fields, new))
+        or unasked_formula(f"{ctx.said} {ctx.thread}", new)
         or chart_period_error(ctx, new)
     )
     if wrong:
@@ -158,6 +163,10 @@ _QUERY_SCHEMA = {
     "properties": {
         "metric": {"type": "string", "enum": list(mbql.METRICS), "description": "rows = no summary, list the rows."},
         "column": {"type": "string", "description": "Column the metric uses (not for count or rows)."},
+        "formula": {"type": "string", "description": "Instead of column, a calculation of number columns: "
+                    "+ - * / and brackets, e.g. \"quantity * unit_price\" (revenue when only a unit price is stored) "
+                    "or \"price + freight_value\". With sum, avg, min or max. No SQL needed."},
+        "label": {"type": "string", "description": "Name shown for a formula measure, e.g. \"Revenue\"."},
         "group_by": {
             "type": "array",
             "description": "0 to 2 columns. unit only for date columns: day, week, month, quarter, year.",
@@ -195,7 +204,8 @@ _QUERY_SCHEMA = {
             "as a line). Never drop a measure the user asked for, and never title a chart with one it does not build.",
             "items": {
                 "type": "object",
-                "properties": {"metric": {"type": "string"}, "column": {"type": "string"}, "as": {"type": "string"}},
+                "properties": {"metric": {"type": "string"}, "column": {"type": "string"}, "formula": {"type": "string"},
+                               "label": {"type": "string"}, "as": {"type": "string"}},  # fmt: skip
                 "required": ["metric"],
             },
         },

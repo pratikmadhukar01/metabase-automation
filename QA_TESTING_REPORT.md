@@ -163,6 +163,7 @@ re-tested in the app the way it was found).
 | BUG-58 | A plan's filter on a joined table ("Customer state") was refused: "Unknown column" | Medium | **Verified** | A new dashboard's filter searches the charts' joined tables too | 1 test; live 3/3 plans with joined-table filters built |
 | BUG-59 | False notes: "Not in this preview from what you asked: together in one chart" and "... from the plan: Filter" | Low | **Verified** | "together / combined / both in one chart" is how to draw it; plan lines for name, filter, tabs are not charts; "Chart 1: X" and lines without a colon give the chart title | 4 tests, 2 eval cases; live 3/3 each |
 | BUG-60 | A chart copy was summed up under its source's name ("Monthly orders and revenue: A new chart …", OBS-16) | Low | **Verified** | The summary starts with the new chart and says the source stays as it is | 1 test |
+| BUG-61 | "Revenue by category" refused as needing SQL: the query builder could not calculate quantity × price | Medium | **Fixed** (live 3/3 on formulas; "yes" to suggestions not yet live) | Calculated measures: "formula" (+ - * / and brackets, `[col]` too) inside sum/avg/min/max, stored as a Metabase custom expression; a formula may use only parts the user named; a named part no column holds is said, never skipped; "yes" to suggested charts is not blocked as a stand-in | 25 tests, 3 eval cases; live: price + freight, quantity × unit_price (run in Metabase), revenue by category |
 
 ## Patterns
 1. **Substitution instead of "I can't"** (BUG-14, 18, 42, 43, 47, 50, 15, 26): when the exact request is not
@@ -1397,6 +1398,16 @@ BUG-12, 14, 18, 20, 38, 42, 43, 47, 50, 54 passed again; new bugs BUG-55 to BUG-
 - **BUG-57 / BUG-58:** seen in the first two plan runs (a false "I've built", a refused joined filter); after the
   fix the next three plan runs built. **Pass.**
 
+### L10. Calculated measures (BUG-61)
+- "revenue by product category" → built (Kaggle item price is per line, no formula needed). **Pass.**
+- "item price plus freight by category, top 10": first run summed price only (the model wrote `[price] +
+  [freight_value]`, which was refused); fixed (Metabase-style brackets accepted; a dropped part is refused) →
+  "Sum of price + freight_value". **Pass.**
+- "quantity times unit price by category": first run "price × freight_value", second run price alone (no quantity
+  in the Kaggle items); fixed (formula columns must be named; a missing part is said) → "Sum of quantity ×
+  unit_price" on order_items, run in Metabase. **Pass.**
+- "suggest charts" → "yes, please": not finished live (the free key's daily limit was reached); covered by a test.
+
 ---
 
 ## Bugs
@@ -1854,6 +1865,16 @@ the asked-for result cannot be reached or needs several retries; **Low** = cosme
 ### BUG-60: A chart copy was summed up under its source's name (was OBS-16)
 - Severity: Low. "Monthly orders and revenue: A new chart …" read as that chart changing.
 - **Status: Verified.** The summary starts with the new chart and says the source stays as it is.
+
+### BUG-61: "Revenue by category" refused as needing SQL (dashboard 523)
+- Severity: Medium. "Suggest more charts" offered "Top Products by Revenue"; on "yes, please" it was refused
+  ("requires a SQL chart") and the other suggested charts were blocked as stand-ins for revenue.
+- Cause: the query builder part could sum one column only; quantity × price needed SQL, and a new SQL chart can only
+  be copied from one on the dashboard.
+- **Status: Fixed.** A measure may be a formula (`app/integrations/mbql.py`: parse, build as a Metabase custom
+  expression, read back, describe). The AI is told to use it instead of SQL. Code checks: a formula uses only parts
+  the user named (`unasked_formula`); a part they named is never left out, and one no column holds is said
+  (`dropped_part`); a chart the user said yes to is not a stand-in for a refused measure.
 
 ## Limitations (not bugs, but users will hit them)
 - **LIM-01**: cannot answer questions about the numbers on the charts ("which city has the most customers?"),

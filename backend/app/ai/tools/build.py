@@ -149,11 +149,15 @@ def list_table_sum(ctx: Context, dashboard_id: int, base: JsonDict, spec: JsonDi
     """BUG-50: "revenue by product category" summed products.price, the catalogue's list prices. A table that other
     tables point to and that points to none itself (products, sellers: each item listed once) holds no sales; a sum
     of its numbers under a sales word is the wrong measure. Order tables that point to customers are not caught."""
-    if ctx.refused_measure and not re.search(rf"\b{re.escape(ctx.refused_measure)}", title, re.I):
+    # a chart the user asked for by its own name (or said yes to) is not a stand-in (live: "yes" to three suggested
+    # charts; revenue was refused, then "Order Status Breakdown" was blocked as if it replaced revenue)
+    asked = f"{ctx.said} {ctx.last_reply if agrees(ctx.said) else ''}"
+    if ctx.refused_measure and not re.search(rf"\b{re.escape(ctx.refused_measure)}", title, re.I) and not (
+            title and mentioned(title, asked)):  # fmt: skip
         return (  # live re-test: "revenue" refused, then "Quantity sold" proposed under the user's request
-            f'The user asked for {ctx.refused_measure}, which cannot be built here (see the earlier answer). Do not '
-            "propose a different chart in its place. Reply in words: say why, and ASK whether another chart (for "
-            "example units sold) would help."
+            f"The user asked for {ctx.refused_measure}. Build {ctx.refused_measure} itself, the way the earlier "
+            "answer says; if it truly cannot be built, reply in words: say why, and ASK whether another chart (for "
+            "example units sold) would help. Do not propose a different chart in its place."
         )
     if spec.get("metric") != "sum" or not spec.get("column") or not _SALES_WORDS.search(f"{title} {ctx.said}"):
         return None
@@ -172,10 +176,11 @@ def list_table_sum(ctx: Context, dashboard_id: int, base: JsonDict, spec: JsonDi
     word = _SALES_WORDS.search(f"{ctx.said} {title}").group(0).lower()  # type: ignore[union-attr]
     qty = next((f["name"] for f in table["fields"] if _QUANTITY.search(f["name"])), None)
     if qty and _PRICE.search(column) and not _QUANTITY.search(column):  # unit price × quantity, not the price alone
-        ctx.refused_measure = word
-        return (
-            f'"{column}" is a price per unit and "{table["name"]}" also has "{qty}", so {word} is {qty} × {column}, '
-            f"a calculation a chart without SQL cannot make. {_calculated_way(ctx, dashboard_id, table, f'SUM({qty} * {column})')}"
+        ctx.refused_measure = word  # it is built with the formula, never swapped for another measure
+        return (  # a formula measure builds it without SQL
+            f'"{column}" is a price per unit and "{table["name"]}" also has "{qty}", so {word} is {qty} × {column}. '
+            f'Use a formula instead of column: "metric": "sum", "formula": "{_q(spec, qty)} * {spec["column"]}", '
+            f'"label": "{word.capitalize()}".'
         )
     if any(f.get("fk_target_field_id") for f in table["fields"]):  # it points to others: an event or order table
         return None
@@ -188,8 +193,8 @@ def list_table_sum(ctx: Context, dashboard_id: int, base: JsonDict, spec: JsonDi
         f'"{table["name"]}" is a list table (each row listed once; {names} point to it), so a sum of its '
         f'"{column}" adds up list values, not {word}. Sales '
         f"are rows of {names}: sum a number column of that table and join \"{table['name']}\" for its details "
-        "(for example the category). If the amount must be calculated (quantity × price): "
-        + _calculated_way(ctx, dashboard_id, table, "SUM(quantity * price)")
+        "(for example the category). If the amount must be calculated, use a formula instead of column, for "
+        'example "formula": "quantity * unit_price" (number columns of that table, with + - * /).'
     )
 
 
@@ -268,6 +273,87 @@ _TIMING = re.compile(r"\b(late|later than|delay(ed|s)?|overdue|on[- ]time|early|
 _TIMING_COLUMN = re.compile(r"late|delay|overdue|on_?time|early", re.I)
 
 
+# "item price plus freight", "quantity times unit price", "revenue net of discount": parts of a calculation
+_CALC_WORD = r"(?:plus|including|incl\.?|inclusive of|times|multiplied by|minus|less|net of|after|\+|×|\*)"
+_NOT_A_PART = {"id", "value", "values", "date", "name", "code", "prefix", "total", "count", "number", "amount", "key",
+               "type", "status", "length", "lenght", "qty_id"}  # fmt: skip
+
+
+_OPERAND_FILLER = {"the", "and", "item", "items", "each", "per", "its", "their", "our", "all", "line", "lines", "unit",
+                   "sum", "avg", "average"}  # fmt: skip
+
+
+def dropped_part(said: str, spec: JsonDict, fields: list[tuple[str, JsonDict]]) -> str | None:
+    """A number column the user put in a calculation ("price plus freight") that no part of the query uses: refused,
+    so it is never quietly left out (live: "item price plus freight" became a sum of price alone)."""
+    if not said or not re.search(_CALC_WORD, said, re.I):
+        return None
+    used = {c.lower() for x in mbql.measures(spec) for c in mbql.measure_columns(x)}
+    used |= {str(g["column"]).lower() for g in spec.get("group_by") or []}
+    used |= {str(f["column"]).lower() for f in spec.get("filters") or []}
+    def words_of(name: str) -> list[str]:
+        return [w for w in re.split(r"[_\W]+", name.split(".")[-1].lower()) if len(w) > 2 and w not in _NOT_A_PART]
+
+    covered = {w for c in used for w in words_of(c)}  # "price" is in the formula as unit_price
+    every = {w[:5] for name, _ in fields for w in words_of(name)}
+    for a, b in re.findall(rf"(\w+(?:\s+\w+)?)\s+{_CALC_WORD}\s+(\w+(?:\s+\w+)?)", said, re.I):
+        for part in (a, b):  # "quantity times unit price": a part no column holds is said, never skipped
+            words = [w for w in re.findall(r"[a-z]+", part.lower()) if len(w) > 2 and w not in _NOT_A_PART
+                     and w not in _OPERAND_FILLER]  # fmt: skip
+            if words and not any(w[:5] in every for w in words):
+                return (
+                    f'The user\'s calculation names "{part.strip()}", but no column here holds it, so it cannot be '
+                    "calculated as asked. Do not build it without that part: tell the user it is not in the data "
+                    "and ask how to go on (for example, if each row is one item, the sum of the price alone)."
+                )
+    for name, f in fields:
+        short = name.split(".")[-1].lower()
+        if mbql.kind_of(f) != "number" or name.lower() in used or short == "id" or short.endswith("_id") or (
+                f.get("fk_target_field_id") or "PK" in str(f.get("semantic_type"))):  # fmt: skip
+            continue
+        for w in [w for w in words_of(name) if w not in covered]:
+            near = rf"{_CALC_WORD}\W+(?:\w+\W+){{0,3}}?{w[:6]}\w*|\b{w[:6]}\w*\W+(?:\w+\W+){{0,2}}?{_CALC_WORD}"
+            if re.search(rf"\b{w[:6]}", said, re.I) and re.search(near, said, re.I):
+                return (
+                    f'The user put "{name}" in the calculation ("{re.search(near, said, re.I).group(0).strip()}"), but '
+                    f'this query does not use it. Use a formula instead of column, for example "formula": '
+                    f'"{next(iter(mbql.measure_columns(mbql.measures(spec)[0])), "price") if mbql.measures(spec) else "price"} + {name}". '
+                    "Never leave out a part the user asked for."
+                )
+    return None
+
+
+def unasked_formula(said: str, spec: JsonDict) -> str | None:
+    """Every column of a formula must come from the user's words (or be the quantity and unit price of a sales
+    measure). Live: asked for "quantity times unit price" on a table with no quantity, the AI built "price ×
+    freight_value", a number that means nothing."""
+    if not said:
+        return None
+    heard = {w[:5] for w in re.findall(r"[a-z]+", said.lower()) if len(w) > 2}
+    sales = bool(_SALES_WORDS.search(said))
+    for x in mbql.measures(spec):
+        for c in mbql.measure_columns(x) if x.get("formula") else []:
+            short = c.split(".")[-1]
+            words = [w for w in re.split(r"[_\W]+", short.lower()) if len(w) > 2 and w not in _NOT_A_PART]
+            if any(w[:5] in heard for w in words) or (sales and (_QUANTITY.search(short) or _PRICE.search(short))):
+                continue
+            return (
+                f'The formula "{x["formula"]}" uses "{c}", which the user did not ask for. Calculate only with the '
+                "parts they named. If a part they named is not in the data (for example there is no quantity "
+                "column), say so and ask; never put another column in its place."
+            )
+    return None
+
+
+def query_fields(lookup: Any, base_fields: list[JsonDict], spec: JsonDict) -> list[tuple[str, JsonDict]]:
+    """Every column a query can use, as the query writes it: its table's, and "alias.column" of each join."""
+    out = [(f["name"], f) for f in base_fields]
+    for j in spec.get("joins") or []:
+        t = lookup(j.get("table_id")) if lookup else None
+        out += [(f"{j['alias']}.{f['name']}", f) for f in (t or {}).get("fields") or []]
+    return out
+
+
 def unpicked_condition(ctx: Context, dashboard_id: int, table: JsonDict, spec: JsonDict, words: str) -> str | None:
     """A chart named for late (or on-time) orders must pick them. The query builder cannot compare two columns, so
     unless a column itself says so (is_late, delay_days), it is built in SQL or the user is told."""
@@ -279,6 +365,12 @@ def unpicked_condition(ctx: Context, dashboard_id: int, table: JsonDict, spec: J
         "under that name. Telling late from on time compares two dates (for example delivered vs estimated), which "
         "the query builder cannot do. " + _calculated_way(ctx, dashboard_id, table, "the date comparison")
     )
+
+
+def _q(spec: JsonDict, column: str) -> str:
+    """A column of the measure's table, written as the query writes it ("products.quantity" when joined)."""
+    measured = str(spec.get("column") or "")
+    return f"{measured.split('.')[0]}.{column}" if "." in measured else column
 
 
 def _calculated_way(ctx: Context, dashboard_id: int, table: JsonDict, formula: str) -> str:
@@ -1070,6 +1162,8 @@ def _chart_spec(ctx: Context, dashboard_id: int, item: Any) -> JsonDict | str:
         top_n_flip(ctx.said, None, spec, title)
         or missing_measure(ctx, spec, title, [str(c.get("name")) for c in ctx.charts_on(dashboard_id).values()])
         or unpicked_condition(ctx, dashboard_id, t, spec, f"{title} {item.get('explain') or ''}")
+        or dropped_part(ctx.said, spec, query_fields(lookup, t["fields"], spec))
+        or unasked_formula(f"{ctx.said} {ctx.thread}", spec)
         or every_measure_sum(ctx, dashboard_id, t, spec, title)
         or chart_period_error(ctx, spec)
     )
@@ -1189,12 +1283,17 @@ _QUERY = {
     "type": "object",
     "description": "What the chart shows: metric (count, sum, avg, min, max, distinct, rows), column, group_by "
     "[{column, unit}], filters [{column, op, values, unit}], sort {by, direction}, limit, joins [{table, left, "
-    "right}], more [{metric, column, as}] (extra measures in the same chart). Same shape as get_query. Joins bring in another table's columns (no SQL needed), named "
+    "right}], more [{metric, column, as}] (extra measures in the same chart), formula instead of column for a "
+    "calculation (quantity * unit_price). Same shape as get_query. Joins bring in another table's columns (no SQL needed), named "
     "'alias.column' (alias = that table's own name): e.g. table order_items, joins [{table: 'sellers', left: "
     "'seller_id', right: 'seller_id'}], group_by [{column: 'sellers.seller_state'}].",
     "properties": {
         "metric": {"type": "string", "enum": list(mbql.METRICS)},
         "column": {"type": "string"},
+        "formula": {"type": "string", "description": "Instead of column, a calculation of number columns: "
+                    "+ - * / and brackets, e.g. \"quantity * unit_price\" (revenue when only a unit price is stored) "
+                    "or \"price + freight_value\". With sum, avg, min or max. No SQL needed."},
+        "label": {"type": "string", "description": "Name shown for a formula measure, e.g. \"Revenue\"."},
         "group_by": {
             "type": "array",
             "items": {
@@ -1223,7 +1322,8 @@ _QUERY = {
             "as a line). Never drop a measure the user asked for, and never title a chart with one it does not build.",
             "items": {
                 "type": "object",
-                "properties": {"metric": {"type": "string"}, "column": {"type": "string"}, "as": {"type": "string"}},
+                "properties": {"metric": {"type": "string"}, "column": {"type": "string"}, "formula": {"type": "string"},
+                               "label": {"type": "string"}, "as": {"type": "string"}},  # fmt: skip
                 "required": ["metric"],
             },
         },

@@ -16,6 +16,10 @@ Instead both sides use a SIMPLE description of the query:
       "then_sort": "asc"                      optional, with sort by metric + limit: the top N picked, then shown
     }                                         in this order (a top 10 shown smallest first; a second query stage)
 
+A measure may use a calculation instead of one column: "formula": "quantity * unit_price" (number columns and
+numbers with + - * / and brackets), with sum, avg, min or max; "label" names it ("Revenue"). Metabase stores it as a
+custom expression inside the summary, which its editor shows and edits.
+
 measures(spec) lists every measure, the first one included.
 
 A join adds another table (left join, as Metabase's editor does): its columns are then named "<alias>.<column>"
@@ -87,6 +91,112 @@ class QueryError(ValueError):
     """A description that cannot become a valid query; the message says why, in plain words."""
 
 
+# ---------------------------------------------------------------- calculations ("quantity * unit_price")
+FORMULA_METRICS = ("sum", "avg", "min", "max")
+MAX_FORMULA = 200
+MAX_FORMULA_COLUMNS = 4
+_TOKEN = re.compile(r"\s*(?:(\d+(?:\.\d+)?)|([A-Za-z_][\w.]*|\[[^\[\]]{1,80}\])|([-+*/()×÷]))")  # [col]: Metabase style
+_PRECEDENCE = {"+": 1, "-": 1, "*": 2, "/": 2}
+Formula = Any  # a number, a column dict, or [op, left, right]
+
+
+def parse_formula(text: Any, col: Callable[[Any, str], JsonDict]) -> Formula:
+    """A checked calculation: [op, left, right] with column dicts (from col) and numbers at the ends."""
+    raw = str(text or "").strip()
+    if not raw:
+        raise QueryError('A formula is empty. Write it like "quantity * unit_price".')
+    if len(raw) > MAX_FORMULA:
+        raise QueryError(f"A formula can be at most {MAX_FORMULA} characters.")
+    tokens: list[tuple[str, str]] = []
+    at = 0
+    while at < len(raw):
+        m = _TOKEN.match(raw, at)
+        if not m or m.end() == at:
+            if raw[at:].strip() == "":
+                break
+            raise QueryError(
+                f"The formula \"{raw}\" can only use number columns, numbers, + - * / and brackets "
+                f"(not \"{raw[at:].strip()[:15]}\")."
+            )
+        at = m.end()
+        num, name, op = m.groups()
+        if name and name.startswith("["):
+            name = name[1:-1].strip()
+        tokens.append(("num", num) if num else ("name", name) if name else ("op", {"×": "*", "÷": "/"}.get(op, op)))
+    pos = 0
+    used: list[str] = []
+
+    def peek() -> tuple[str, str] | None:
+        return tokens[pos] if pos < len(tokens) else None
+
+    def atom() -> Formula:
+        nonlocal pos
+        t = peek()
+        if t is None:
+            raise QueryError(f'The formula "{raw}" ends too early.')
+        pos += 1
+        if t == ("op", "("):
+            inner = expr(0)
+            if peek() != ("op", ")"):
+                raise QueryError(f'The formula "{raw}" has a bracket that is not closed.')
+            pos += 1
+            return inner
+        if t == ("op", "-") and peek() and peek()[0] == "num":  # type: ignore[index]
+            pos += 1
+            return -float(tokens[pos - 1][1]) if "." in tokens[pos - 1][1] else -int(tokens[pos - 1][1])
+        if t[0] == "num":
+            return float(t[1]) if "." in t[1] else int(t[1])
+        if t[0] == "name":
+            f = col(t[1], "the formula")
+            if kind_of(f) != "number":
+                raise QueryError(f"'{f['name']}' is not a number column, so it cannot be used in a formula.")
+            used.append(f["name"])
+            return f
+        raise QueryError(f'The formula "{raw}" has "{t[1]}" where a column or number should be.')
+
+    def expr(least: int) -> Formula:  # precedence climbing: * and / before + and -, left to right
+        nonlocal pos
+        left = atom()
+        while True:
+            t = peek()
+            if t is None or t[0] != "op" or t[1] not in _PRECEDENCE or _PRECEDENCE[t[1]] < least:
+                return left
+            pos += 1
+            left = [t[1], left, expr(_PRECEDENCE[t[1]] + 1)]
+
+    tree = expr(1)
+    if pos != len(tokens):
+        raise QueryError(f'The formula "{raw}" has something extra at "{tokens[pos][1]}".')
+    if not isinstance(tree, list):
+        raise QueryError(
+            f'The formula "{raw}" is a single column or number: use "column" for one column, or calculate '
+            "with + - * /."
+        )
+    if len(used) > MAX_FORMULA_COLUMNS:
+        raise QueryError(f"A formula can use at most {MAX_FORMULA_COLUMNS} columns.")
+    return tree
+
+
+def formula_text(tree: Formula, parent: int = 0, right: bool = False) -> str:
+    """'quantity * unit_price', brackets only where needed."""
+    if isinstance(tree, dict):
+        return str(tree["name"])
+    if not isinstance(tree, list):
+        return str(tree)
+    op, a, b = tree
+    level = _PRECEDENCE[op]
+    text = f"{formula_text(a, level)} {op} {formula_text(b, level, True)}"
+    return f"({text})" if level < parent or (right and level == parent) else text
+
+
+def formula_columns(tree: Formula) -> list[str]:
+    if isinstance(tree, dict):
+        return [str(tree["name"])]
+    if isinstance(tree, list):
+        return formula_columns(tree[1]) + formula_columns(tree[2])
+    return []
+
+
 # ---------------------------------------------------------------- columns
 def kind_of(field: JsonDict) -> str:
     """'date', 'number' or 'text' for one column from Metabase's metadata."""
@@ -149,9 +259,17 @@ def read(dataset_query: JsonDict, fields: list[JsonDict], lookup: Lookup | None 
         for a in aggs:
             if a[0] not in METRICS or a[0] == "rows" or (a[0] == "count" and len(a) > 2):
                 return None
-            read_aggs.append({"metric": a[0], "column": _column(a[2], by_id) if a[0] != "count" else None})
+            if a[0] != "count" and isinstance(a[2], list) and a[2][0] in _PRECEDENCE:
+                if a[0] not in FORMULA_METRICS:
+                    return None
+                x: JsonDict = {"metric": a[0], "column": None, "formula": formula_text(_read_formula(a[2], by_id))}
+            else:
+                x = {"metric": a[0], "column": _column(a[2], by_id) if a[0] != "count" else None}
+            if a[1].get("display-name"):
+                x["label"] = a[1]["display-name"]
+            read_aggs.append(x)
         if read_aggs:
-            spec["metric"], spec["column"] = read_aggs[0]["metric"], read_aggs[0]["column"]
+            spec.update({k: v for k, v in read_aggs[0].items()})
             agg_uuid = aggs[0][1].get("lib/uuid")
             if read_aggs[1:]:
                 spec["more"] = read_aggs[1:]
@@ -185,6 +303,16 @@ def read(dataset_query: JsonDict, fields: list[JsonDict], lookup: Lookup | None 
             return None
         spec["then_sort"] = resort[0]
     return spec
+
+
+def _read_formula(t: Any, by_id: dict[Any, str]) -> Formula:
+    if isinstance(t, (int, float)) and not isinstance(t, bool):
+        return t
+    if isinstance(t, list) and t and t[0] == "field":
+        return {"name": _column(t, by_id)}
+    if isinstance(t, list) and len(t) == 4 and t[0] in _PRECEDENCE:
+        return [t[0], _read_formula(t[2], by_id), _read_formula(t[3], by_id)]
+    raise ValueError("a calculation this description cannot show")
 
 
 def _read_joins(raw: list[Any], by_id: dict[Any, str], lookup: Lookup | None) -> list[JsonDict] | None:
@@ -284,7 +412,9 @@ def check(spec: Any, fields: list[JsonDict], lookup: Lookup | None = None, table
     if metric not in METRICS:
         raise QueryError(f"Unknown metric '{spec.get('metric')}'. Use one of: {', '.join(METRICS)}.")
     out: JsonDict = {"metric": metric, "column": None, "group_by": [], "filters": [], "sort": None, "limit": None}
-    if metric not in ("count", "rows"):
+    if spec.get("formula") not in (None, ""):
+        out.update(_formula_measure(metric, spec, col))
+    elif metric not in ("count", "rows"):
         f = col(spec.get("column"), f"the {metric}")
         if metric in NUMERIC_ONLY and kind_of(f) != "number":
             raise QueryError(f"'{f['name']}' is not a number column, so it cannot be used for {metric}.")
@@ -311,7 +441,9 @@ def check(spec: Any, fields: list[JsonDict], lookup: Lookup | None = None, table
         if mx not in METRICS or mx == "rows":
             raise QueryError(f"Unknown metric '{x.get('metric')}' in \"more\". Use one of: {', '.join(METRICS[:-1])}.")
         item: JsonDict = {"metric": mx, "column": None}
-        if mx != "count":
+        if x.get("formula") not in (None, ""):
+            item.update(_formula_measure(mx, x, col))
+        elif mx != "count":
             f = col(x.get("column"), f"the {mx}")
             if mx in NUMERIC_ONLY and kind_of(f) != "number":
                 raise QueryError(f"'{f['name']}' is not a number column, so it cannot be used for {mx}.")
@@ -319,7 +451,8 @@ def check(spec: Any, fields: list[JsonDict], lookup: Lookup | None = None, table
             item["column"] = f["name"]
         if x.get("as") not in (None, ""):
             item["as"] = _shape(x.get("as"))
-        if any((y["metric"], y["column"]) == (mx, item["column"]) for y in measures(out)):
+        if any((y["metric"], y["column"], y.get("formula")) == (mx, item["column"], item.get("formula"))
+               for y in measures(out)):  # fmt: skip
             raise QueryError(f"The measure {mx} {item['column'] or ''} is listed twice.".replace("  ", " "))
         out.setdefault("more", []).append(item)
     groups = spec.get("group_by") or []
@@ -389,6 +522,20 @@ def check(spec: Any, fields: list[JsonDict], lookup: Lookup | None = None, table
     return out
 
 
+def _formula_measure(metric: str, x: JsonDict, col: Callable[[Any, str], JsonDict]) -> JsonDict:
+    """{"formula": "quantity * unit_price"(, "label")} for a measure that calculates; checked."""
+    if metric not in FORMULA_METRICS:
+        raise QueryError(f"A formula can be used with {', '.join(FORMULA_METRICS)}, not {metric}.")
+    tree = parse_formula(x["formula"], col)
+    if x.get("column") not in (None, "") and col(x["column"], "the formula")["name"] not in formula_columns(tree):
+        raise QueryError('Give either "column" or "formula" for a measure, not both.')
+    out: JsonDict = {"formula": formula_text(tree)}  # a column that is part of the formula is the formula's
+    label = str(x.get("label") or "").strip()
+    if label:
+        out["label"] = label[:60]
+    return out
+
+
 def _distinct_amount(metric: str, f: JsonDict, by_name: dict[str, JsonDict]) -> None:
     """"distinct" of an amount (price, value: a decimal) counts different amounts, never a number of orders or items.
     Live (BUG-42 re-test): "order count" became "Number of different order_items.price"."""
@@ -408,9 +555,17 @@ def measures(spec: JsonDict) -> list[JsonDict]:
     if spec.get("metric") in (None, "rows"):
         return []
     first = {"metric": spec["metric"], "column": spec.get("column")}
-    if spec.get("as"):
-        first["as"] = spec["as"]
+    for k in ("formula", "label", "as"):
+        if spec.get(k):
+            first[k] = spec[k]
     return [first, *(spec.get("more") or [])]
+
+
+def measure_columns(x: JsonDict) -> list[str]:
+    """The columns one measure reads: its column, or the columns of its formula."""
+    if x.get("formula"):
+        return [t for t in re.findall(r"[A-Za-z_][\w.]*", str(x["formula"]))]
+    return [str(x["column"])] if x.get("column") else []
 
 
 def _shape(raw: Any) -> str:
@@ -431,8 +586,9 @@ def _repeated_rows(spec: JsonDict, by_name: dict[str, JsonDict]) -> None:
             continue  # not one-to-many: each chart row meets at most one joined row
         owner = j["left"].split(".")[0] + "." if "." in j["left"] else ""
         for x in measures(spec):
-            column = str(x.get("column") or "")
-            joined = column.lower().startswith(j["alias"].lower() + ".")
+            column = str(x.get("column") or x.get("formula") or "")
+            cols = measure_columns(x)
+            joined = bool(cols) and all(c.lower().startswith(j["alias"].lower() + ".") for c in cols)
             if x["metric"] == "count" or (x["metric"] in ("sum", "avg") and not joined):
                 what = (f"a count would count {j['table']} rows" if x["metric"] == "count"
                         else f"the {x['metric']} of {column} would take each value once per {j['table']} row")  # fmt: skip
@@ -631,9 +787,15 @@ def build(
     for x in measures(spec):
         o = _opts()
         agg_uuid = agg_uuid or o["lib/uuid"]  # sort "metric" = the first measure
-        stage.setdefault("aggregation", []).append(
-            ["count", o] if x["metric"] == "count" else [x["metric"], o, _ref(by_name[x["column"]])]
-        )
+        if x.get("label"):
+            o["display-name"] = x["label"]
+        if x["metric"] == "count":
+            agg = ["count", o]
+        elif x.get("formula"):
+            agg = [x["metric"], o, _formula_mbql(x["formula"], by_name)]
+        else:
+            agg = [x["metric"], o, _ref(by_name[x["column"]])]
+        stage.setdefault("aggregation", []).append(agg)
     if spec["group_by"]:
         stage["breakout"] = [_ref(by_name[g["column"]], g.get("unit")) for g in spec["group_by"]]
     if spec["filters"]:
@@ -652,10 +814,29 @@ def build(
     if spec.get("then_sort"):  # the top N picked above, shown in the other order
         first = measures(spec)[0]
         kind = "type/Integer" if first["metric"] in ("count", "distinct") else (
-            "type/Float" if first["metric"] == "avg" else by_name[first["column"]].get("base_type") or "type/Float")
+            "type/Float" if first["metric"] == "avg" or first.get("formula")
+            else by_name[first["column"]].get("base_type") or "type/Float")
         ref = ["field", {"lib/uuid": str(uuid.uuid4()), "base-type": kind}, result_columns(spec)[1][0]]
         stages.append({"lib/type": "mbql.stage/mbql", "order-by": [[spec["then_sort"], _opts(), ref]]})
     return {"lib/type": "mbql/query", "database": database_id, "stages": stages}
+
+
+def _formula_mbql(text: str, by_name: dict[str, JsonDict]) -> list[Any]:
+    """MBQL for a CHECKED formula: ["*", opts, ["field", ...], ["field", ...]]."""
+    def look(name: Any, _what: str) -> JsonDict:
+        f = by_name.get(str(name))
+        if f is None:
+            raise QueryError(f"The column {name} is no longer there.")
+        return dict(f, name=str(name))
+
+    def walk(t: Formula) -> Any:
+        if isinstance(t, dict):
+            return _ref(by_name[t["name"]])
+        if isinstance(t, list):
+            return [t[0], _opts(), walk(t[1]), walk(t[2])]
+        return t
+
+    return walk(parse_formula(text, look))
 
 
 def _filter(flt: JsonDict, f: JsonDict) -> list[Any]:
@@ -679,7 +860,9 @@ def _filter(flt: JsonDict, f: JsonDict) -> list[Any]:
 def describe(spec: JsonDict) -> str:
     """One plain sentence, e.g. 'Sum of amount by created_at (month), where city is Mumbai, top 5 by the metric'."""
     parts = [
-        _METRIC_WORDS[x["metric"]] + (f" {x['column']}" if x.get("column") else "") + (f" (as {x['as']})" if x.get("as") else "")
+        _METRIC_WORDS[x["metric"]] + (f" {x['column']}" if x.get("column") else "")
+        + (f" {x['formula'].replace(' * ', ' × ')}" if x.get("formula") else "")
+        + (f' (named "{x["label"]}")' if x.get("label") else "") + (f" (as {x['as']})" if x.get("as") else "")
         for x in measures(spec)
     ] or [_METRIC_WORDS["rows"]]
     text = parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]

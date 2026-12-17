@@ -157,9 +157,12 @@ def test_advanced_queries_are_not_read():
     two_steps = copy.deepcopy(LIVE_QUERY)
     two_steps["stages"].append({"lib/type": "mbql.stage/mbql"})
     custom = copy.deepcopy(LIVE_QUERY)
-    custom["stages"][0]["aggregation"] = [["sum", {"lib/uuid": "x"}, ["+", {}, ref(75), 1]]]
+    custom["stages"][0]["aggregation"] = [["sum", {"lib/uuid": "x"}, ["power", {}, ref(75), 2]]]
     for q in (joined, two_steps, custom):
         assert mbql.read(q, FIELDS) is None
+    plus = copy.deepcopy(LIVE_QUERY)  # + - * / are calculations it can show and change
+    plus["stages"][0]["aggregation"] = [["sum", {"lib/uuid": "x"}, ["+", {}, ref(75), 1]]]
+    assert mbql.read(plus, FIELDS)["formula"].endswith(" + 1")
 
 
 # ---------------------------------------------------------------- preview / approve / undo
@@ -601,3 +604,92 @@ def test_distinct_of_an_amount_is_never_a_count_of_things():
     ok = mbql.check({"metric": "distinct", "column": "id", "joins": join,
                      "more": [{"metric": "sum", "column": "order_items.price"}]}, ORDERS_PK, lk, "orders")  # fmt: skip
     assert mbql.describe(ok).startswith("Number of different id and Sum of order_items.price")
+
+
+# ---------------------------------------------------------------- calculated measures (formula)
+NUM = [{"id": 1, "name": "quantity", "base_type": "type/Integer"}, {"id": 2, "name": "unit_price", "base_type": "type/Decimal"},
+       {"id": 3, "name": "city", "base_type": "type/Text"}, {"id": 4, "name": "discount", "base_type": "type/Decimal"}]  # fmt: skip
+
+
+@pytest.mark.parametrize("given, kept", [
+    ("quantity * unit_price", "quantity * unit_price"),
+    ("quantity × unit_price", "quantity * unit_price"),
+    ("[quantity] * [unit_price]", "quantity * unit_price"),  # Metabase's own way of writing it
+    ("(unit_price - discount) * quantity", "(unit_price - discount) * quantity"),
+    ("unit_price / (quantity * 2)", "unit_price / (quantity * 2)"),
+])  # fmt: skip
+def test_a_formula_is_checked_built_and_read_back(given, kept):
+    spec = mbql.check({"metric": "sum", "formula": given, "label": "Revenue", "group_by": ["city"]}, NUM)
+    assert spec["formula"] == kept and spec["label"] == "Revenue"
+    q = mbql.build(spec, 10, 1, NUM)
+    agg = q["stages"][0]["aggregation"][0]
+    assert agg[0] == "sum" and agg[1]["display-name"] == "Revenue" and agg[2][0] in "+-*/"
+    back = mbql.read(q, NUM)
+    assert back["formula"] == kept and back["label"] == "Revenue"
+    assert "Sum of" in mbql.describe(spec) and 'named "Revenue"' in mbql.describe(spec)
+
+
+@pytest.mark.parametrize("bad, words", [
+    ({"metric": "sum", "formula": "quantity * city"}, "not a number column"),
+    ({"metric": "count", "formula": "quantity * unit_price"}, "can be used with"),
+    ({"metric": "sum", "formula": "quantity"}, "single column"),
+    ({"metric": "sum", "formula": "quantity * (unit_price"}, "not closed"),
+    ({"metric": "sum", "formula": "quantity; drop"}, "can only use"),
+    ({"metric": "sum", "column": "city", "formula": "quantity * unit_price"}, "not both"),
+])  # fmt: skip
+def test_formula_mistakes_are_explained(bad, words):
+    with pytest.raises(mbql.QueryError, match=words):
+        mbql.check(dict(bad, group_by=["city"]), NUM)
+
+
+def test_a_second_measure_can_be_a_formula_too():
+    spec = mbql.check({"metric": "count", "group_by": ["city"], "more": [{"metric": "sum", "formula": "quantity * unit_price"}]}, NUM)
+    assert spec["more"][0]["formula"] == "quantity * unit_price"
+    assert mbql.read(mbql.build(spec, 10, 1, NUM), NUM)["more"][0]["formula"] == "quantity * unit_price"
+
+
+def test_a_part_of_a_calculation_the_user_named_is_never_dropped():
+    from app.ai.tools.build import dropped_part
+
+    cols = [("price", {"name": "price", "base_type": "type/Decimal"}),
+            ("freight_value", {"name": "freight_value", "base_type": "type/Decimal"}),
+            ("order_item_id", {"name": "order_item_id", "base_type": "type/Integer"}),
+            ("quantity", {"name": "quantity", "base_type": "type/Integer"}),
+            ("unit_price", {"name": "unit_price", "base_type": "type/Decimal"})]  # fmt: skip
+
+    def spec(**k):
+        return {"metric": "sum", "column": None, "group_by": [{"column": "cat"}], "filters": [], **k}
+
+    said = "total order value (item price plus freight) by category"  # live: became a sum of price alone
+    assert "freight_value" in dropped_part(said, spec(column="price"), cols)
+    assert dropped_part(said, spec(formula="price + freight_value"), cols) is None
+    said = "revenue: quantity times unit price by category"
+    assert "quantity" in dropped_part(said, spec(column="unit_price"), cols)
+    assert dropped_part(said, spec(formula="quantity * unit_price"), cols) is None
+    assert dropped_part("orders with price above 100 by category", spec(column="price"), cols) is None
+
+
+def test_a_formula_uses_only_parts_the_user_named():
+    """Live: "quantity times unit price" on a table with no quantity became "price × freight_value"."""
+    from app.ai.tools.build import unasked_formula
+
+    def spec(f):
+        return {"metric": "sum", "column": None, "formula": f, "group_by": []}
+
+    said = "sales value (quantity times unit price) by category"
+    assert "freight_value" in unasked_formula(said, spec("price * freight_value"))
+    assert unasked_formula(said, spec("quantity * unit_price")) is None
+    assert unasked_formula("add a chart of revenue by product category", spec("quantity * unit_price")) is None
+    assert unasked_formula("item price plus freight by category", spec("price + freight_value")) is None
+
+
+def test_a_part_of_a_calculation_no_column_holds_is_said_not_skipped():
+    """Live: "quantity times unit price" on items with no quantity became a plain sum of price, without a word."""
+    from app.ai.tools.build import dropped_part
+
+    cols = [("price", {"name": "price", "base_type": "type/Decimal"}),
+            ("freight_value", {"name": "freight_value", "base_type": "type/Decimal"})]  # fmt: skip
+    spec = {"metric": "sum", "column": "price", "group_by": [], "filters": []}
+    assert '"quantity"' in dropped_part("sales value (quantity times unit price) by category", spec, cols)
+    plus = dict(spec, column=None, formula="price + freight_value")
+    assert dropped_part("item price plus freight by category", plus, cols) is None

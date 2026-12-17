@@ -101,6 +101,8 @@ def query_problems(want, spec):
         "joins_table": lambda v: any(_lower(j.get("table")) == _lower(v) for j in spec.get("joins") or []),
         "measures_count": lambda v: len(_measures(spec)) == v,
         "metrics_have": lambda v: all(m in [x["metric"] for x in _measures(spec)] for m in v),
+        "formula_has": lambda v: any(all(re.search(rf"\b{re.escape(c)}\b", str(x.get("formula") or ""), re.I) for c in v)
+                                     for x in _measures(spec)),  # fmt: skip
     }
     for key, ok in checks.items():
         if key in want and not ok(want[key]):

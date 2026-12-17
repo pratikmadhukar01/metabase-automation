@@ -516,7 +516,8 @@ def test_a_join_of_two_unrelated_ids_is_refused_and_real_links_pass():
     with pytest.raises(mbql.QueryError, match="do not belong together.*product_id"):
         mbql.check(spec("products", "id", "id", "products.category"), orders, tables.get, "orders")
     # one points to the other (either way round), or both point to the same key: fine
-    mbql.check(spec("order_items", "id", "order_id", "order_items.product_id"), orders, tables.get, "orders")
+    mbql.check(dict(spec("order_items", "id", "order_id", "order_items.product_id"), metric="distinct", column="id"),
+               orders, tables.get, "orders")  # fmt: skip  (a sum of orders.amount here would repeat it: refused)
     items = tables["order_items"]["fields"]
     mbql.check({"metric": "count", "group_by": ["products.category"],
                 "joins": [{"table": "products", "left": "product_id", "right": "id"}]}, items, tables.get, "order_items")
@@ -524,3 +525,79 @@ def test_a_join_of_two_unrelated_ids_is_refused_and_real_links_pass():
                items, tables.get, "order_items")  # fmt: skip
     # Metabase knows no keys on one side (text codes, plain numbers): left to the model
     mbql.check(spec("notes", "id", "ref", "notes.ref"), orders, tables.get, "orders")
+
+
+# ---------------------------------------------------------------- BUG-42: several measures in one chart
+ORDERS_PK = [{"id": 1, "name": "id", "base_type": "type/Integer", "semantic_type": "type/PK"},
+             {"id": 2, "name": "amount", "base_type": "type/Decimal"},
+             {"id": 3, "name": "created_at", "base_type": "type/Date"},
+             {"id": 4, "name": "city", "base_type": "type/Text"}]  # fmt: skip
+PAYMENTS = {"table_id": 7, "name": "payments", "fields": [
+    {"id": 30, "name": "order_id", "base_type": "type/Integer", "fk_target_field_id": 1},
+    {"id": 31, "name": "value", "base_type": "type/Decimal"}]}  # fmt: skip
+
+
+def _pay(key):
+    return PAYMENTS if key in ("payments", 7) else None
+
+
+def test_two_measures_are_built_read_back_and_described():
+    spec = mbql.check({"metric": "count", "group_by": [{"column": "created_at", "unit": "month"}],
+                       "more": [{"metric": "sum", "column": "amount", "as": "line"}]}, ORDERS_PK)  # fmt: skip
+    assert mbql.describe(spec) == "Count of rows and Sum of amount (as line) by created_at (month)"
+    assert mbql.result_columns(spec) == (["created_at"], ["count", "sum"]) and mbql.series_shapes(spec) == {"sum": "line"}
+    q = mbql.build(spec, 9, 2, ORDERS_PK)
+    assert [a[0] for a in q["stages"][0]["aggregation"]] == ["count", "sum"]
+    back = mbql.read(q, ORDERS_PK)
+    assert back["more"] == [{"metric": "sum", "column": "amount"}] and back["metric"] == "count"  # "as" lives in the chart's settings
+    # two sums are named as Metabase names them
+    two = mbql.check({"metric": "sum", "column": "amount", "group_by": ["city"],
+                      "more": [{"metric": "sum", "column": "id"}]}, ORDERS_PK)  # fmt: skip
+    assert mbql.result_columns(two)[1] == ["sum", "sum_2"]
+
+
+@pytest.mark.parametrize("spec, match", [
+    ({"metric": "rows", "more": [{"metric": "count"}]}, "cannot be used with metric \"rows\""),
+    ({"metric": "count", "more": [{"metric": "count"}]}, "listed twice"),
+    ({"metric": "count", "more": [{"metric": "sum", "column": "city"}]}, "not a number column"),
+    ({"metric": "count", "more": [{"metric": "avg", "column": "amount"}, {"metric": "max", "column": "amount"},
+                                  {"metric": "min", "column": "amount"}]}, "At most 3 measures"),
+    ({"metric": "count", "more": [{"metric": "sum", "column": "amount", "as": "pie"}]}, "'as' must be one of"),
+])  # fmt: skip
+def test_bad_extra_measures_are_refused_with_the_reason(spec, match):
+    with pytest.raises(mbql.QueryError, match=match):
+        mbql.check(spec, ORDERS_PK)
+
+
+def test_a_join_that_repeats_the_charts_rows_never_counts_or_sums_them():
+    """QA (BUG-42 runs): "orders" joined to payments counted payment rows, more than the real orders."""
+    join = [{"table": "payments", "left": "id", "right": "order_id"}]
+    with pytest.raises(mbql.QueryError, match='several rows for each id.*"metric": "distinct", "column": "id"'):
+        mbql.check({"metric": "count", "group_by": ["city"], "joins": join}, ORDERS_PK, _pay, "orders")
+    with pytest.raises(mbql.QueryError, match="sum of amount would take each value once per payments row"):
+        mbql.check({"metric": "distinct", "column": "id", "more": [{"metric": "sum", "column": "amount"}],
+                    "joins": join}, ORDERS_PK, _pay, "orders")  # fmt: skip
+    ok = mbql.check({"metric": "distinct", "column": "id", "group_by": ["city"], "joins": join,
+                     "more": [{"metric": "sum", "column": "payments.value"}]}, ORDERS_PK, _pay, "orders")  # fmt: skip
+    assert len(mbql.measures(ok)) == 2
+    # the other way round (many payments -> one order) repeats nothing
+    orders = {"table_id": 9, "name": "orders", "fields": ORDERS_PK}
+    mbql.check({"metric": "count", "group_by": ["orders.city"], "joins": [{"table": "orders", "left": "order_id",
+                "right": "id"}]}, PAYMENTS["fields"], lambda k: orders if k in ("orders", 9) else None, "payments")  # fmt: skip
+
+
+def test_distinct_of_an_amount_is_never_a_count_of_things():
+    """BUG-42 live re-test: "order count" became "Number of different order_items.price"."""
+    items = {"table_id": 8, "name": "order_items", "fields": [
+        {"id": 40, "name": "order_id", "base_type": "type/Integer", "fk_target_field_id": 1},
+        {"id": 41, "name": "price", "base_type": "type/Decimal"}]}  # fmt: skip
+    lk = lambda k: items if k in ("order_items", 8) else None  # noqa: E731
+    join = [{"table": "order_items", "left": "id", "right": "order_id"}]
+    with pytest.raises(mbql.QueryError, match=r"amount.*distinct.*on their id column \(id, order_items.order_id"):
+        mbql.check({"metric": "distinct", "column": "order_items.price", "joins": join,
+                    "more": [{"metric": "sum", "column": "order_items.price"}]}, ORDERS_PK, lk, "orders")  # fmt: skip
+    with pytest.raises(mbql.QueryError, match="amount"):
+        mbql.check({"metric": "count", "more": [{"metric": "distinct", "column": "amount"}]}, ORDERS_PK)
+    ok = mbql.check({"metric": "distinct", "column": "id", "joins": join,
+                     "more": [{"metric": "sum", "column": "order_items.price"}]}, ORDERS_PK, lk, "orders")  # fmt: skip
+    assert mbql.describe(ok).startswith("Number of different id and Sum of order_items.price")

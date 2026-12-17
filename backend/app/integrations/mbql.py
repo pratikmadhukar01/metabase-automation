@@ -11,7 +11,10 @@ Instead both sides use a SIMPLE description of the query:
       "sort": {"by": "metric", "direction": "desc"},             by "metric" or a group-by column; or null
       "limit": 5,                             or null
       "joins": [{"table": "customers", "left": "customer_id", "right": "id"}]     optional, up to 3
-    }
+      "more": [{"metric": "sum", "column": "amount", "as": "line"}]   optional: up to 2 more measures in the same
+    }                                         chart (sort "metric" = the first); "as" (bar/line/area) draws a combo
+
+measures(spec) lists every measure, the first one included.
 
 A join adds another table (left join, as Metabase's editor does): its columns are then named "<alias>.<column>"
 ("customers.name"; the alias is the table's own name unless given), usable anywhere a column is. "left" is a column
@@ -55,6 +58,8 @@ def _unit(raw: Any, default: str) -> str:
 
 
 MAX_GROUPS = 2
+MAX_MORE = 2  # measures after the first: "orders and revenue per month" is 2
+SERIES_SHAPES = ("bar", "line", "area")
 MAX_LIMIT = 2000
 MAX_JOINS = 3
 Lookup = Callable[[Any], JsonDict | None]  # another table by name (str) or id (int): {"table_id", "name", "fields"}
@@ -117,19 +122,20 @@ def read(dataset_query: JsonDict, fields: list[JsonDict], lookup: Lookup | None 
         if joins is None:
             return None
         aggs = st.get("aggregation") or []
-        if len(aggs) > 1:
+        if len(aggs) > MAX_MORE + 1:
             return None
         spec: JsonDict = {"metric": "rows", "column": None, "group_by": [], "filters": [], "sort": None, "limit": None}
         agg_uuid = None
-        if aggs:
-            a = aggs[0]
-            if a[0] not in METRICS or a[0] == "rows":
+        read_aggs = []
+        for a in aggs:
+            if a[0] not in METRICS or a[0] == "rows" or (a[0] == "count" and len(a) > 2):
                 return None
-            spec["metric"], agg_uuid = a[0], a[1].get("lib/uuid")
-            if a[0] != "count":
-                spec["column"] = _column(a[2], by_id)
-            elif len(a) > 2:
-                return None
+            read_aggs.append({"metric": a[0], "column": _column(a[2], by_id) if a[0] != "count" else None})
+        if read_aggs:
+            spec["metric"], spec["column"] = read_aggs[0]["metric"], read_aggs[0]["column"]
+            agg_uuid = aggs[0][1].get("lib/uuid")
+            if read_aggs[1:]:
+                spec["more"] = read_aggs[1:]
         for b in st.get("breakout") or []:
             g = {"column": _column(b, by_id)}
             if b[1].get("temporal-unit"):
@@ -258,7 +264,34 @@ def check(spec: Any, fields: list[JsonDict], lookup: Lookup | None = None, table
         f = col(spec.get("column"), f"the {metric}")
         if metric in NUMERIC_ONLY and kind_of(f) != "number":
             raise QueryError(f"'{f['name']}' is not a number column, so it cannot be used for {metric}.")
+        _distinct_amount(metric, f, by_name)
         out["column"] = f["name"]
+    if spec.get("as") not in (None, ""):
+        out["as"] = _shape(spec.get("as"))
+    more = spec.get("more") or []
+    more = more if isinstance(more, list) else [more]
+    if more and metric == "rows":
+        raise QueryError('"more" adds measures to a summary; it cannot be used with metric "rows".')
+    if len(more) > MAX_MORE:
+        raise QueryError(f"At most {MAX_MORE + 1} measures in one chart.")
+    for x in more:
+        if not isinstance(x, dict):
+            raise QueryError('Each of "more" must be like {"metric": "sum", "column": "amount"}.')
+        mx = str(x.get("metric") or "").lower()
+        if mx not in METRICS or mx == "rows":
+            raise QueryError(f"Unknown metric '{x.get('metric')}' in \"more\". Use one of: {', '.join(METRICS[:-1])}.")
+        item: JsonDict = {"metric": mx, "column": None}
+        if mx != "count":
+            f = col(x.get("column"), f"the {mx}")
+            if mx in NUMERIC_ONLY and kind_of(f) != "number":
+                raise QueryError(f"'{f['name']}' is not a number column, so it cannot be used for {mx}.")
+            _distinct_amount(mx, f, by_name)
+            item["column"] = f["name"]
+        if x.get("as") not in (None, ""):
+            item["as"] = _shape(x.get("as"))
+        if any((y["metric"], y["column"]) == (mx, item["column"]) for y in measures(out)):
+            raise QueryError(f"The measure {mx} {item['column'] or ''} is listed twice.".replace("  ", " "))
+        out.setdefault("more", []).append(item)
     groups = spec.get("group_by") or []
     if not isinstance(groups, list):
         groups = [groups]
@@ -308,7 +341,63 @@ def check(spec: Any, fields: list[JsonDict], lookup: Lookup | None = None, table
         out["limit"] = limit
     if joins:
         out["joins"] = joins
+        _repeated_rows(out, by_name)
     return out
+
+
+def _distinct_amount(metric: str, f: JsonDict, by_name: dict[str, JsonDict]) -> None:
+    """"distinct" of an amount (price, value: a decimal) counts different amounts, never a number of orders or items.
+    Live (BUG-42 re-test): "order count" became "Number of different order_items.price"."""
+    if metric != "distinct" or not any(x in str(f.get("base_type")) for x in ("Decimal", "Float")):
+        return
+    keys = [g["name"] for g in by_name.values() if _is_key(g) or re.search(r"(^|_)id$", g["name"], re.I)]
+    raise QueryError(
+        f"'{f['name']}' is an amount, so \"distinct\" would count how many different amounts there are, not how "
+        "many orders or items. To count things use \"distinct\" on their id column"
+        + (f" ({', '.join(keys[:6])})" if keys else "")
+        + ', or "count" when nothing is joined.'
+    )
+
+
+def measures(spec: JsonDict) -> list[JsonDict]:
+    """Every measure of a description, the first one included: [{"metric", "column"(, "as")}] ([] for rows)."""
+    if spec.get("metric") in (None, "rows"):
+        return []
+    first = {"metric": spec["metric"], "column": spec.get("column")}
+    if spec.get("as"):
+        first["as"] = spec["as"]
+    return [first, *(spec.get("more") or [])]
+
+
+def _shape(raw: Any) -> str:
+    shape = str(raw).strip().lower()
+    shape = {"bars": "bar", "column": "bar", "columns": "bar", "lines": "line"}.get(shape, shape)
+    if shape not in SERIES_SHAPES:
+        raise QueryError(f"'as' must be one of: {', '.join(SERIES_SHAPES)}.")
+    return shape
+
+
+def _repeated_rows(spec: JsonDict, by_name: dict[str, JsonDict]) -> None:
+    """A join to a table with several rows per row of the chart (orders -> order_payments) repeats the chart's rows:
+    a count would count payments, a sum of an order column would add each order once per payment. Refused, with
+    the measure that is right ("distinct" of the key). Seen in QA: "orders" counted payment rows."""
+    for j in spec["joins"]:
+        left, right = by_name.get(j["left"].lower()), by_name.get(f"{j['alias']}.{j['right']}".lower())
+        if not (left and right and left.get("id") and right.get("fk_target_field_id") == left.get("id")):
+            continue  # not one-to-many: each chart row meets at most one joined row
+        owner = j["left"].split(".")[0] + "." if "." in j["left"] else ""
+        for x in measures(spec):
+            column = str(x.get("column") or "")
+            joined = column.lower().startswith(j["alias"].lower() + ".")
+            if x["metric"] == "count" or (x["metric"] in ("sum", "avg") and not joined):
+                what = (f"a count would count {j['table']} rows" if x["metric"] == "count"
+                        else f"the {x['metric']} of {column} would take each value once per {j['table']} row")  # fmt: skip
+                raise QueryError(
+                    f"{j['table']} has several rows for each {j['left']}, so this join repeats the chart's rows: "
+                    f"{what}, not once per {j['left']}. To count the chart's own "
+                    f'rows use {{"metric": "distinct", "column": "{owner}{j["left"].split(".")[-1]}"}}; to measure '
+                    f"{j['table']} use one of its columns; or leave the join out if it is not needed."
+                )
 
 
 def _check_joins(
@@ -495,12 +584,12 @@ def build(
             "stages": [{"lib/type": "mbql.stage/mbql", "source-table": t["table_id"]}],
         })  # fmt: skip
     agg_uuid = None
-    if spec["metric"] != "rows":
+    for x in measures(spec):
         o = _opts()
-        agg_uuid = o["lib/uuid"]
-        stage["aggregation"] = [["count", o]] if spec["metric"] == "count" else [
-            [spec["metric"], o, _ref(by_name[spec["column"]])]
-        ]  # fmt: skip
+        agg_uuid = agg_uuid or o["lib/uuid"]  # sort "metric" = the first measure
+        stage.setdefault("aggregation", []).append(
+            ["count", o] if x["metric"] == "count" else [x["metric"], o, _ref(by_name[x["column"]])]
+        )
     if spec["group_by"]:
         stage["breakout"] = [_ref(by_name[g["column"]], g.get("unit")) for g in spec["group_by"]]
     if spec["filters"]:
@@ -538,8 +627,11 @@ def _filter(flt: JsonDict, f: JsonDict) -> list[Any]:
 # ---------------------------------------------------------------- description -> words
 def describe(spec: JsonDict) -> str:
     """One plain sentence, e.g. 'Sum of amount by created_at (month), where city is Mumbai, top 5 by the metric'."""
-    m = spec["metric"]
-    text = _METRIC_WORDS[m] + (f" {spec['column']}" if spec.get("column") else "")
+    parts = [
+        _METRIC_WORDS[x["metric"]] + (f" {x['column']}" if x.get("column") else "") + (f" (as {x['as']})" if x.get("as") else "")
+        for x in measures(spec)
+    ] or [_METRIC_WORDS["rows"]]
+    text = parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
     if spec["group_by"]:
         text += " by " + " and ".join(
             g["column"] + (f" ({g['unit']})" if g.get("unit") else "") for g in spec["group_by"]
@@ -580,8 +672,9 @@ def _filter_words(f: JsonDict) -> str:
 
 def result_columns(spec: JsonDict) -> tuple[list[str], list[str]]:
     """(group-by column names, metric column names) the query returns, for the chart's axis settings."""
-    metric_name = "count" if spec["metric"] == "distinct" else str(spec["metric"])
-    names = [g["column"].split(".")[-1] for g in spec["group_by"]] + ([] if spec["metric"] == "rows" else [metric_name])
+    names = [g["column"].split(".")[-1] for g in spec["group_by"]] + [
+        "count" if x["metric"] == "distinct" else str(x["metric"]) for x in measures(spec)
+    ]
     seen: dict[str, int] = {}
     for i, n in enumerate(names):  # Metabase names a repeated column seller_id_2
         seen[n] = seen.get(n, 0) + 1
@@ -589,3 +682,9 @@ def result_columns(spec: JsonDict) -> tuple[list[str], list[str]]:
             names[i] = f"{n}_{seen[n]}"
     dims = len(spec["group_by"])
     return names[:dims], names[dims:]
+
+
+def series_shapes(spec: JsonDict) -> dict[str, str]:
+    """{result column: "line"} for measures drawn their own way (a combo chart: orders as bars, revenue as a line)."""
+    _, names = result_columns(spec)
+    return {n: x["as"] for n, x in zip(names, measures(spec)) if x.get("as")}

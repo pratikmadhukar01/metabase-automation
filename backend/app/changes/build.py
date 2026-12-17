@@ -37,7 +37,11 @@ def viz_for(display: str, spec: JsonDict) -> JsonDict:
     if display == "pie":
         return {"pie.dimension": dims[0], "pie.metric": metrics[0]}
     if display in GRAPH_DISPLAYS:
-        return {"graph.dimensions": dims, "graph.metrics": metrics}
+        out: JsonDict = {"graph.dimensions": dims, "graph.metrics": metrics}
+        shapes = mbql.series_shapes(spec)
+        if shapes and display == "combo":  # each measure drawn as asked (bars + a line)
+            out["series_settings"] = {n: {"display": d} for n, d in shapes.items()}
+        return out
     return {}
 
 

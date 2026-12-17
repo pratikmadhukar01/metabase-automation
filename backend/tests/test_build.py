@@ -918,3 +918,77 @@ def test_a_new_date_filter_default_is_the_period_named_and_shown_in_words(svc, s
     assert "asked for the last 12 months" in model.results[0][0]["response"]["error"]
     p = res["proposal"]
     assert p["edit"]["param"]["default"] == "past12months" and "Default: the last 12 months" in p["new"]
+
+
+# ---------------------------------------------------------------- BUG-42: two measures in one chart
+T98 = "add a chart comparing order count and revenue per month in one chart, revenue as a line and orders as bars"
+
+
+def test_two_measures_asked_in_one_chart_are_both_built(svc, store, mb, alice):
+    """QA T98/T155: built with the order count only, under the title "Monthly Orders and Revenue"."""
+    one = {"metric": "count", "group_by": [{"column": "created_at", "unit": "month"}]}
+    both = dict(one, more=[{"metric": "sum", "column": "amount", "as": "line"}], **{"as": "bar"})
+    res, model = run_agent(svc, store, alice, 4, [
+        Turn(calls=[{"name": "propose_new_chart", "args": {"title": "Monthly Orders and Revenue", "display": "bar",
+                                                           "table": "orders", "query": one}}]),
+        Turn(calls=[{"name": "propose_new_chart", "args": {"title": "Monthly Orders and Revenue", "display": "combo",
+                                                           "table": "orders", "query": both}}]),
+        Turn(text="ok"),
+    ], T98)  # fmt: skip
+    assert "builds only one measure" in model.results[0][0]["response"]["error"]
+    p = res["proposal"]
+    assert "Count of rows (as bar) and Sum of amount (as line) by created_at (month)" in p["new"]
+    draft = mb.cards[p["draft_id"]] if p.get("draft_id") in mb.cards else None
+    made = draft or next(c for c in mb.cards.values() if c.get("name") == "Monthly Orders and Revenue")
+    assert [a[0] for a in made["dataset_query"]["stages"][0]["aggregation"]] == ["count", "sum"]
+    assert made["display"] == "combo" and made["visualization_settings"]["series_settings"] == {
+        "count": {"display": "bar"}, "sum": {"display": "line"}}  # fmt: skip
+    svc.reject(alice, p["id"])
+
+
+@pytest.mark.parametrize("said, title, ok", [
+    ("add two charts: orders per month and revenue per month", "Orders per month", True),  # separate charts
+    ("add a chart of orders by city and payment mode", "Orders by City and Payment Mode", True),  # one measure
+    ("show orders and revenue per month in one chart", "Orders per month", False),
+    ("add a chart of orders per month", "Orders vs Revenue", False),  # the title claims a second measure
+])  # fmt: skip
+def test_one_measure_is_refused_only_when_two_were_asked_for_one_chart(svc, store, mb, alice, said, title, ok):
+    one = {"metric": "count", "group_by": [{"column": "created_at", "unit": "month"}]}
+    p, err = _new_chart(svc, store, alice, said, "orders", one, title=title)
+    assert (p is not None) == ok, err
+    if not ok:
+        assert '"more"' in err and "do not drop it quietly" in err
+
+
+def test_a_changed_chart_keeps_both_measures_asked_for(svc, store, mb, alice):
+    """The same rule on an existing chart; its own name ("Avg by city") is not read as the request."""
+    avg = {"metric": "avg", "column": "amount", "group_by": ["city"]}
+    res, model = run_agent(svc, store, alice, 4, [
+        Turn(calls=[{"name": "propose_query", "args": {"chart_id": 50, "query": avg}}]),
+        Turn(calls=[{"name": "propose_query", "args": {"chart_id": 50, "query": dict(avg, more=[{"metric": "count"}])}}]),
+        Turn(text="ok"),
+    ], "in Avg by city show the average amount and the orders together")  # fmt: skip
+    assert "builds only one measure" in model.results[0][0]["response"]["error"]
+    assert "Average of amount and Count of rows by city" in res["proposal"]["new"]
+    svc.reject(alice, res["proposal"]["id"])
+
+
+def test_a_chart_named_with_two_measures_is_not_read_as_the_request(svc, store, mb, alice):
+    mb.cards[50]["name"] = "Orders and Revenue"
+    avg = {"metric": "avg", "column": "amount", "group_by": ["city"], "limit": 5,
+           "sort": {"by": "metric", "direction": "desc"}}  # fmt: skip
+    res, _ = run_agent(svc, store, alice, 4, [
+        Turn(calls=[{"name": "propose_query", "args": {"chart_id": 50, "query": avg}}]), Turn(text="ok"),
+    ], "in Orders and Revenue together show only the top 5 cities")  # fmt: skip
+    assert res["proposal"] is not None
+    svc.reject(alice, res["proposal"]["id"])
+
+
+def test_a_table_written_inside_the_query_is_the_charts_table(svc, store, shop, alice):
+    """BUG-42 live re-test: the model put "table" inside "query" and was told "Unknown table 'None'"."""
+    q = {"table": "orders", "metric": "count", "group_by": [{"column": "created_at", "unit": "month"}]}
+    p, err = _new_chart(svc, store, alice, "add a chart of orders per month", None, q, title="Orders per month")
+    assert p is not None and err is None
+    p, err = _new_chart(svc, store, alice, "add a chart of orders per month", None,
+                        {"metric": "count", "group_by": ["city"]}, title="Orders")  # fmt: skip
+    assert p is None and 'needs "table" (beside "query"' in err and "'None'" not in err

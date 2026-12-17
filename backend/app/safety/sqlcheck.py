@@ -159,6 +159,13 @@ def check(new_sql: str, old_sql: str, allowed_tables: set[str], engine: str = "p
     for t in _real_tables(tree, exp):
         if t.catalog:
             return f"Name tables as schema.table, without a database in front ({t.sql()})."
+        if "." in t.name:  # "kaggle.orders" in quotes is ONE name with a dot in it: the database has no such table
+            schema, _, table = t.name.rpartition(".")
+            return (
+                f'"{t.name}" is quoted as one name, but it is schema {schema} and table {table}: write '
+                f'{schema}.{table} (or "{schema}"."{table}"), with nothing in front, and the same for its columns '
+                f'({table}.column or an alias).'
+            )
         key = f"{t.db}.{t.name}".lower() if t.db else t.name.lower()
         if key not in allowed:
             shown = sorted(allowed)

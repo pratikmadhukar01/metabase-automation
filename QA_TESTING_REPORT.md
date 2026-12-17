@@ -142,7 +142,7 @@ re-tested in the app the way it was found).
 | BUG-39 | Renaming a filter to its current name renames it to something else | Medium | Open | | |
 | BUG-40 | Layout sizes worked out wrong | Medium | Open | | |
 | BUG-41 | An idea card offers a change the assistant then refuses | Low | Open | | |
-| BUG-42 | A two-measure chart is built with only one measure, under a title naming both | High | Open | | |
+| BUG-42 | A two-measure chart is built with only one measure, under a title naming both | High | **Verified** | A chart can hold up to 3 measures (`more`), drawn as bars/lines in a combo chart; one measure under a title or "in one chart" request naming two is refused; a join that repeats rows (orders → payments) may not count or sum them; "distinct" of an amount is refused | 17 tests, 3 eval cases; live chat on Second Sales Dashboard: both QA wordings built with both measures; Metabase numbers = database |
 | BUG-43 | "Sort lowest first" turns a Top 10 into a bottom 10 | High | Open | | |
 | BUG-44 | The model's internal instructions shown to the user | Low | Open | | |
 | BUG-45 | "None" shown as a value | Low | Open | | |
@@ -1495,6 +1495,30 @@ the asked-for result cannot be reached or needs several retries; **Low** = cosme
 
 ### BUG-42: A two-measure chart is built with only one measure, under a title naming both
 - Severity: **High** (substitution; the title claims revenue is shown). Reproducibility: 3/3 (T98, T155 twice; one joins payments, so its "orders" count counts payment rows).
+
+- **Cause:** the chart description the AI fills in had room for one measure only, so a second one could not be
+  built at all; nothing checked a title against what is built. The payments version also joined a table with
+  several rows per order, so its count counted payments.
+- **Fix:**
+  - `mbql`: optional `more` measures (up to 3 in all), each with `as` bar/line/area. They are read back from
+    Metabase, described ("Count of rows and Sum of amount"), and drawn as a combo chart (`series_settings`).
+  - `build.missing_measure`: refuses one measure when the title names two, or the user asked for two "in one
+    chart" / "comparing" / "vs". Two separate charts, or "orders by city and payment mode", are left alone.
+  - `mbql._repeated_rows`: a join to a table with several rows per row (orders → payments, orders → items) may
+    not count rows or sum the chart's own columns; the error names the right measure (distinct of the key).
+  - `mbql._distinct_amount`: "distinct" of a decimal amount is refused. Seen live: "order count" became "Number
+    of different order_items.price".
+  - Found on the way, live: a `table` written inside the query is used (was "Unknown table 'None'"); SQL
+    `"kaggle.orders"` quoted as one name is refused with the fix; a failed new chart no longer gets "which
+    chart?".
+- **Status: Verified.** Live chat on Second Sales Dashboard:
+  - `add a chart comparing order count and revenue per month in one chart, revenue as a line and orders as bars`
+    → combo chart "Orders and Revenue per Month": number of different order_id (bars) and sum of item price
+    (line) by month. Rebuilt in the app and run in Metabase: Sept 2016 4 orders / 267.36, Oct 2016 324 /
+    49,507.66, the same as the database.
+  - `show the number of orders and the total payment value per month in one chart` → number of different
+    order_id and sum of payment_value by month (orders no longer counted per payment).
+  - The first two live runs failed (table inside the query; then distinct of price). Both fixed, see above.
 
 ### BUG-43: "Sort lowest first" turns a Top 10 into a bottom 10
 - Severity: **High** (different data under the title "Top 10"). Reproducibility: 4/4 (T105, T155 "ascending order", T160 on a SQL chart: `ORDER BY revenue ASC LIMIT 10`).

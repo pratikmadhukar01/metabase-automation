@@ -207,3 +207,12 @@ def test_out_of_rounds_gives_the_model_answer_in_words_or_the_last_reason(svc, s
     err = next(st["error"] for st in out["steps"] if st["error"])
     assert out["proposal"] is None and "simpler way" not in out["reply"] and "once more" not in out["reply"]
     assert "is not a known chart type" in err and out["reply"].endswith("'spiral' is not a known chart type.")
+
+
+def test_a_new_chart_that_failed_never_gets_asked_which_chart():
+    """BUG-42 live re-test: a failed new chart (with no reason a user can read) ended in "which chart?"."""
+    steps = [{"tool": "propose_new_chart", "args": {}, "error": "Unknown column 'x' (add \"column\")."},
+             {"tool": "propose_duplicate_chart", "args": {"is_new_chart": True}, "error": None},
+             {"tool": "preview", "args": {}, "error": "Could not build the preview: " + "POST /api/card/1/query " * 20}]
+    reply = A.stopped_reply(steps)
+    assert "could not build that chart" in reply and "which chart" not in reply

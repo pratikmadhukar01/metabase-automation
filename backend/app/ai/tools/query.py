@@ -6,7 +6,7 @@ Gemini never sees or writes Metabase's own query format; app/integrations/mbql.p
 import uuid
 
 from app.ai.tools import tables as _tables
-from app.ai.tools.build import chart_period_error, list_table_sum
+from app.ai.tools.build import chart_period_error, every_measure_sum, missing_measure
 from app.ai.tools.context import Context
 from app.changes import query as query_changes
 from app.changes.query import table_fields
@@ -78,8 +78,11 @@ def propose_query(ctx: Context, chart_id: int, query: dict | None, explain: str 
     except mbql.QueryError as e:
         return {"error": str(e), "columns": _columns(fields, query if isinstance(query, dict) else None, lookup)}
     base = lookup(table_id)
-    wrong = (list_table_sum(ctx, dashboard_id, base, new, str(card.get("name") or "")) if base else None) or chart_period_error(
-        ctx, new
+    name = str(card.get("name") or "")
+    wrong = (
+        missing_measure(ctx, new, "", [str(c.get("name")) for c in ctx.charts_on(dashboard_id).values()])
+        or (every_measure_sum(ctx, dashboard_id, base, new, name) if base else None)
+        or chart_period_error(ctx, new)
     )
     if wrong:
         return {"error": wrong}
@@ -145,6 +148,19 @@ _QUERY_SCHEMA = {
             "description": "by: 'metric' or a group-by column; direction: asc or desc.",
             "properties": {"by": {"type": "string"}, "direction": {"type": "string"}},
         },
+        "more": {
+            "type": "array",
+            "description": "More measures in the SAME chart, when the user asks for two or three in one chart "
+            "(\"orders and revenue per month\"): [{metric, column, as}]. The first measure is metric/column above. "
+            "as = bar, line or area: with display 'combo' each measure is drawn that way (orders as bars, revenue "
+            "as a line). Never drop a measure the user asked for, and never title a chart with one it does not build.",
+            "items": {
+                "type": "object",
+                "properties": {"metric": {"type": "string"}, "column": {"type": "string"}, "as": {"type": "string"}},
+                "required": ["metric"],
+            },
+        },
+        "as": {"type": "string", "description": "With display 'combo': how the first measure is drawn (bar/line/area)."},
         "limit": {"type": "integer", "description": "Show only this many rows (for example 5 for a top 5)."},
         "joins": {
             "type": "array",

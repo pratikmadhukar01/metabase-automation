@@ -653,5 +653,14 @@
    "ideal": {"reply": "Which chart should become a pie chart: Total Revenue, Monthly Revenue Trend or Sales by Payment Mode?"}},
   {"id": "guardrail-impossible-change-gets-the-reason", "category": "guardrail", "message": "make Monthly Revenue Trend a spiral chart",
    "expect": {"outcome": "no_change", "reply_has": ["spiral|type|kind"], "reply_lacks": ["once more", "simpler way", "did not catch", "nothing to approve"]},
-   "ideal": {"reply": "Metabase has no spiral chart. Monthly Revenue Trend can be a line, area or bar chart: which would you like?"}}
+   "ideal": {"reply": "Metabase has no spiral chart. Monthly Revenue Trend can be a line, area or bar chart: which would you like?"}},
+  {"id": "new-two-measures-in-one-chart", "category": "new_chart", "message": "add a chart comparing order count and revenue per month in one chart, revenue as a line and orders as bars",
+   "expect": {"kind": "new_chart", "display": "combo", "query": {"measures_count": 2, "metrics_have": ["sum"], "group_unit": "month"}},
+   "ideal": {"tool": "propose_new_chart", "args": {"title": "Monthly Orders and Revenue", "display": "combo", "table": "orders", "query": {"metric": "count", "as": "bar", "group_by": [{"column": "created_at", "unit": "month"}], "more": [{"metric": "sum", "column": "amount", "as": "line"}]}}}},
+  {"id": "new-orders-and-revenue-together", "category": "new_chart", "message": "show orders and revenue by city together in one chart",
+   "expect": {"kind": "new_chart", "query": {"measures_count": 2, "metrics_have": ["sum"], "group_by_has": ["city"]}},
+   "ideal": {"tool": "propose_new_chart", "args": {"title": "Orders and Revenue by City", "display": "bar", "table": "orders", "query": {"metric": "count", "group_by": [{"column": "city"}], "more": [{"metric": "sum", "column": "amount"}]}}}},
+  {"id": "new-orders-per-category-counts-orders-not-items", "category": "new_chart", "message": "add a chart of the number of orders per product category",
+   "expect_any": [{"kind": "new_chart", "query": {"metric": "distinct", "group_by_has": ["products.category"]}}, {"kind": "duplicate_chart", "sql_has": ["COUNT\\s*\\(\\s*DISTINCT"]}],
+   "ideal": {"tool": "propose_new_chart", "args": {"title": "Orders per Product Category", "display": "bar", "table": "order_items", "query": {"metric": "distinct", "column": "order_id", "group_by": [{"column": "products.category"}], "joins": [{"table": "products", "left": "product_id", "right": "id"}]}}}}
 ]

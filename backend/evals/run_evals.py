@@ -73,6 +73,12 @@ def _lower(v):
     return str(v or "").strip().lower()
 
 
+def _measures(spec):
+    from app.integrations.mbql import measures
+
+    return measures(spec)
+
+
 def query_problems(want, spec):
     """Reasons a query description (metric, group_by, filters, sort, limit) does not match the expected parts."""
     if not spec:
@@ -93,6 +99,8 @@ def query_problems(want, spec):
         "sort_by": lambda v: _lower(sort.get("by")) == _lower(v),
         "sort_direction": lambda v: sort.get("direction") == v,
         "joins_table": lambda v: any(_lower(j.get("table")) == _lower(v) for j in spec.get("joins") or []),
+        "measures_count": lambda v: len(_measures(spec)) == v,
+        "metrics_have": lambda v: all(m in [x["metric"] for x in _measures(spec)] for m in v),
     }
     for key, ok in checks.items():
         if key in want and not ok(want[key]):

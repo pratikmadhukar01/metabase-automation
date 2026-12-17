@@ -171,3 +171,13 @@ def test_tokens_of_a_failed_turn_are_still_counted(svc, store, sales, alice, mon
     store.add_message(alice, 4, "user", "hi")
     out = agent_module.handle(svc, alice, 4, "hi")
     assert out["error"] and out["usage"]["input_tokens"] == 100
+
+
+def test_a_schema_and_table_quoted_as_one_name_is_refused_with_the_fix():
+    """BUG-42 live re-test: FROM "kaggle.orders" passed the check, then the database said the table does not exist."""
+    allowed = {"kaggle.orders", "kaggle.order_payments"}
+    for sql in ('SELECT count(*) FROM "kaggle.orders"', 'SELECT count(*) FROM "public"."kaggle.orders"'):
+        err = sqlcheck.check(sql, "", allowed)
+        assert err and 'write kaggle.orders (or "kaggle"."orders")' in err
+    assert sqlcheck.check('SELECT count(*) FROM "kaggle"."orders" o', "", allowed) is None
+    assert sqlcheck.check("SELECT count(*) FROM kaggle.orders", "", allowed) is None

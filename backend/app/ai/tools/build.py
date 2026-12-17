@@ -91,6 +91,8 @@ def _find_table(ctx: Context, dashboard_id: int, table: str | None) -> JsonDict 
         return found
     names = [t["name"] for t in tables]
     more = f" and {len(names) - 60} more (get_tables)" if len(names) > 60 else ""
+    if not table:
+        return f'The chart needs "table" (beside "query", not inside it). Use one of: {", ".join(names[:60])}{more}.'
     return f"Unknown table '{table}'. Use one of: {', '.join(names[:60])}{more}."
 
 
@@ -187,6 +189,51 @@ def list_table_sum(ctx: Context, dashboard_id: int, base: JsonDict, spec: JsonDi
         f"are rows of {names}: sum a number column of that table and join \"{table['name']}\" for its details "
         "(for example the category). If the amount must be calculated (quantity × price): "
         + _calculated_way(ctx, dashboard_id, table, "SUM(quantity * price)")
+    )
+
+
+def every_measure_sum(ctx: Context, dashboard_id: int, base: JsonDict, spec: JsonDict, title: str) -> str | None:
+    """list_table_sum for each measure of the chart (a second measure is checked like the first)."""
+    for x in mbql.measures(spec) or [{"metric": spec.get("metric"), "column": spec.get("column")}]:
+        wrong = list_table_sum(ctx, dashboard_id, base, dict(spec, metric=x["metric"], column=x["column"]), title)
+        if wrong:
+            return wrong
+    return None
+
+
+# BUG-42: "order count and revenue per month in one chart" was built with the count only, under a title naming both
+_MEASURE = (
+    r"(?:revenue|sales?|turnover|gmv|income|earnings|profit|orders?(?: count)?|order count|count|number of \w+|"
+    r"customers|sellers|items|units|quantity|payment values?|payments?|average \w+|avg \w+|amount|spend)"
+)
+_TWO_MEASURES = re.compile(
+    rf"\b({_MEASURE})\b(?:\s+(?!by\b|per\b|in\b|for\b|of\b|across\b)\w+){{0,2}}?\s+"  # not "orders by city and ..."
+    rf"(?:and|&|vs\.?|versus|plus|compared (?:to|with)|against)\s+(?:the\s+|total\s+|their\s+)?({_MEASURE})\b"
+    r"(?!\s+(?:mode|method|type|status|date|time|city|state|region|category|name|id|installments?)\b)",
+    re.I,
+)
+_ONE_CHART = re.compile(
+    r"\b(one|single|same|a combo|combined) (chart|graph|tile)\b|\btogether\b|\bcombo\b|\bin one\b|\bcompar(e|ing)\b|"
+    r"\bvs\.?\b|\bversus\b|\bagainst\b|\bas a line\b|\bas bars\b",
+    re.I,
+)
+
+
+def missing_measure(ctx: Context, spec: JsonDict, title: str, names: list[str]) -> str | None:
+    """Two measures asked for in one chart (the title names both, or the user asked for them together), but fewer
+    built. Chart names the user quoted are left out of the request first ("in Orders and Revenue show 2017")."""
+    said = ctx.said
+    for n in sorted(names, key=len, reverse=True):  # only a name that itself pairs two measures can mislead
+        said = re.sub(re.escape(n), " ", said, flags=re.I) if n and _TWO_MEASURES.search(n) else said
+    pair = _TWO_MEASURES.search(title) or (_ONE_CHART.search(said) and _TWO_MEASURES.search(said))
+    have = len(mbql.measures(spec))
+    if not pair or have >= 2 or pair.group(1).lower().rstrip("s") == pair.group(2).lower().rstrip("s"):
+        return None
+    a, b = pair.group(1), pair.group(2)
+    return (
+        f'The user asked for {a} and {b} in one chart, but this builds only one measure. Add the second with "more": '
+        '[{"metric": ..., "column": ..., "as": "line"}] (display "combo" draws one as bars and one as a line). If '
+        "it cannot be built, do not drop it quietly or keep a title that names it: tell the user which one and why."
     )
 
 
@@ -900,6 +947,12 @@ def _chart_spec(ctx: Context, dashboard_id: int, item: Any) -> JsonDict | str:
     """A checked {title, display, database_id, table_id, query} or an error text."""
     if not isinstance(item, dict):
         return "Each chart must be an object with title, display, table and query."
+    query = item.get("query")
+    if isinstance(query, dict):  # live: the model put "table" inside the query; it belongs to the chart
+        item = dict(item, query={k: v for k, v in query.items() if k not in ("table", "title", "display")})
+        for k in ("table", "title", "display"):
+            if item.get(k) in (None, "") and query.get(k) not in (None, ""):
+                item[k] = query[k]
     t = _find_table(ctx, dashboard_id, item.get("table"))
     if isinstance(t, str):
         return t
@@ -917,7 +970,11 @@ def _chart_spec(ctx: Context, dashboard_id: int, item: Any) -> JsonDict | str:
         spec = mbql.check(item.get("query"), t["fields"], lookup, t["name"])
     except mbql.QueryError as e:
         return f'"{title}": {e}'
-    wrong = list_table_sum(ctx, dashboard_id, t, spec, title) or chart_period_error(ctx, spec)
+    wrong = (
+        missing_measure(ctx, spec, title, [str(c.get("name")) for c in ctx.charts_on(dashboard_id).values()])
+        or every_measure_sum(ctx, dashboard_id, t, spec, title)
+        or chart_period_error(ctx, spec)
+    )
     if wrong:
         return f'"{title}": {wrong}'
     if display in SPLIT_DISPLAYS and not spec["group_by"]:  # a pie of one number shows nothing useful
@@ -999,7 +1056,7 @@ _QUERY = {
     "type": "object",
     "description": "What the chart shows: metric (count, sum, avg, min, max, distinct, rows), column, group_by "
     "[{column, unit}], filters [{column, op, values, unit}], sort {by, direction}, limit, joins [{table, left, "
-    "right}]. Same shape as get_query. Joins bring in another table's columns (no SQL needed), named "
+    "right}], more [{metric, column, as}] (extra measures in the same chart). Same shape as get_query. Joins bring in another table's columns (no SQL needed), named "
     "'alias.column' (alias = that table's own name): e.g. table order_items, joins [{table: 'sellers', left: "
     "'seller_id', right: 'seller_id'}], group_by [{column: 'sellers.seller_state'}].",
     "properties": {
@@ -1025,6 +1082,19 @@ _QUERY = {
             },
         },
         "sort": {"type": "object", "properties": {"by": {"type": "string"}, "direction": {"type": "string"}}},
+        "more": {
+            "type": "array",
+            "description": "More measures in the SAME chart, when the user asks for two or three in one chart "
+            "(\"orders and revenue per month\"): [{metric, column, as}]. The first measure is metric/column above. "
+            "as = bar, line or area: with display 'combo' each measure is drawn that way (orders as bars, revenue "
+            "as a line). Never drop a measure the user asked for, and never title a chart with one it does not build.",
+            "items": {
+                "type": "object",
+                "properties": {"metric": {"type": "string"}, "column": {"type": "string"}, "as": {"type": "string"}},
+                "required": ["metric"],
+            },
+        },
+        "as": {"type": "string", "description": "With display 'combo': how the first measure is drawn (bar/line/area)."},
         "limit": {"type": "integer"},
         "joins": {
             "type": "array",

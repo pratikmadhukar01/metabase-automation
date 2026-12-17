@@ -74,6 +74,12 @@ def _viz(live: JsonDict, spec: JsonDict) -> JsonDict:
     if dims and metrics:
         if live.get("display") in GRAPH_DISPLAYS or "graph.dimensions" in viz:
             viz["graph.dimensions"], viz["graph.metrics"] = dims, metrics
+            shapes = mbql.series_shapes(spec)
+            if shapes and live.get("display") == "combo":
+                series = dict(viz.get("series_settings") or {})
+                for n, d in shapes.items():
+                    series[n] = dict(series.get(n) or {}, display=d)
+                viz["series_settings"] = series
         if live.get("display") == "pie" or "pie.dimension" in viz:
             viz["pie.dimension"], viz["pie.metric"] = dims[0], metrics[0]
     return viz

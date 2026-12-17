@@ -28,7 +28,7 @@ R = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(R)
 F = R.F  # the eval fake Metabase
 CASES = json.loads((EVALS / "cases.json").read_text(encoding="utf-8"))
-QUERY_KEYS = {"metric", "column", "limit", "group_by_has", "group_unit", "filter_on", "filter_value", "filter_op",
+QUERY_KEYS = {"metric", "column", "limit", "group_by_has", "group_unit", "measures_count", "metrics_have", "filter_on", "filter_value", "filter_op",
               "sort_by", "sort_direction", "joins_table"}  # fmt: skip
 
 

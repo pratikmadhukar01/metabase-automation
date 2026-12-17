@@ -114,6 +114,13 @@ def stopped_reply(steps: list[JsonDict], ran_out: bool = False) -> str:
     if reason:
         return f"Sorry, I could not prepare that, so nothing was changed. {reason}"
     tried = any(st.get("tool") in PROPOSERS and st.get("error") for st in steps)
+    new = any(st.get("tool") in ("propose_new_chart", "propose_new_dashboard") or (st.get("args") or {}).get("is_new_chart")
+              for st in steps)  # fmt: skip
+    if new:  # live (BUG-42 re-test): "which chart?" makes no sense for a chart that does not exist yet
+        return (
+            "Sorry, I could not build that chart, so nothing was changed. Could you ask for a simpler version first "
+            "(for example one measure), and then add the rest?"
+        )
     if ran_out and not tried:
         return (
             "Sorry, I could not finish working that out, so nothing was changed. Could you name the chart and the "
@@ -391,8 +398,8 @@ class Agent:
                     return None
             except ModelUnavailable:  # busy now: the reason on record is still better than nothing
                 return None
-            steps.append({"tool": "final_answer", "args": {}, "error": None})
             text = scrub_reply(last.text, charts)
+            steps.append({"tool": "final_answer", "args": {"text": text[:300]}, "error": None})  # seen in the trace
             return text if text and not _CLAIMS_CHANGE.search(text) else None
 
         failed_once = lambda: any(st.get("error") for st in steps)  # noqa: E731

@@ -538,3 +538,23 @@ def test_plan_lines_without_a_colon_are_read_too():
     plan = ("Here is my plan:\n1. Dashboard name: Customer Satisfaction\n2. Filter: Customer state\n"
             "3. Review scores breakdown (Count by review score), bar chart\n4. **Top 10 cities** - bars\nShall I build it?")
     assert A.plan_items(plan, "yes") == ["Review scores breakdown", "Top 10 cities"]
+
+
+@pytest.mark.parametrize("said, note", [
+    ("can you suggest me few more charts for this dashboard?", True),
+    ("any ideas?", True),
+    ("what else could I add to this dashboard?", True),
+    ("what charts should I add?", True),
+    ("make the pie a bar", False),
+    ("rename it to Ideas Board", False),
+])  # fmt: skip
+def test_asked_for_suggestions_the_chat_points_to_the_chips_too(said, note):
+    out = A.with_chips_note("Here are 3 charts you could add: ...", said)
+    assert (A.CHIPS_NOTE in out) is note and out.startswith("Here are 3 charts")
+    assert A.with_chips_note(out, said).count(A.CHIPS_NOTE) == (1 if note else 0)
+
+
+def test_the_chips_note_comes_with_a_suggestions_answer(svc, store, mb, alice):
+    res, _ = run_agent(svc, store, alice, 4, [Turn(text="Here are 2 charts you could add: orders by city, revenue by month.")],
+                       "can you suggest me few more charts for this dashboard?")  # fmt: skip
+    assert res["proposal"] is None and res["reply"].endswith(A.CHIPS_NOTE)

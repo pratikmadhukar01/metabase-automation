@@ -113,7 +113,7 @@ def test_ideas_are_cleaned_capped_and_never_repeat_a_chart():
         {"title": "C", "why": "w", "prompt": "p"},
     ]
     out = ideas.clean_ideas(raw, {"revenue"})
-    assert [i["title"] for i in out] == ["Top 10 customers", "Repeat customers", "A", "B"]
+    assert [i["title"] for i in out] == ["Top 10 customers", "Repeat customers", "A", "B", "C"]
     assert out[0]["key"] == "idea:top-10-customers" and out[0]["source"] == "idea" and len(out[1]["why"]) <= 160
     assert ideas.clean_ideas(None, set()) == [] and ideas.clean_ideas({"x": 1}, set()) == []
 
@@ -149,13 +149,17 @@ def test_opening_a_dashboard_never_calls_gemini_and_ideas_are_made_once(svc, sto
     assert events[0]["details"]["usage"] == {"input": 900, "output": 80}
 
 
-def test_a_changed_dashboard_gets_new_ideas_but_not_more_often_than_allowed(svc, store, mb, alice, monkeypatch):
+def test_a_changed_dashboard_hides_old_ideas_and_gets_new_ones(svc, store, mb, alice):
+    """Suggestions fit the dashboard as it is now: after a change the old ones are out of date and not shown."""
     svc.make_ideas(alice, 4, gives([IDEA]))
+    before = svc.suggestions(alice, 4)["state"]
     mb.cards[50]["name"] = "Average by city (renamed)"  # the dashboard changed
-    assert svc.make_ideas(alice, 4, FakeModel([]))["ideas_fresh"]  # too soon: the saved ideas are reused
-    monkeypatch.setattr(ideas, "IDEAS_MIN_AGE", -1)
+    now = svc.suggestions(alice, 4)
+    assert now["ideas"] == [] and not now["ideas_fresh"] and now["state"] != before and now["chips"] == now["tips"][:6]
     again = svc.make_ideas(alice, 4, gives([dict(IDEA, title="Revenue share by payment mode")]))
     assert [i["title"] for i in again["ideas"]] == ["Revenue share by payment mode"]
+    assert again["chips"][0]["title"] == "Revenue share by payment mode"  # ideas first, tips after
+    assert svc.make_ideas(alice, 4, FakeModel([]))["ideas_fresh"]  # unchanged since: no new call
 
 
 def test_daily_cap_missing_gemini_and_failures_are_plain_messages(svc, store, mb, alice, monkeypatch):
@@ -299,11 +303,10 @@ def test_an_approved_idea_leaves_the_list_and_comes_back_after_undo(svc, store, 
     assert keys(svc.suggestions(alice, 4)["ideas"]) == [key]  # not before it is approved
     svc.approve(alice, out["proposal"]["id"])
     assert svc.suggestions(alice, 4)["ideas"] == []
-    monkeypatch.setattr(ideas, "IDEAS_MIN_AGE", -1)  # made again later: the same idea is still not offered
-    mb.cards[42]["name"] = "Changed"
+    mb.cards[42]["name"] = "Changed"  # made again later: the same idea is still not offered
     assert svc.make_ideas(alice, 4, gives([IDEA]))["ideas"] == []
     svc.undo(alice, out["proposal"]["id"])
-    assert keys(svc.suggestions(alice, 4)["ideas"]) == [key]  # off the dashboard again: suggested again
+    assert keys(svc.make_ideas(alice, 4, gives([IDEA]))["ideas"]) == [key]  # off the dashboard again: suggested again
 
 
 def test_a_rejected_idea_stays_and_a_question_first_still_links_the_change(svc, store, mb, alice):
@@ -329,3 +332,53 @@ def test_next_steps_tried_and_approved_go_too_and_odd_keys_are_ignored(svc, stor
     area = Turn(calls=[{"name": "propose_change", "args": {"chart_id": 41, "field": "display", "new_value": "area"}}])
     odd = try_idea(svc, alice, [area], "<script>")["proposal"]
     assert odd["idea_key"] is None
+
+
+# ---------------------------------------------------------------- chips: checked next steps for the dashboard now
+def test_at_most_six_chips_ideas_first_then_tips(svc, store, mb, alice):
+    many = [dict(IDEA, title=f"Idea {n}", prompt=f"Add chart {n}") for n in range(8)]
+    out = svc.make_ideas(alice, 4, gives(many))
+    assert len(out["ideas"]) == 6 and len(out["chips"]) == 6 and all(c["source"] == "idea" for c in out["chips"])
+    few = svc.make_ideas  # one idea: tips fill the rest
+    mb.cards[50]["name"] = "Renamed"
+    out = few(alice, 4, gives([IDEA]))
+    assert out["chips"][0]["title"] == IDEA["title"] and len(out["chips"]) == min(6, 1 + len(out["tips"]))
+
+
+def test_a_suggested_chart_that_cannot_be_built_is_never_shown(svc, store, mb, alice):
+    """Live (dashboard 523): "Top Products by Revenue" was suggested and then could not be built."""
+    good = dict(IDEA, chart={"table": "orders", "display": "bar",
+                             "query": {"metric": "sum", "column": "amount", "group_by": ["city"]}})  # fmt: skip
+    no_column = dict(IDEA, title="Revenue by region", prompt="Add revenue by region",
+                     chart={"table": "orders", "display": "bar", "query": {"metric": "sum", "column": "amount",
+                                                                         "group_by": ["region"]}})  # fmt: skip
+    text_sum = dict(IDEA, title="Sum of cities", prompt="x", chart={"table": "orders", "display": "bar",
+                    "query": {"metric": "sum", "column": "city", "group_by": ["payment_mode"]}})  # fmt: skip
+    no_table = dict(IDEA, title="Revenue by warehouse", prompt="x", chart={"table": "warehouses", "query": {}})
+    pie_of_one = dict(IDEA, title="Total revenue pie", prompt="x", chart={"table": "orders", "display": "pie",
+                      "query": {"metric": "sum", "column": "amount"}})  # fmt: skip
+    plain = dict(IDEA, title="Add a city filter", prompt="Add a City filter to all charts")  # not a new chart
+    model = gives([good, no_column, text_sum, no_table, pie_of_one, plain])
+    out = svc.make_ideas(alice, 4, model)
+    assert [i["title"] for i in out["ideas"]] == [IDEA["title"], "Add a city filter"]
+    assert all("chart" not in i for i in out["ideas"])  # the query is for the check only
+    assert "TABLES (for new charts)" in model.system and "amount (number)" in model.system
+
+
+def test_next_steps_follow_the_change_just_made(svc, store, mb, alice):
+    p = svc.propose(alice, 4, 41, "name", "Revenue by city", "rename")
+    svc.approve(alice, p["id"])
+    model = gives([IDEA])
+    svc.make_ideas(alice, 4, model)
+    assert "LAST CHANGE:" in str(model.history) and "Revenue by city" in str(model.history)
+
+
+def test_suggested_charts_in_the_flat_shape_are_checked_too(svc, store, mb, alice):
+    flat = dict(IDEA, chart={"table": "orders", "display": "bar", "metric": "sum", "column": "amount", "group_by": "city"})
+    no_column = dict(IDEA, title="Average by city", prompt="x",
+                     chart={"table": "orders", "display": "bar", "metric": "avg", "group_by": "city"})  # fmt: skip
+    table_inside = dict(IDEA, title="Orders by mode", prompt="y",
+                        chart={"display": "bar", "query": {"table": "orders", "metric": "count",
+                                                           "group_by": [{"column": "payment_mode"}]}})  # fmt: skip
+    out = svc.make_ideas(alice, 4, gives([flat, no_column, table_inside]))
+    assert [i["title"] for i in out["ideas"]] == [IDEA["title"], "Orders by mode"]

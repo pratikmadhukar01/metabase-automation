@@ -164,6 +164,8 @@ re-tested in the app the way it was found).
 | BUG-59 | False notes: "Not in this preview from what you asked: together in one chart" and "... from the plan: Filter" | Low | **Verified** | "together / combined / both in one chart" is how to draw it; plan lines for name, filter, tabs are not charts; "Chart 1: X" and lines without a colon give the chart title | 4 tests, 2 eval cases; live 3/3 each |
 | BUG-60 | A chart copy was summed up under its source's name ("Monthly orders and revenue: A new chart …", OBS-16) | Low | **Verified** | The summary starts with the new chart and says the source stays as it is | 1 test |
 | BUG-61 | "Revenue by category" refused as needing SQL: the query builder could not calculate quantity × price | Medium | **Fixed** (live 3/3 on formulas; "yes" to suggestions not yet live) | Calculated measures: "formula" (+ - * / and brackets, `[col]` too) inside sum/avg/min/max, stored as a Metabase custom expression; a formula may use only parts the user named; a named part no column holds is said, never skipped; "yes" to suggested charts is not blocked as a stand-in | 25 tests, 3 eval cases; live: price + freight, quantity × unit_price (run in Metabase), revenue by category |
+| FEAT-1 | Suggestions moved to chips above the message box, fresh for every dashboard state | — | **Verified** | Top "Ideas" box removed; up to 6 chips (AI next steps first, our tips fill); one small AI call per new dashboard state (~$0.0018), reused while unchanged, 30 a day per user; a suggested chart is checked against the real tables before it shows; a chat answer to "suggest charts" stays in chat and points to the chips | 7 tests, 1 eval case; live: approve → new chips, undo → new chips, unchanged → no call, chat note shown |
+| BUG-62 | "yes, please" to three chat suggestions swapped one: "Monthly New Customers" (line over time) became "Customers by State" | Medium | **Open** | — | seen once (live, FEAT-1 check) |
 
 ## Patterns
 1. **Substitution instead of "I can't"** (BUG-14, 18, 42, 43, 47, 50, 15, 26): when the exact request is not
@@ -1406,7 +1408,17 @@ BUG-12, 14, 18, 20, 38, 42, 43, 47, 50, 54 passed again; new bugs BUG-55 to BUG-
 - "quantity times unit price by category": first run "price × freight_value", second run price alone (no quantity
   in the Kaggle items); fixed (formula columns must be named; a missing part is said) → "Sum of quantity ×
   unit_price" on order_items, run in Metabase. **Pass.**
-- "suggest charts" → "yes, please": not finished live (the free key's daily limit was reached); covered by a test.
+- "suggest charts" → "yes, please": checked later (FEAT-1 run): all three suggested charts in one preview, but the
+  third was swapped (BUG-62).
+
+### L11. Suggestion chips (FEAT-1)
+- Kaggle dashboard, fresh call: first run 4 chips (one dropped: an average with no column), dull ("Products by photo
+  quantity"); the AI is now told to pick business questions, skip technical columns and vary topics, and the
+  suggested chart uses flat fields (the nested query came back muddled, all dropped). Last run: 5–6 varied chips,
+  all buildable.
+- First Sales: approve a rename → chips replaced (that state's saved set: no call); Undo → new state → 6 new chips.
+- Chat "suggest me few more charts" → its own list in chat, ending "You can also try the suggestions just above the
+  message box". "yes, please" → 3 charts in one preview (rejected; BUG-62).
 
 ---
 
@@ -1875,6 +1887,10 @@ the asked-for result cannot be reached or needs several retries; **Low** = cosme
   expression, read back, describe). The AI is told to use it instead of SQL. Code checks: a formula uses only parts
   the user named (`unasked_formula`); a part they named is never left out, and one no column holds is said
   (`dropped_part`); a chart the user said yes to is not a stand-in for a refused measure.
+
+### BUG-62: "yes, please" to chat suggestions swapped one chart
+- Severity: Medium. Suggestions: AOV (number), payment types (pie), "Monthly New Customers" (line over time).
+  Preview: AOV, payment types, and "Customers by State" as a line. **Status: Open.**
 
 ## Limitations (not bugs, but users will hit them)
 - **LIM-01**: cannot answer questions about the numbers on the charts ("which city has the most customers?"),

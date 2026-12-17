@@ -114,6 +114,23 @@ def without_claims(text: str) -> str:
     return " ".join(x for x in parts if x and not _CLAIMS_CHANGE.search(x)).strip()
 
 
+# "suggest more charts", "any ideas?", "what else could I add": the chat answers, and the chips above the message box
+# hold more, ready to try (kept apart from the chat; the reply only points to them)
+_ASKS_IDEAS = re.compile(
+    r"\b(suggest\w*|(any|some|more|few|give( me)?|got|have|share|your)\s+(\w+\s+){0,2}ideas?|recommend\w*|"
+    r"what (else|more|other)\b.{0,30}\b(add|show|build|chart)|"
+    r"(which|what) (charts?|graphs?) (should|could|can|would))\b",
+    re.I,
+)
+CHIPS_NOTE = "You can also try the suggestions just above the message box."
+
+
+def with_chips_note(reply: str, said: str) -> str:
+    if not _ASKS_IDEAS.search(said or "") or CHIPS_NOTE in reply:
+        return reply
+    return f"{reply.rstrip()}\n\n{CHIPS_NOTE}"
+
+
 def honest_reply(text: str, steps: list[JsonDict]) -> str:
     """Output guardrail: nothing was prepared this turn, so a reply saying a preview is ready (or a change is done)
     is not true. Say so instead, with the real reason when one is known, so the user is never left looking for a
@@ -853,11 +870,9 @@ class Agent:
                     turn = ask(partial(session.say, PLAIN_NOTE), PLAIN_NOTE if traced else None)
                     continue
                 text = no_false_yes(text)
-                return done(
-                    reply=honest_reply(text, steps) or stopped_reason(steps)
-                    or "Sorry, I did not catch that. Could you say it another way?",
-                    proposal=None,
-                )
+                reply = (honest_reply(text, steps) or stopped_reason(steps)
+                         or "Sorry, I did not catch that. Could you say it another way?")  # fmt: skip
+                return done(reply=with_chips_note(reply, message), proposal=None)
             results, failed, read_ids = [], False, set()
             for call in turn.calls:
                 args = _clean_args(call["args"])

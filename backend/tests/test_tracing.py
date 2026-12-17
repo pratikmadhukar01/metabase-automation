@@ -133,7 +133,7 @@ def test_ideas_calls_are_traced_too(svc, store, alice, traced, monkeypatch):
     spans, _ = traced
     monkeypatch.setattr(
         "app.ai.ideas.ask_gemini",
-        lambda model, text, names: (
+        lambda model, text, names, *_: (
             ideas.clean_ideas(
                 [{"title": "Top cities", "why": "Where sales come from", "prompt": "Show top cities"}], names
             ),

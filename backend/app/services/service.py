@@ -264,13 +264,22 @@ class Service:
         hidden |= self.store.ideas_done(dashboard_id)  # already on the dashboard (tips are worked out afresh anyway)
         names = {str((dc.get("card") or {}).get("name") or "").lower() for dc in dash.get("dashcards") or []}
         saved = self.store.saved_ideas(dashboard_id)
-        ideas = [
-            i for i in (saved or {}).get("ideas") or [] if i["key"] not in hidden and i["title"].lower() not in names
+        fresh = idea_rules.is_fresh(saved, fingerprint)
+        ideas = [  # made for another state of the dashboard: out of date, so not shown
+            i for i in (saved or {}).get("ideas") or [] if fresh and i["key"] not in hidden and i["title"].lower() not in names
         ]
+        tips = [t for t in idea_rules.tips(dash, tables) if t["key"] not in hidden]
+        chips, seen = [], set()
+        for i in ideas + tips:  # what to show above the chat box: ideas first, tips fill the rest
+            if i["title"].lower() not in seen:
+                seen.add(i["title"].lower())
+                chips.append(i)
         return {
-            "tips": [t for t in idea_rules.tips(dash, tables) if t["key"] not in hidden],
+            "chips": chips[: idea_rules.MAX_SUGGESTIONS],
+            "tips": tips,
             "ideas": ideas,
-            "ideas_fresh": idea_rules.is_fresh(saved, fingerprint),
+            "ideas_fresh": fresh,
+            "state": fingerprint[:12],  # the dashboard state these are for
         }
 
     def _link_idea(self, user_id: int, p: Proposal, key: str) -> None:
@@ -325,7 +334,11 @@ class Service:
             names = {str((dc.get("card") or {}).get("name") or "").lower() for dc in dash.get("dashcards") or []}
             try:
                 with tracing.span("ideas", tracing.LLM, {"metadata": {"dashboard_id": dashboard_id}}) as s:
-                    ideas, usage = idea_rules.ask_gemini(model, text, names)
+                    ideas, usage = idea_rules.ask_gemini(
+                        model, text, names, idea_rules.tables_text(dash), self._last_change(user_id, dashboard_id)
+                    )
+                    dropped: list[JsonDict] = []
+                    ideas = idea_rules.checked_ideas(ideas, dash, dropped)  # only what can really be built
                     cost = pricing.cost_usd(model_name, usage.get("input"), usage.get("output"), usage.get("cached"))
                     tracing.attrs(s, tracing.llm_values(model_name, usage, cost))
                     tracing.attrs(s, {"output.value": [i["title"] for i in ideas], "user.id": str(user_id)})
@@ -350,7 +363,7 @@ class Service:
                 dashboard_id,
                 "(dashboard ideas)",
                 "; ".join(i["title"] for i in ideas),
-                [],
+                [{"tool": "dropped_idea", "args": d, "error": d["why"]} for d in dropped],
                 "ideas",
                 model=model_name,
                 latency_ms=int((time.time() - started) * 1000),
@@ -366,6 +379,15 @@ class Service:
             self.store.save_ideas(dashboard_id, fingerprint, ideas)
             self.store.audit("ideas_made", user_id, dashboard_id, details={"count": len(ideas), "usage": usage})
         return self._suggestions(user_id, dashboard_id, snap)
+
+    def _last_change(self, user_id: int, dashboard_id: int) -> str:
+        """The change just approved or undone here (in the last hour), so the next steps can follow from it."""
+        for p in self.store.history(user_id, dashboard_id, 1):
+            when = p.get("decided_at") or p.get("created_at") or 0
+            if p.get("status") in ("applied", "undone") and time.time() - float(when) < 3600:
+                verb = "undone" if p["status"] == "undone" else "approved"
+                return f"{public(p)['summary'][:300]} ({verb})"
+        return ""
 
     def suggestion_feedback(self, user_id: int, dashboard_id: int, key: str, action: str) -> None:
         """Remember which suggestions help: "used" ones are counted, "dismissed" ones stay hidden for a while."""

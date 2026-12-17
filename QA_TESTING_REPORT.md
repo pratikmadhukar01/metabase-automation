@@ -165,7 +165,7 @@ re-tested in the app the way it was found).
 | BUG-60 | A chart copy was summed up under its source's name ("Monthly orders and revenue: A new chart …", OBS-16) | Low | **Verified** | The summary starts with the new chart and says the source stays as it is | 1 test |
 | BUG-61 | "Revenue by category" refused as needing SQL: the query builder could not calculate quantity × price | Medium | **Fixed** (live 3/3 on formulas; "yes" to suggestions not yet live) | Calculated measures: "formula" (+ - * / and brackets, `[col]` too) inside sum/avg/min/max, stored as a Metabase custom expression; a formula may use only parts the user named; a named part no column holds is said, never skipped; "yes" to suggested charts is not blocked as a stand-in | 25 tests, 3 eval cases; live: price + freight, quantity × unit_price (run in Metabase), revenue by category |
 | FEAT-1 | Suggestions moved to chips above the message box, fresh for every dashboard state | — | **Verified** | Top "Ideas" box removed; up to 6 chips (AI next steps first, our tips fill); one small AI call per new dashboard state (~$0.0018), reused while unchanged, 30 a day per user; a suggested chart is checked against the real tables before it shows; a chat answer to "suggest charts" stays in chat and points to the chips | 7 tests, 1 eval case; live: approve → new chips, undo → new chips, unchanged → no call, chat note shown |
-| BUG-62 | "yes, please" to three chat suggestions swapped one: "Monthly New Customers" (line over time) became "Customers by State" | Medium | **Open** | — | seen once (live, FEAT-1 check) |
+| BUG-62 | "yes, please" to three chat suggestions swapped one: "Monthly New Customers" (line over time) became "Customers by State" | Medium | **Verified** | A numbered list of charts the assistant offered ("Would you like me to add any of these?") is now a plan when the user says yes: only the ones picked ("1 and 3", "the first two", "the payment one", or all), each built as offered or named in the reply with the reason (a column in another table is named, not called missing); another chart in its place is refused. Also: the same change sent twice is in the preview once; query parts written beside the query (joins, limit) are moved into it | 15 tests, 2 eval cases; live 4 runs on dashboard 302 (previews rejected) |
 
 ## Patterns
 1. **Substitution instead of "I can't"** (BUG-14, 18, 42, 43, 47, 50, 15, 26): when the exact request is not
@@ -1890,7 +1890,19 @@ the asked-for result cannot be reached or needs several retries; **Low** = cosme
 
 ### BUG-62: "yes, please" to chat suggestions swapped one chart
 - Severity: Medium. Suggestions: AOV (number), payment types (pie), "Monthly New Customers" (line over time).
-  Preview: AOV, payment types, and "Customers by State" as a line. **Status: Open.**
+  Preview: AOV, payment types, and "Customers by State" as a line.
+- Cause: the customers table has no sign-up date; the try failed and the model built another chart under another
+  title. Only replies starting "Here is my plan:" were checked against a yes; a numbered offer in a chat answer was not.
+- Fix (agent.py): `offered_items` / `picked` make such an offer the plan for the yes (only the items picked);
+  `off_plan` refuses a chart that is not one of them; `in_plan` takes the same chart in other words ("Payment Types
+  Breakdown" for "Top 5 Payment Types", not "Customers by State" for "Monthly New Customers"); the reply says
+  "Not in this preview from what you said yes to: X (reason)"; `why_not_built` names the table that has a column
+  the chart lacked. Found in the live runs: a chart sent twice was in the preview twice (`already_prepared`);
+  "joins"/"limit" beside the query failed as bad arguments (`lift_query_keys`). Chat rule: suggest only what the
+  tables can show.
+- Live (302, user 4, all previews rejected): (1) "yes, please" → no swap, honest reply; (2) "add 1 and 3" → exactly
+  those two; (3) "yes, please" → 2 built, 1 named with its reason; (4) "yes, please" → all 3 built, one with joins.
+  **Status: Verified.**
 
 ## Limitations (not bugs, but users will hit them)
 - **LIM-01**: cannot answer questions about the numbers on the charts ("which city has the most customers?"),

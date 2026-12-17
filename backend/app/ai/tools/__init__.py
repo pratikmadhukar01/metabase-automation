@@ -5,6 +5,7 @@ Ownership is enforced in every tool: a user can only reach charts on dashboards 
 One file per feature: charts, format, filters, layout, duplicate, sql, query, build.
 """
 
+import inspect
 import logging
 from collections.abc import Callable
 
@@ -98,8 +99,12 @@ def run_tool(ctx: Context, name: str, args: JsonDict | None) -> ToolResult:
     fn = TOOLS.get(name)
     if fn is None:
         return {"error": f"Unknown tool '{name}'."}
+    args = args or {}
+    params = inspect.signature(fn).parameters
+    if "query" in params and any(k in args and k not in params for k in build.QUERY_KEYS):
+        args = build.lift_query_keys(args, tuple(params))  # "joins" beside the query: meant for it
     try:
-        return fn(ctx, **(args or {}))
+        return fn(ctx, **args)
     except (TypeError, ValueError, AttributeError) as e:  # the model sent a wrong type (a name for an id, 5 for a text)
         log.warning("tool %s got bad arguments %s: %r", name, list((args or {}).keys()), e)
         return {"error": f"Bad arguments for {name}: {e}. Check each argument's type and try again."}

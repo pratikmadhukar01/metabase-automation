@@ -719,8 +719,8 @@ def test_a_yes_to_charts_for_named_tabs_also_names_the_tabs(svc, store, mb, alic
         "**For Tab 1 (Customer Insights):**\n1. **Revenue by city**\n"
         "**For Tab 2 (Shipping):**\n1. **Orders by payment**\nShall I add them?",
     )
-    chart = {"table": "orders", "display": "bar", "title": "Orders by city", "tab": "Tab 1",
-             "query": {"metric": "count", "group_by": ["city"]}}  # fmt: skip
+    chart = {"table": "orders", "display": "bar", "title": "Revenue by city", "tab": "Tab 1",
+             "query": {"metric": "sum", "column": "amount", "group_by": ["city"]}}  # fmt: skip
     renames = [{"what": "tab", "name": "Tab 1", "new_name": "Customer Insights"},
                {"what": "tab", "name": "Tab 2", "new_name": "Shipping"}]  # fmt: skip
     res, model = run_agent(svc, store, alice, 4, [
@@ -1175,3 +1175,13 @@ def test_a_chart_the_user_said_yes_to_is_not_a_stand_in_for_a_refused_measure(sv
     ], "yes, please")  # fmt: skip
     assert "formula" in model.results[0][0]["response"]["error"]
     assert res["proposal"] is not None and "Orders by payment mode" in res["reply"]
+
+
+def test_query_parts_written_beside_the_query_are_moved_into_it(svc, mb, alice):
+    """Live (BUG-62 run): "joins" and "limit" next to "query" made the call fail as bad arguments."""
+    out = tools.run_tool(svc.context(alice, [4]), "propose_new_chart", {"dashboard_id": 4, "title": "Top 3 cities by revenue", "display": "bar",
+                   "table": "orders", "query": {"metric": "sum", "column": "amount", "group_by": [{"column": "city"}]},
+                   "limit": 3, "sort": {"by": "metric", "direction": "desc"}})  # fmt: skip
+    assert "error" not in out, out
+    assert tools.build.lift_query_keys({"query": {"limit": 5}, "limit": 3})["query"]["limit"] == 5  # inside wins
+    assert tools.build.lift_query_keys({"title": "x", "query": {}}) == {"title": "x", "query": {}}

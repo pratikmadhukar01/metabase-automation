@@ -1127,10 +1127,25 @@ _FILTER_WORD = re.compile(r"\bfilters?\b", re.I)
 SPLIT_DISPLAYS = ("pie", "bar", "row", "line", "area", "combo", "funnel", "waterfall")
 
 
+QUERY_KEYS = ("metric", "column", "formula", "label", "group_by", "filters", "sort", "limit", "joins", "more")
+
+
+def lift_query_keys(args: JsonDict, keep: tuple[str, ...] = ()) -> JsonDict:
+    """Parts of a query written next to it ("joins", "limit" beside "query") are moved into it: the model meant
+    them for the query. One already inside the query wins; `keep` are the tool's own arguments of that name."""
+    loose = {k: args[k] for k in QUERY_KEYS if k in args and k not in keep}
+    if not loose:
+        return args
+    query = args.get("query") if isinstance(args.get("query"), dict) else {}
+    rest = {k: v for k, v in args.items() if k not in loose}
+    return {**rest, "query": {**loose, **query}}
+
+
 def _chart_spec(ctx: Context, dashboard_id: int, item: Any) -> JsonDict | str:
     """A checked {title, display, database_id, table_id, query} or an error text."""
     if not isinstance(item, dict):
         return "Each chart must be an object with title, display, table and query."
+    item = lift_query_keys(item)  # live (BUG-62 run): "joins" and "limit" next to the query, not in it
     query = item.get("query")
     if isinstance(query, dict):  # live: the model put "table" inside the query; it belongs to the chart
         item = dict(item, query={k: v for k, v in query.items() if k not in ("table", "title", "display")})

@@ -205,14 +205,50 @@ _PLAN_SETTING = re.compile(r"^(filters?|tabs?|(dashboard\s+)?(name|title)|layout
 _PLAIN = {"count", "total", "number", "sum", "the", "of", "and", "a", "an", "chart", "filter", "tab", "new", "by"}
 
 
-def plan_items(last_reply: str, said: str) -> list[str]:
-    """Titles of the plan the user is agreeing to now ([] when they are not answering a plan with yes)."""
-    if not last_reply.startswith(PLAN_START) or not agrees(said):
+# a list of charts the assistant offered: "1. **Monthly New Customers**: a line chart ... Would you like me to add any
+# of these?" (BUG-62: after "yes, please" one of them was swapped for another chart without a word)
+_OFFER_ASK = re.compile(
+    r"\b(would you like|shall i|should i|do you want|want me to|like me to|can i)\b[^?]*"
+    r"\b(add|build|create|make|include|put|set up|draw)\b[^?]*\?",
+    re.I,
+)
+_ORDINALS = {"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4, "fifth": 5,
+             "5th": 5, "sixth": 6, "6th": 6, "last": -1}  # fmt: skip
+_PICKS = re.compile(r"\b(?:#|no\.?\s*|number\s+|option\s+|idea\s+)?(\d)\b|\b(" + "|".join(_ORDINALS) + r")\b", re.I)
+_TAKES = re.compile(r"\b(add|build|make|create|do|go with|take|include|want|like|need)\b", re.I)
+_ALL = re.compile(r"\b(all|every|each|both|everything|any of these|all of them)\b", re.I)
+
+
+def picked(items: list[str], said: str) -> list[str]:
+    """The offered items the user chose: "1 and 3", "the first two", "the payment one"; all when they name none."""
+    if _ALL.search(said):
+        return items
+    first_n = re.search(r"\b(?:first|top)\s+(two|three|four|five|\d)\b", said, re.I)
+    if first_n:
+        n = {"two": 2, "three": 3, "four": 4, "five": 5}.get(first_n.group(1).lower()) or int(first_n.group(1))
+        return items[:n]
+    chosen: list[int] = []
+    for digit, word in _PICKS.findall(said):
+        n = int(digit) if digit else _ORDINALS[word.lower()]
+        n = len(items) if n == -1 else n
+        if 1 <= n <= len(items) and n - 1 not in chosen:
+            chosen.append(n - 1)
+    if not chosen:  # named by its words: "yes, the payment types one"
+        named = _stems(said) - _GENERIC - _LOOKS
+        chosen = [i for i, t in enumerate(items) if named and (_stems(t) - _GENERIC) & named]
+    return [items[i] for i in sorted(chosen)] or items
+
+
+def offered_items(last_reply: str) -> list[str]:
+    """The numbered charts a reply offered to build ([] when it did not end by offering them)."""
+    if not _OFFER_ASK.search(last_reply or ""):
         return []
-    # the plan's lines about the dashboard itself ("Filter: Customer State", "Tabs: ...") are not charts (v3 live:
-    # "Not in this preview from the plan: Filter" while the filter was in it)
+    return _list_titles(last_reply)
+
+
+def _list_titles(text: str) -> list[str]:
     out = []
-    for line in _PLAN_LINE.findall(last_reply):
+    for line in _PLAN_LINE.findall(text):
         line = line.replace("**", "").strip()
         label, colon, rest = line.partition(":")
         if colon and _PLAN_SETTING.match(label.strip()):
@@ -225,6 +261,22 @@ def plan_items(last_reply: str, said: str) -> list[str]:
     return out
 
 
+def plan_items(last_reply: str, said: str) -> list[str]:
+    """Titles of the plan (or the offered charts) the user is agreeing to now; [] when they are not saying yes to
+    one. Only the ones they picked, when they pick ("yes, 1 and 3")."""
+    last_reply = last_reply or ""
+    if not last_reply.startswith(PLAN_START):
+        offered = offered_items(last_reply)
+        if len(offered) < 2 or not (agrees(said) or (_TAKES.search(said) and _PICKS.search(said))):
+            return []
+        return picked(offered, said)
+    if not agrees(said):
+        return []
+    # the plan's lines about the dashboard itself ("Filter: Customer State", "Tabs: ...") are not charts (v3 live:
+    # "Not in this preview from the plan: Filter" while the filter was in it)
+    return _list_titles(last_reply)
+
+
 def _words(text: str) -> set[str]:
     return {w for w in re.findall(r"[a-z0-9]+", text.lower()) if w not in _PLAIN}
 
@@ -234,7 +286,17 @@ def in_plan(title: str, plan: list[str], said: str) -> bool:
     mine = _words(title)
     if not mine:
         return True
-    return any(mine <= _words(t) or _words(t) <= mine for t in plan if _words(t)) or mine <= _words(said)
+    return (
+        any(mine <= _words(t) or _words(t) <= mine or _all_of(title, t) for t in plan if _words(t))
+        or mine <= _words(said)
+    )  # "Payment Types Breakdown" is the offered "Top 5 Payment Types"
+
+
+def _all_of(title: str, item: str) -> bool:
+    """The title has every word of the item, numbers aside ("Payment Types Breakdown" for "Top 5 Payment Types",
+    "New Customers by Month" for "Monthly New Customers"; not "Customers by State")."""
+    want = {w for w in _stems(item) - _GENERIC if not w.isdigit()}
+    return bool(want) and want <= _stems(title)
 
 
 def off_plan(call: str, args: JsonDict, plan: list[str], said: str) -> str | None:
@@ -248,9 +310,9 @@ def off_plan(call: str, args: JsonDict, plan: list[str], said: str) -> str | Non
     if not extra:
         return None
     return (
-        f"The user said yes to the plan ({'; '.join(plan)}). \"{extra[0]}\" is not in it. Build exactly the plan. "
-        "If an item of the plan cannot be built, do not swap in another chart: tell the user which one and why, "
-        "and offer something close."
+        f"The user said yes to these charts: {'; '.join(plan)}. \"{extra[0]}\" is not one of them. Build exactly "
+        "these. If one cannot be built as described (a column it needs is not in the data), do not swap in another "
+        "chart: build the others and tell the user which one is missing and why, and offer something close."
     )
 
 
@@ -612,6 +674,49 @@ def names_left_out(offered: dict[str, str], prepared: list[JsonDict]) -> dict[st
     return {tab: name for tab, name in offered.items() if name.lower() not in given}
 
 
+_UNKNOWN_COLUMN = re.compile(r"Unknown column '([^']+)'")
+
+
+def already_prepared(call: str, args: JsonDict, prepared: list[JsonDict]) -> bool:
+    """The same tool with the same arguments is already in this preview (the explanation aside)."""
+    def same(a: JsonDict) -> JsonDict:
+        return {k: v for k, v in (a or {}).items() if k not in ("explain", "reason")}
+
+    return any(p.get("tool") == call and same(p.get("args") or {}) == same(args) for p in prepared)
+
+
+def why_not_built(item: str, steps: list[JsonDict], table_with: Any = None) -> str:
+    """Why a chart the user said yes to is not in the preview, from the last failed try at it ("" when unknown).
+    `table_with(column)` names another table that has the column: then the data has it, the chart needs that table
+    too (live: "the data has no order status column" while orders has it)."""
+    for s in reversed(steps):
+        title = str((s.get("args") or {}).get("title") or "")
+        if s.get("error") and title and in_plan(title, [item], ""):
+            col = _UNKNOWN_COLUMN.search(str(s["error"]))
+            if col:
+                raw = re.split(r"→|\.", col.group(1))[-1].strip()  # "category_names → x" is x
+                name = raw.replace("_", " ")
+                other = table_with(raw) if table_with else None
+                if other:
+                    return f"{name} is in the {other} table; ask me to add it from there"
+                return f"the data has no {name} column"
+            return "it could not be built from this data"
+    return ""
+
+
+def table_with(ctx: Any, dashboard_id: int, column: str) -> str | None:
+    """A table this dashboard can use that has the column (by its name, or its words: "order status")."""
+    want = re.sub(r"[^a-z0-9]", "", column.lower())
+    try:
+        for db in tables.dashboard_databases(ctx, dashboard_id):
+            for t in tables.tables_in(ctx, db):
+                if any(re.sub(r"[^a-z0-9]", "", str(f.get("name", "")).lower()) == want for f in t.get("fields") or []):
+                    return str(t.get("table") or t.get("name"))
+    except (m.MetabaseError, KeyError, TypeError, AttributeError):
+        return None
+    return None
+
+
 def missing_from_plan(plan: list[str], prepared: list[JsonDict]) -> list[str]:
     """Plan items that nothing in the preview matches (said in the reply, never left out silently)."""
     names = [
@@ -782,8 +887,10 @@ class Agent:
             )
             extra = without_claims(scrub_reply(text, charts)) if text else ""  # BUG-08: said once, by the app
             missing = missing_from_plan(plan, prepared)
-            if missing:  # never left out silently: say which planned charts are not in this preview
-                extra = f"{extra} Not in this preview from the plan: {'; '.join(missing)}.".strip()
+            if missing:  # never left out silently: say which planned charts are not in this preview, and why
+                why = [f"{t} ({r})" if (r := why_not_built(t, steps, partial(table_with, ctx, dashboard_id))) else t
+                       for t in missing]  # fmt: skip
+                extra = f"{extra} Not in this preview from what you said yes to: {'; '.join(why)}.".strip()
             names = [str(x) for q in prepared for x in (q.get("new_title"), (q.get("args") or {}).get("new_title"),
                      *(c.get("title") for c in (q.get("args") or {}).get("charts") or [] if isinstance(c, dict)))]  # fmt: skip
             not_built = [i for i in listed if not any(matches_item(n, [i]) for n in names if n and n != "None")]
@@ -899,7 +1006,12 @@ class Agent:
                         tracing.failed(ts, str(response["error"]))
                 if call["name"] not in PROPOSERS:
                     read_ids.add(args.get("chart_id") or call["name"])  # what Gemini asked to look at
-                if call["name"] in PROPOSERS and "error" not in response:
+                if call["name"] in PROPOSERS and "error" not in response and already_prepared(call["name"], args, prepared):
+                    response = {  # live (BUG-62 run): resent after another call failed, it was in the preview twice
+                        "status": "prepared",
+                        "note": "This exact change is already prepared; it is not added twice. Nothing has changed yet.",
+                    }
+                elif call["name"] in PROPOSERS and "error" not in response:
                     item = ctx.proposals[response["proposal_id"]]
                     item.update(tool=call["name"], args=args)
                     prepared.append(item)

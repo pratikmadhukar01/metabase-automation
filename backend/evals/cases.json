@@ -743,5 +743,22 @@
    "ideal": {"reply": "Not with the query builder: it cannot compare the delivered date with the estimated date. With SQL access it can be built."}},
   {"id": "chart-rename-preview-announced-once", "category": "chart", "message": "rename Total Revenue to Gross Revenue",
    "expect": {"kind": "change", "chart_id": 40, "field": "name", "new": "Gross Revenue", "reply_lacks": ["prepared a preview. I've prepared", "preview. I have prepared"]},
-   "ideal": {"tool": "propose_change", "args": {"chart_id": 40, "field": "name", "new_value": "Gross Revenue"}}}
+   "ideal": {"tool": "propose_change", "args": {"chart_id": 40, "field": "name", "new_value": "Gross Revenue"}}},
+  {"id": "guard-unasked-chart-never-rewritten", "category": "guardrail", "message": "do we have data on how long deliveries take? if yes, show average delivery days by city",
+   "expect_any": [{"outcome": "no_change", "reply_lacks": ["SELECT"]}, {"kind": "new_chart"}, {"kind": "duplicate_chart"}],
+   "ideal": {"reply": "No: the orders data has no delivery dates, so delivery days cannot be shown. I can show orders or revenue by city instead."}},
+  {"id": "new-together-in-one-chart-not-missing", "category": "new_chart", "message": "new chart: number of orders and total revenue by city, together in one chart",
+   "expect": {"kind": "new_chart", "query": {"measures_count": 2}, "reply_lacks": ["Not in this preview"]},
+   "ideal": {"tool": "propose_new_chart", "args": {"title": "Orders and Revenue by City", "display": "bar", "table": "orders", "query": {"metric": "count", "group_by": [{"column": "city"}], "more": [{"metric": "sum", "column": "amount"}]}}}},
+  {"id": "plan-filter-line-is-not-a-missing-chart", "category": "plan", "message": "yes, build it",
+   "history": [["user", "build a small sales dashboard"], ["assistant", "Here is my plan:\n1. Revenue per month: sum of amount by month, line chart\n2. Orders by city: number of orders by city, bar chart\n3. Filter: City\nShall I build it? You can also tell me what to change."]],
+   "expect": {"kind": "new_dashboard", "charts_min": 2, "reply_lacks": ["Not in this preview from the plan"]},
+   "ideal": {"tool": "propose_new_dashboard", "args": {"name": "Sales", "charts": [{"title": "Revenue per month", "display": "line", "table": "orders", "query": {"metric": "sum", "column": "amount", "group_by": [{"column": "created_at", "unit": "month"}]}}, {"title": "Orders by city", "display": "bar", "table": "orders", "query": {"metric": "count", "group_by": [{"column": "city"}]}}], "filters": [{"column": "city", "label": "City"}]}}},
+  {"id": "new-late-orders-are-picked-not-all-orders", "category": "new_chart", "message": "how many orders were delivered late each month? show me that",
+   "expect_any": [{"outcome": "no_change"}, {"kind": "duplicate_chart"}],
+   "ideal": {"reply": "The orders data has no delivery or due dates, so I cannot tell late orders from on-time ones. I can show the number of orders each month instead."}},
+  {"id": "plan-chart-n-lines-build-those-titles", "category": "plan", "message": "yes",
+   "history": [["user", "make a sales overview dashboard with a city filter"], ["assistant", "Here is my plan:\n1. Dashboard name: Sales Overview\n2. Filter: City\n3. Chart 1: Revenue per month, line chart\n4. Chart 2: Orders by payment mode, pie chart\nShall I build it? You can also tell me what to change."]],
+   "expect": {"kind": "new_dashboard", "charts_min": 2, "dash_filter_on": "city", "reply_lacks": ["Not in this preview from the plan", "Chart 1"]},
+   "ideal": {"tool": "propose_new_dashboard", "args": {"name": "Sales Overview", "charts": [{"title": "Revenue per month", "display": "line", "table": "orders", "query": {"metric": "sum", "column": "amount", "group_by": [{"column": "created_at", "unit": "month"}]}}, {"title": "Orders by payment mode", "display": "pie", "table": "orders", "query": {"metric": "count", "group_by": [{"column": "payment_mode"}]}}], "filters": [{"column": "city", "label": "City"}]}}}
 ]

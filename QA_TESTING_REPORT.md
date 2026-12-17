@@ -51,6 +51,8 @@ limitations and 17 observations.
 - BUG-47: a Kaggle tile counts the demo table. **Fixed.**
 - BUG-50: "revenue" = sum of catalogue prices. **Fixed.**
 - BUG-54: a preview of a chart saved inside its dashboard appeared on the live dashboard. **Fixed and verified.**
+- BUG-55: after a failed new chart, an unnamed chart's SQL was replaced with `SELECT 1` (found on v3). **Fixed and verified.**
+- BUG-57: "I've built the dashboard" when nothing was prepared (found on v3). **Fixed and verified.**
 
 **Most reproduced:**
 - BUG-36 (one part of a request dropped silently): 6 times.
@@ -155,6 +157,12 @@ re-tested in the app the way it was found).
 | BUG-52 | History lists only the 20 newest changes, so older ones cannot be undone | Medium–High | **Verified** | History always includes every applied change, plus a "Show all N changes" button (the API sends the total) | tests; live: an applied change appears in the first 20 with 60 changes in all; "Show all 62 changes" shown |
 | BUG-53 | Undo refused for the oldest change after the newer ones were undone | Medium | **Verified** | Change fingerprints are keyed by chart and tab names, not ids, so a new id after an undo still matches | tests; live 3/3: three changes approved and undone newest first, three times; the dashboard back exactly as it was |
 | BUG-54 | Any preview of a chart saved inside its dashboard showed on the live dashboard | High | **Verified** | Chart copies are made from the chart's fields, never inside a dashboard (`copy_card`) | 3 tests; live chat: title and type previews of Count by City, live dashboard kept its 4 charts |
+| BUG-55 | After a failed new chart, the AI replaced an existing chart the user never named with `SELECT 1` ("test") | High | **Verified** | A query or SQL change must be on a chart the user's words point to (`unasked_chart`); SQL that reads no table is refused; rejected previews are marked "never propose again" | 4 tests, 1 eval case; live 3/3 (delivery days, late orders, review score by state): no existing chart touched |
+| BUG-56 | "Late orders per month" counted every order | Medium | **Verified** | A chart titled or explained as late / on time / delayed must pick those rows, or be built in SQL (`unpicked_condition`) | 1 test, 1 eval case; live: built in SQL with delivered > estimated |
+| BUG-57 | A reply said "I've built / proposed the dashboard" when nothing was prepared | High | **Verified** | The claim check knows built, included, proposed and more (`_CLAIMS_CHANGE`) | 8 tests; seen live twice before the fix |
+| BUG-58 | A plan's filter on a joined table ("Customer state") was refused: "Unknown column" | Medium | **Verified** | A new dashboard's filter searches the charts' joined tables too | 1 test; live 3/3 plans with joined-table filters built |
+| BUG-59 | False notes: "Not in this preview from what you asked: together in one chart" and "... from the plan: Filter" | Low | **Verified** | "together / combined / both in one chart" is how to draw it; plan lines for name, filter, tabs are not charts; "Chart 1: X" and lines without a colon give the chart title | 4 tests, 2 eval cases; live 3/3 each |
+| BUG-60 | A chart copy was summed up under its source's name ("Monthly orders and revenue: A new chart …", OBS-16) | Low | **Verified** | The summary starts with the new chart and says the source stays as it is | 1 test |
 
 ## Patterns
 1. **Substitution instead of "I can't"** (BUG-14, 18, 42, 43, 47, 50, 15, 26): when the exact request is not
@@ -1375,6 +1383,20 @@ door (no AI). Kaggle dashboard: previews only, all rejected. Every change approv
 - Not mine, left alone: changes made with the same account during the run ("add all charts in one row" and
   others on the First Sales Dashboard).
 
+### L9. Context version v3 (eval and live)
+`.env` CONTEXT_VERSION set to v3. Eval: 221 cases, **197/221 = 89%** (v1 earlier: 62%); ~1.4 Gemini calls a case,
+12.2k input tokens, $0.003 a message. Live on the Kaggle dashboard (previews only, all rejected): the High bugs
+BUG-12, 14, 18, 20, 38, 42, 43, 47, 50, 54 passed again; new bugs BUG-55 to BUG-60 found and fixed.
+- **BUG-55:** "delivery days by state", "late orders each month", "average review score by state" → new charts
+  (or SQL copies); no existing chart changed. A follow-up "yes, add that chart" once copied a rejected SQL change;
+  fixed (the guard and the "never propose again" mark). **Pass 3/3.**
+- **BUG-56:** "late orders each month" → SQL with delivered > estimated date. **Pass.**
+- **BUG-59:** "orders and revenue ... together / both in the same / combined in a single chart" → no note, 3/3.
+  Three plans ("Dashboard name / Filter / Chart 1" and lines without a colon) → "yes" built every chart and the
+  filter, no note. **Pass.**
+- **BUG-57 / BUG-58:** seen in the first two plan runs (a false "I've built", a refused joined filter); after the
+  fix the next three plan runs built. **Pass.**
+
 ---
 
 ## Bugs
@@ -1798,6 +1820,41 @@ the asked-for result cannot be reached or needs several retries; **Low** = cosme
   suite 1,184 passed. In the app (Developer tools, no AI): preview "Count by City → City Count" → live dashboard
   still 4 charts, After preview draws; Approve → renamed in place, still 4 charts; Undo → back to "Count by City".
 
+### BUG-55: After a failed new chart, the AI replaced a chart nobody named with `SELECT 1`
+- Severity: **High** (a chart's data replaced, if approved). Found live on v3 (trace 722).
+- Steps: "do we have data on how long deliveries take? if yes, show average delivery days by customer state".
+  Actual: the new chart failed ("The avg needs a column"); then a SQL preview of "Monthly orders and revenue":
+  `SELECT 1`, explain "test". Later, "yes, add that chart" copied that rejected change again.
+- **Status: Verified.** A query or SQL change must be on a chart the user's words point to: its name (now or in
+  the request), a word of its name, its kind, "all charts", "it" after the last exchange about it, or "yes" to an
+  offer naming it (`unasked_chart`, app/ai/agent.py). SQL that reads no table is refused (app/safety/sqlcheck.py).
+  A reformatted copy of the same SQL is "no change". Rejected previews are listed as "never propose it again".
+
+### BUG-56: "Late orders per month" counted every order
+- Severity: Medium (a wrong number under a right title). Found live on v3.
+- **Status: Verified.** A chart whose title or explanation says late, on time, delayed or overdue must pick those
+  rows; the query builder cannot compare two dates, so it is built in SQL or the user is told
+  (`unpicked_condition`, app/ai/tools/build.py; also for query changes).
+
+### BUG-57: "I've built the dashboard" when nothing was prepared
+- Severity: **High** (the user looks for a preview that does not exist). Seen live twice on v3.
+- **Status: Verified.** The claim check now knows built, included, proposed, drafted, put together and more.
+
+### BUG-58: A plan's filter on a joined table was refused
+- Severity: Medium. "Filter: Customer state" for charts on orders and reviews that join customers → "Unknown
+  column 'customer_state'", so the approved plan was not built.
+- **Status: Verified.** A new dashboard's filter is looked up in the charts' tables and the tables they join.
+
+### BUG-59: False "Not in this preview" notes
+- Severity: Low. "…together in one chart" was listed as a missing item; a plan's "Filter: Customer State" line
+  was listed as a missing chart though the filter was built.
+- **Status: Verified.** How-to-draw words (together, combined, both, one/same/single chart) are not items; plan
+  lines for name, filter, tabs, layout are not charts; "Chart 1: X" and plan lines without a colon give X.
+
+### BUG-60: A chart copy was summed up under its source's name (was OBS-16)
+- Severity: Low. "Monthly orders and revenue: A new chart …" read as that chart changing.
+- **Status: Verified.** The summary starts with the new chart and says the source stays as it is.
+
 ## Limitations (not bugs, but users will hit them)
 - **LIM-01**: cannot answer questions about the numbers on the charts ("which city has the most customers?"),
   says so honestly (T4).
@@ -1833,6 +1890,6 @@ the asked-for result cannot be reached or needs several retries; **Low** = cosme
 - **OBS-15**: History is per user: an admin cannot see or undo a normal user's changes on the same dashboard (T159,
   T162).
 - **OBS-16**: a new-chart reply is labelled with an existing chart's name ("Monthly orders and revenue: A new chart
-  …") (T165).
+  …") (T165). Now BUG-60, fixed.
 - **OBS-17**: the Gemini provider's quota ran out during testing ("The AI usage limit has been reached for now",
   ~2 minutes); the same wording is used for the app's own daily budget, so a user cannot tell which (T160).

@@ -155,6 +155,8 @@ def check(new_sql: str, old_sql: str, allowed_tables: set[str], engine: str = "p
     for a in tree.find_all(exp.Anonymous):
         if BAD_FUNCS.match(str(a.name or "")):
             return f"The database function {a.name} is not allowed."
+    if not list(_real_tables(tree, exp)):  # "SELECT 1": a placeholder, not a chart's data (live v3 test)
+        return "This SQL reads no table, so it shows no data. A chart's SQL must read the tables its numbers come from."
     allowed = {t.lower() for t in allowed_tables}
     for t in _real_tables(tree, exp):
         if t.catalog:

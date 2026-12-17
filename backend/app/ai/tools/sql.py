@@ -103,6 +103,13 @@ def get_schema(ctx: Context, dashboard_id: int, tables: list[Any] | None = None)
     return {"dashboard_id": dashboard_id, **out}
 
 
+def _same_sql(a: str, b: str) -> bool:
+    def norm(x: str) -> str:
+        return re.sub(r"\s+", " ", x).strip().rstrip(";").strip().lower()
+
+    return norm(a) == norm(b)
+
+
 def propose_sql(ctx: Context, chart_id: int, new_sql: str | None, explain: str | None = None) -> ToolResult:
     dashboard_id = ctx.dashboard_of(chart_id)
     if dashboard_id is None:
@@ -112,8 +119,8 @@ def propose_sql(ctx: Context, chart_id: int, new_sql: str | None, explain: str |
     if old is None:
         return {"error": QB_MESSAGE}
     new_sql = (new_sql or "").strip()
-    if new_sql == old.strip():
-        return {"error": "That is the same SQL the chart already has."}
+    if _same_sql(new_sql, old):  # also when only spaces, line breaks or a final ";" differ (v3 live)
+        return {"error": "That is the same SQL the chart already has: it would change nothing."}
     db = database_of(card)
     allowed, err = sql_rules(ctx, db)
     err = (

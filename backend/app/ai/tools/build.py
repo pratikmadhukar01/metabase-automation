@@ -5,6 +5,7 @@ Tables: new charts and dashboards may use every table the user may see in Metaba
 a column of a table the dashboard's charts read (a filter on another table would connect to nothing).
 """
 
+import json
 import re
 import uuid
 from typing import Any
@@ -258,6 +259,25 @@ def missing_measure(ctx: Context, spec: JsonDict, title: str, names: list[str]) 
         f'The user asked for {a} and {b} in one chart, but this builds only one measure. Add the second with "more": '
         '[{"metric": ..., "column": ..., "as": "line"}] (display "combo" draws one as bars and one as a line). If '
         "it cannot be built, do not drop it quietly or keep a title that names it: tell the user which one and why."
+    )
+
+
+# "late", "on time", "delayed": a comparison of two dates (delivered after the estimate). v3 live: "Late Orders per
+# Month" counted every order, while its explanation said "delivered after the estimated delivery date".
+_TIMING = re.compile(r"\b(late|later than|delay(ed|s)?|overdue|on[- ]time|early|ahead of|behind schedule|missed)\b", re.I)
+_TIMING_COLUMN = re.compile(r"late|delay|overdue|on_?time|early", re.I)
+
+
+def unpicked_condition(ctx: Context, dashboard_id: int, table: JsonDict, spec: JsonDict, words: str) -> str | None:
+    """A chart named for late (or on-time) orders must pick them. The query builder cannot compare two columns, so
+    unless a column itself says so (is_late, delay_days), it is built in SQL or the user is told."""
+    found = _TIMING.search(words or "")
+    if not found or _TIMING_COLUMN.search(json.dumps(spec.get("filters") or []) + json.dumps(spec.get("group_by") or [])):
+        return None
+    return (
+        f'The title says "{found.group(0)}", but nothing in this query picks those rows: it would count all of them '
+        "under that name. Telling late from on time compares two dates (for example delivered vs estimated), which "
+        "the query builder cannot do. " + _calculated_way(ctx, dashboard_id, table, "the date comparison")
     )
 
 
@@ -1049,6 +1069,7 @@ def _chart_spec(ctx: Context, dashboard_id: int, item: Any) -> JsonDict | str:
     wrong = (
         top_n_flip(ctx.said, None, spec, title)
         or missing_measure(ctx, spec, title, [str(c.get("name")) for c in ctx.charts_on(dashboard_id).values()])
+        or unpicked_condition(ctx, dashboard_id, t, spec, f"{title} {item.get('explain') or ''}")
         or every_measure_sum(ctx, dashboard_id, t, spec, title)
         or chart_period_error(ctx, spec)
     )
@@ -1075,7 +1096,7 @@ def propose_new_chart(
     if dash is None or dashboard_id is None:
         return {"error": "The user does not have access to that dashboard."}
     spec = _chart_spec(ctx, dashboard_id, {"title": title, "display": display, "table": table, "query": query,
-                                           "stacked": stacked})  # fmt: skip
+                                           "stacked": stacked, "explain": explain})  # fmt: skip
     if isinstance(spec, str):
         return {"error": spec}
     tab = str(tab or "").strip()[:100] or None  # may be a tab added earlier in the same message: checked on preview
@@ -1122,7 +1143,10 @@ def propose_new_dashboard(
     new_filters = []
     for f in filters or []:
         column = f.get("column") if isinstance(f, dict) else f
-        among = [t for s in specs for t in _tables.table_list(ctx, dashboard_id) if t["table_id"] == s["table_id"]]
+        # the charts' tables and the tables they join: a filter on customers.customer_state reaches a chart on
+        # orders that joins customers (v3 live: "Unknown column 'customer_state'" on a plan the user approved)
+        used = {s["table_id"] for s in specs} | {j.get("table_id") for s in specs for j in (s["query"] or {}).get("joins") or []}
+        among = [t for t in _tables.table_list(ctx, dashboard_id) if t["table_id"] in used]
         col = _find_column(ctx, dashboard_id, column, f.get("table") if isinstance(f, dict) else None, among)
         if isinstance(col, str):
             return {"error": col}

@@ -158,3 +158,11 @@ def test_a_reopened_preview_knows_it_was_replaced(svc, mb, alice, bob):
     svc.propose_duplicate_dashboard(alice, 4, "Two")
     assert svc.proposal(alice, first["id"])["status"] == "superseded"
     expect(404, svc.proposal, bob, first["id"])
+
+
+def test_a_copy_is_summed_up_as_the_new_chart_not_a_change_to_its_source():
+    from app.services.service import public
+
+    p = {"id": "x", "kind": "duplicate_chart", "dashboard_id": 1, "chart_id": 41, "field": "duplicate", "status": "pending",
+         "chart_name": "Monthly orders and revenue", "old": "", "new": 'A new chart "Late orders" (line) added at the bottom'}
+    assert public(p)["summary"].startswith('A new chart "Late orders"') and "stays as it is" in public(p)["summary"]

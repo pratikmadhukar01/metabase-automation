@@ -158,7 +158,7 @@ def _arrange_ok(want, got):
         return False
     for k, v in want.items():
         if k == "height_min":
-            ok = got.get("height", 0) >= v
+            ok = (got.get("height") or 0) >= v
         elif k == "tabs":
             ok = sorted(map(_lower, got.get("tabs") or [])) == sorted(map(_lower, v))
         else:
@@ -405,6 +405,7 @@ def main():
     ap.add_argument("--model", default=None)
     ap.add_argument("--context", default=None, help="context version from contexts.py (default: CONTEXT_VERSION or v1)")
     ap.add_argument("--no-phoenix", action="store_true", help="do not trace or upload this run to Phoenix")
+    ap.add_argument("--pace", type=float, default=0, help="seconds between cases (a free-tier key: 15 calls a minute)")
     args = ap.parse_args()
 
     from dotenv import load_dotenv
@@ -437,6 +438,8 @@ def main():
     for case in cases:
         runs = []
         for _ in range(args.repeat):
+            if args.pace and results + runs:
+                time.sleep(args.pace)
             t0 = time.time()
             r = run_with_retry(model, case, version)
             r["started_at"] = round(t0, 3)
@@ -446,7 +449,7 @@ def main():
         passed = sum(r["pass"] for r in runs)
         status = "PASS" if passed == len(runs) else ("FLAKY" if passed else "FAIL")
         print(
-            f"{status:5} {case['id']:<28} {passed}/{len(runs)}  "
+            f"{len(results) + 1:>3} {status:5} {case['id']:<28} {passed}/{len(runs)}  "
             + ("" if status == "PASS" else " | ".join(next(r for r in runs if not r["pass"])["why"])[:300])
         )
         results.append(

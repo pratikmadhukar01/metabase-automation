@@ -1124,3 +1124,32 @@ def test_chart_ids_inside_a_deep_copys_settings_are_not_a_change():
                 "dashcards": [{"dashboard_tab_id": 1, "card": {"name": "X"}, "visualization_settings": vs}]}  # fmt: skip
 
     assert _looks(dash(1193)) == _looks(dash(3301))
+
+
+def test_a_chart_named_for_late_orders_must_pick_them(svc, mb, alice):
+    """v3 live: "Late Orders per Month" counted every order; its explanation said "delivered after the estimate"."""
+    month = {"metric": "count", "group_by": [{"column": "created_at", "unit": "month"}]}
+    said = expect(400, build, svc, alice, "propose_new_chart", title="Late Orders per Month", display="line",
+                  table="orders", query=month)  # fmt: skip
+    assert 'says "Late"' in said and "compares two dates" in said
+    said = expect(400, build, svc, alice, "propose_new_chart", title="Orders per Month", display="line", table="orders",
+                  query=month, explain="orders delivered after the estimated date, delayed ones")  # fmt: skip
+    assert "delayed" in said
+    assert build(svc, alice, "propose_new_chart", title="Orders per Month", display="line", table="orders", query=month)
+
+
+def test_a_new_dashboard_filter_can_be_on_a_joined_table(svc, store, shop, alice):
+    """v3 live: plan "Filter: Customer state" on charts of orders and reviews that join customers was refused with
+    "Unknown column 'customer_state'"."""
+    shop.metadata["tables"][-1]["fields"].append({"id": 81, "name": "segment", "base_type": "type/Text"})
+    q = {"metric": "count", "group_by": ["customers.segment"],
+         "joins": [{"table": "customers", "left": "customer_id", "right": "id"}]}  # fmt: skip
+    res, model = run_agent(svc, store, alice, 4, [
+        Turn(calls=[{"name": "propose_new_dashboard", "args": {
+            "name": "Segments", "charts": [{"title": "Orders by segment", "display": "bar", "table": "orders", "query": q}],
+            "filters": [{"column": "segment", "label": "Segment"}]}}]),
+        Turn(text="ok"),
+    ], "new dashboard: orders by segment, with a segment filter")  # fmt: skip
+    assert res["proposal"] is not None, model.results
+    dash = shop.dashboards[res["proposal"]["draft_id"]]
+    assert dash["parameters"] and dash["dashcards"][0]["parameter_mappings"]

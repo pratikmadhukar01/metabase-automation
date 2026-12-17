@@ -132,6 +132,10 @@ def _public_one(p: Proposal) -> JsonDict:
         "summary": (
             f'{p.get("chart_name")}: {p.get("explain") or "the SQL query changes"}'
             if p.get("kind") == "sql"
+            # a copy leaves its source as it is: "Monthly orders and revenue: A new chart ..." read as that chart
+            # changing (v3 live)
+            else f'{p["new"]} (based on "{p.get("chart_name")}", which stays as it is)'
+            if p.get("kind") == "duplicate_chart" and p.get("chart_name")
             else (
                 f'{p.get("chart_name")}: {p["new"]}'
                 if p.get("kind") in ("duplicate_chart", "duplicate_dashboard", "query", "new_chart", "new_dashboard")

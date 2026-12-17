@@ -6,7 +6,7 @@ Gemini never sees or writes Metabase's own query format; app/integrations/mbql.p
 import uuid
 
 from app.ai.tools import tables as _tables
-from app.ai.tools.build import chart_period_error, every_measure_sum, missing_measure, top_n_flip
+from app.ai.tools.build import chart_period_error, every_measure_sum, missing_measure, top_n_flip, unpicked_condition
 from app.ai.tools.context import Context, asks_bar_stack, mentioned
 from app.changes import query as query_changes
 from app.changes.query import table_fields
@@ -83,6 +83,7 @@ def propose_query(ctx: Context, chart_id: int, query: dict | None, explain: str 
         top_n_flip(ctx.said, old, new, name)
         or missing_measure(ctx, new, "", [str(c.get("name")) for c in ctx.charts_on(dashboard_id).values()])
         or (every_measure_sum(ctx, dashboard_id, base, new, name) if base else None)
+        or (unpicked_condition(ctx, dashboard_id, base, new, explain or "") if base else None)
         or chart_period_error(ctx, new)
     )
     if wrong:

@@ -313,7 +313,7 @@ V2_DECLARATIONS = _v2_declarations()
 STATUS_TEXT = {
     "pending": "WAITING for the user's Approve/Reject",
     "applied": "APPROVED and live (can be undone)",
-    "rejected": "REJECTED by the user",
+    "rejected": "REJECTED by the user (not on the dashboard; never propose it again unless they ask)",
     "undone": "APPROVED, then UNDONE",
     "superseded": "replaced by a newer request",
     "expired": "not decided in time (dropped)",
@@ -495,7 +495,11 @@ def _recent_changes(service: Service, user_id: int, dashboard_id: int) -> str:
     from app.services.service import public
 
     lines = []
-    for p in service.store.history(user_id, dashboard_id, V2_CHANGES):
+    # previews that were dropped unseen are left out, and a rejected one says not to redo it (v3 live: "Monthly
+    # orders and revenue: test -> rejected" came back twice as a new SQL change nobody asked for)
+    kept = [p for p in service.store.history(user_id, dashboard_id, 20)
+            if p.get("status") not in ("superseded", "expired", "stale")]  # fmt: skip
+    for p in kept[:V2_CHANGES]:
         status = f"{STATUS_TEXT.get(p['status'], p['status'])}, {_ago(p.get('decided_at') or p.get('created_at') or time.time())}"
         if p.get("kind") == "bundle" and p.get("items"):  # each part with its exact old value (BUG-48: "undo only
             lines.append(f"- {len(p['items'])} changes in one -> {status}:")  # the rename" needs the old title)

@@ -451,3 +451,90 @@ def test_no_yes_before_a_cannot_and_no_sql_to_a_business_user(svc, store, mb, al
     res, model = run_agent(svc, store, alice, 4, [Turn(text=jargon), Turn(text=plain)], said)
     assert res["reply"] == "Not quite: the builder cannot compare two dates, so late orders cannot be counted yet."
     assert any("plain business words" in str(x) for x in model.results)
+
+
+def test_a_chart_the_user_did_not_ask_about_is_never_rewritten(svc, store, mb, alice):
+    """v3 live: "do we have delivery data? show average delivery days by state" → after a failed new chart, the AI
+    replaced "Monthly orders and revenue" with SELECT 1 ("test")."""
+    said = "do we have data on how long deliveries take? if yes, show average delivery days by customer state"
+    script = [Turn(calls=[{"name": "propose_sql", "args": {"chart_id": 41, "new_sql": "SELECT city FROM orders",
+                                                             "explain": "test"}}]),
+              Turn(text="That needs a new chart, which I could not build here. Shall I try another way?")]  # fmt: skip
+    res, model = run_agent(svc, store, alice, 4, script, said)
+    assert res["proposal"] is None
+    assert any("did not ask to change" in str(x) for x in model.results)
+
+
+def test_which_words_point_to_a_chart():
+    from types import SimpleNamespace as NS
+
+    charts = [{"id": 1, "name": "Monthly orders and revenue", "display": "line"}, {"id": 2, "name": "Sales mix", "display": "pie"}]
+    ctx = NS(earlier="", thread="", last_reply="", last_ask="")
+    ok = lambda said, cid=1, **kw: A.unasked_chart(NS(**{**vars(ctx), **kw}), cid, said, charts) is None  # noqa: E731
+    assert ok("in Monthly orders and revenue, only show 2017")
+    assert ok("show only 2017 in the orders chart")  # a word of its name
+    assert ok("make the pie show only UPI", 2)  # its kind
+    assert ok("only 2017 on all charts")
+    assert ok("now make it 2018", last_ask="in Monthly orders and revenue, only show 2017")
+    assert not ok("yes, add that chart", earlier="user: in Monthly orders and revenue, only show 2017",
+                  last_reply="Shall I add a bar chart of average delivery days by state?")  # live: twice
+    assert ok("yes", last_reply="Shall I show only 2017 in Monthly orders and revenue?")
+    assert not ok("show average delivery days by customer state", earlier="Monthly orders and revenue was changed")
+    assert not ok("make it 2018", earlier="user: change Sales mix")
+
+
+def test_sql_that_reads_no_table_is_refused():
+    from app.safety import sqlcheck
+
+    assert "reads no table" in sqlcheck.check("SELECT 1", "SELECT 2 FROM t", {"t"})
+    assert sqlcheck.check("SELECT count(*) FROM t", "SELECT 2 FROM t", {"t"}) is None
+
+
+def test_how_to_draw_it_and_plan_settings_are_not_missing_items():
+    """v3 live: "Not in this preview from what you asked: together in one chart" and "... from the plan: Filter"."""
+    assert A.listed_items("new chart: number of orders and total revenue by customer state, together in one chart") == []
+    plan = "Here is my plan:\n1. Total Revenue: sum\n2. Orders by State: count\n3. Filter: Customer State\nShall I build it?"
+    assert A.plan_items(plan, "yes, build it") == ["Total Revenue", "Orders by State"]
+
+
+def test_a_rejected_preview_is_shown_as_not_to_be_redone(svc, store, mb, alice):
+    """v3 live: "Monthly orders and revenue: test -> rejected" in the recent changes was copied as a new change."""
+    from app.ai import contexts
+
+    p = svc.propose(alice, 4, 41, "name", "Trend", "test")
+    svc.reject(alice, p["id"])
+    assert "never propose it again" in contexts.recent_changes(svc, alice, 4)
+
+
+def test_the_same_sql_reformatted_is_no_change():
+    from app.ai.tools.sql import _same_sql
+
+    assert _same_sql("SELECT a,\n  b FROM t\nGROUP BY 1;", "select a, b from t group by 1")
+    assert not _same_sql("SELECT a FROM t", "SELECT b FROM t")
+
+
+def test_plan_lines_named_chart_1_give_the_chart_title():
+    """v3 live plan: "1. Dashboard name: ...  2. Filter: ...  3. Chart 1: Order status breakdown, pie chart"."""
+    plan = ("Here is my plan:\n1. Dashboard name: Delivery Performance\n2. Filter: Customer state (on orders)\n"
+            "3. Chart 1: Order delivery status breakdown, pie chart\n4. **Chart 2:** Freight value by category - bars\n"
+            "Shall I build it?")
+    assert A.plan_items(plan, "yes") == ["Order delivery status breakdown", "Freight value by category"]
+
+
+@pytest.mark.parametrize("text, claims", [
+    ("I've built the new 'Delivery Performance' dashboard with the customer state filter.", True),
+    ("For the third chart I've included an order count by state instead.", True),
+    ("I built it for you.", True),
+    ("The chart is now live.", True),
+    ("I've proposed the new 'Customer Satisfaction' dashboard, all filtered by customer state!", True),
+    ("I can build a chart of order counts by state instead. Shall I?", False),
+    ("Delivery days cannot be calculated: the dates are not numbers. I could show order status instead.", False),
+])  # fmt: skip
+def test_a_reply_claiming_work_that_was_not_done_is_caught(text, claims):
+    assert bool(A._CLAIMS_CHANGE.search(text)) is claims
+
+
+def test_plan_lines_without_a_colon_are_read_too():
+    plan = ("Here is my plan:\n1. Dashboard name: Customer Satisfaction\n2. Filter: Customer state\n"
+            "3. Review scores breakdown (Count by review score), bar chart\n4. **Top 10 cities** - bars\nShall I build it?")
+    assert A.plan_items(plan, "yes") == ["Review scores breakdown", "Top 10 cities"]

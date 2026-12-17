@@ -67,11 +67,15 @@ def scrub_reply(text: str | None, charts: list[JsonDict]) -> str:
 
 
 # a reply that says a change is ready or done: only true when a proposal was made (our code writes that message)
+_DONE = (r"(changed|updated|added|applied|set up|made|created|built|included|generated|designed|combined|swapped|"
+         r"replaced|inserted|coloured|colored|moved|renamed|removed|deleted|resized|sorted|filtered|fixed|put|proposed|"
+         r"drafted|put together|assembled|configured|arranged|laid out|organi[sz]ed|prepped)")
 _CLAIMS_CHANGE = re.compile(
     r"(\bI(?:'ve|’ve| have) prepared\b|\bprepared (a|an|the|your)\b|\b(look at|check|see|review|open) the preview\b|"
     r"\bthe preview (is|shows|has)\b|preview (is )?ready|approve or reject|compare before and after|"
-    r"\bI(?:'ve|’ve| have) (changed|updated|added|applied|set|made|created|coloured|colored|moved|renamed|removed)\b|"
-    r"\b(has|have) been (changed|updated|added|applied|set|created|coloured|colored|moved|renamed|removed)\b)",
+    # v3 live: "I've built the new dashboard ... I've included an order count instead" when nothing was prepared
+    rf"\bI(?:'ve|’ve| have)?(?: (?:just|now|already|also|gone ahead and))? {_DONE}\b|"
+    rf"\b(has|have|is|are) (?:now )?been {_DONE}\b|\b(is|are) now (live|ready|on (the|your) dashboard)\b)",
     re.I,
 )
 
@@ -178,7 +182,9 @@ FINAL_NOTE = (
 
 
 # the plan the user just said yes to: "Here is my plan:\n1. Customers by Segment: bar chart ..."
-_PLAN_ITEM = re.compile(r"^\s*\d+[.)]\s*\**([^:\n*]+?)\**\s*:", re.M)
+_PLAN_LINE = re.compile(r"^\s*\d+[.)]\s*(\S.*)$", re.M)
+_CHART_N = re.compile(r"^(chart|graph|visual|tile)\s*#?\d+$", re.I)
+_PLAN_SETTING = re.compile(r"^(filters?|tabs?|(dashboard\s+)?(name|title)|layout|headings?|text|position|order)$", re.I)
 _PLAIN = {"count", "total", "number", "sum", "the", "of", "and", "a", "an", "chart", "filter", "tab", "new", "by"}
 
 
@@ -186,7 +192,20 @@ def plan_items(last_reply: str, said: str) -> list[str]:
     """Titles of the plan the user is agreeing to now ([] when they are not answering a plan with yes)."""
     if not last_reply.startswith(PLAN_START) or not agrees(said):
         return []
-    return [t.strip() for t in _PLAN_ITEM.findall(last_reply) if t.strip()]
+    # the plan's lines about the dashboard itself ("Filter: Customer State", "Tabs: ...") are not charts (v3 live:
+    # "Not in this preview from the plan: Filter" while the filter was in it)
+    out = []
+    for line in _PLAN_LINE.findall(last_reply):
+        line = line.replace("**", "").strip()
+        label, colon, rest = line.partition(":")
+        if colon and _PLAN_SETTING.match(label.strip()):
+            continue
+        if not colon or _CHART_N.match(label.strip()):  # "Chart 1: Order status, pie" / "Review scores (...), bar"
+            label = rest if colon else line
+        label = re.split(r",|\s[-–—]\s|\(", label.strip(), maxsplit=1)[0].strip(" *.")
+        if label:
+            out.append(label)
+    return out
 
 
 def _words(text: str) -> set[str]:
@@ -222,7 +241,9 @@ def off_plan(call: str, args: JsonDict, plan: list[str], said: str) -> str | Non
 _GENERIC = {"order", "count", "numbe", "total", "avera", "sum", "chart", "value", "amoun", "graph", "breakdown"}
 _LOOKS = {"stack", "bars", "bar", "pie", "donut", "line", "lines", "area", "table", "colou", "color", "side", "top",
           "full", "width", "wide", "small", "big", "large", "green", "red", "blue", "orang", "purpl", "yello", "label",
-          "legen", "perce", "shown", "show", "displ", "style", "chart", "graph", "visua", "each", "a", "as", "in", "with"}
+          "legen", "perce", "shown", "show", "displ", "style", "chart", "graph", "visua", "each", "a", "as", "in", "with",
+          # "together in one chart", "combined", "both in the same chart": how to draw it, not another chart (v3 live)
+          "toget", "one", "singl", "same", "combi", "both", "merge", "overl"}
 
 
 def _stems(text: str) -> set[str]:
@@ -474,6 +495,39 @@ _CORRECTION = re.compile(
 )
 
 
+DATA_REWRITES = ("propose_sql", "propose_query")  # they replace what an existing chart shows
+_CHART_KIND_WORDS = {"bar": "bar", "line": "line", "area": "area", "pie": "pie", "scalar": "number", "table": "table",
+                     "row": "bar", "combo": "combo", "funnel": "funnel", "progress": "progress", "gauge": "gauge"}  # fmt: skip
+
+
+def unasked_chart(ctx: Any, target: Any, said: str, charts: list[JsonDict]) -> str | None:
+    """What an existing chart shows is only rewritten when the user's words point to that chart: its name now or
+    earlier in the chat, a word of its name, its kind ("the pie"), "all charts", or "it" after it was discussed.
+    Live v3 test: asked "do we have delivery data? show average delivery days by state", the AI first failed to build
+    the new chart, then replaced "Monthly orders and revenue" with SELECT 1 ("test")."""
+    chart = next((c for c in charts if str(c.get("id")) == str(target)), None)
+    if chart is None:
+        return None
+    name = str(chart.get("name") or "")
+    kind = _CHART_KIND_WORDS.get(str(chart.get("display") or ""))
+    said_l = said.lower()
+    if (mentioned(name, said) or mentioned(name, ctx.thread or "") or _stems(name) & _stems(said)
+            or (kind and re.search(rf"\b{kind}s?\b", said_l))
+            or re.search(r"\b(all|every|each)\b.{0,20}\b(charts?|graphs?)\b", said_l)):  # fmt: skip
+        return None
+    last_reply, last_ask = getattr(ctx, "last_reply", "") or "", getattr(ctx, "last_ask", "") or ""
+    if (agrees(said) or "?" in last_reply) and (mentioned(name, last_reply) or mentioned(name, last_ask)):
+        return None  # "yes" to an offer naming this chart, or the answer to a question about it
+    if re.search(r"\b(it|its|this|that|those|these|the chart)\b", said_l) and (
+            mentioned(name, last_reply) or mentioned(name, last_ask)):  # fmt: skip
+        return None  # "make it ...": the chart of the last exchange (not any chart named somewhere before)
+    return (
+        f'The user did not ask to change "{name}": nothing in their message points to that chart. Never rewrite a '
+        "chart they did not ask about. For something new use propose_new_chart; if it cannot be built, say why "
+        "and ask."
+    )
+
+
 def off_intent(ctx: Any, call: str, args: JsonDict, said: str, charts: list[JsonDict]) -> str | None:
     """A change of another kind than the one asked for is refused, so nothing is offered in its place.
     BUG-14: "make the chart stacked" became "values on the chart: shown" (and a data rewrite).
@@ -497,6 +551,10 @@ def off_intent(ctx: Any, call: str, args: JsonDict, said: str, charts: list[Json
             "say so and ask."
         )
     target = args.get("chart_id")
+    if call in DATA_REWRITES and target is not None and ctx.said:
+        refused = unasked_chart(ctx, target, said, charts)
+        if refused:
+            return refused
     if ctx.pending_new and target is not None and call != "propose_new_chart" and _CORRECTION.search(said):
         named = [c["name"] for c in charts if mentioned(c["name"], said)]
         if not named:

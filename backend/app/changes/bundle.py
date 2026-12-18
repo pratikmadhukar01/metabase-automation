@@ -16,7 +16,7 @@ import logging
 from collections.abc import Callable
 
 from app.changes import build, duplicate
-from app.changes.drafts import _in_copy, discard_draft, no_backup
+from app.changes.drafts import _in_copy, discard_draft, no_backup, set_focus
 from app.core.types import BackupFn, JsonDict, Proposal
 from app.integrations import metabase as m
 from app.integrations.shapes import clean_dashcards
@@ -148,6 +148,11 @@ def preview_bundle(p: Proposal, refresh: Refresh) -> JsonDict:
     except Exception:
         discard_draft(p)
         raise
+    try:  # only how the preview is shown: never fatal
+        set_focus(p, applied)
+    except m.MetabaseError as e:
+        log.warning("could not find the changed charts of a preview: %s", e)
+        p["focus"] = None
     return {"draft_id": draft["id"]}
 
 

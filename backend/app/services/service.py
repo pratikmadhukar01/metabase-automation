@@ -21,7 +21,7 @@ from app.changes import dashboard as dashboard_changes
 from app.changes import format as format_changes
 from app.changes import query as query_changes
 from app.changes import removals
-from app.changes.drafts import open_on_change
+from app.changes.drafts import open_on_change, set_focus
 from app.core import pricing, tracing
 from app.core.types import JsonDict, Proposal
 from app.db.store import Store
@@ -129,6 +129,7 @@ def _public_one(p: Proposal) -> JsonDict:
         "explain": p.get("explain"),
         "new_sql": p.get("new_sql"),
         "idea_key": p.get("idea_key"),  # the suggestion this change came from
+        "focus": p.get("focus") if p.get("status") == "pending" else None,  # the changed charts, previewed alone
         "summary": (
             f'{p.get("chart_name")}: {p.get("explain") or "the SQL query changes"}'
             if p.get("kind") == "sql"
@@ -463,7 +464,10 @@ class Service:
             m.publish_dashboard(entity_id)
             return m.sign_token("dashboard", entity_id)
         if entity_type == "question":
-            if ("chart", entity_id) not in self.store.pending_drafts(user_id) and not self._ask(
+            if (
+                ("chart", entity_id) not in self.store.pending_drafts(user_id)
+                and entity_id not in self.store.pending_focus(user_id)  # a changed chart of a preview, shown alone
+            ) and not self._ask(
                 lambda: self.access.can_read_card(user_id, entity_id)
             ):
                 raise ServiceError(403, "You do not have access to that chart.")
@@ -830,6 +834,12 @@ class Service:
         except m.MetabaseError as e:
             log.error("preview failed (%s proposal): %s", p.get("kind") or "chart", e)  # full error, for the developer
             raise ServiceError(502, f"Could not build the preview: {e}")
+        try:  # only the changed charts, when few: never fatal (the whole dashboard is shown then)
+            if p.get("kind") != "bundle":
+                set_focus(p)
+        except Exception as e:  # noqa: BLE001
+            log.warning("could not find the changed charts of a preview: %s", e)
+            p["focus"] = None
         try:  # the preview opens on the tab with the change (BUG-10); only how it is shown, so never fatal
             tab = open_on_change(p)
             if tab:

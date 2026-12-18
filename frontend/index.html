@@ -210,8 +210,9 @@
   table.metrics th:first-child, table.metrics td:first-child { text-align: left; }
   table.metrics th { background: var(--subtle); font-weight: 600; color: var(--muted); }
   .review { position: fixed; inset: 0; z-index: 50; background: var(--bg); display: flex; flex-direction: column; }
-  .review-bar { flex: 0 0 56px; display: flex; align-items: center; gap: 12px; padding: 0 16px; background: var(--surface); border-bottom: 1px solid var(--line); }
-  .review-title { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; }
+  .review-bar { flex: 0 0 auto; min-height: 56px; flex-wrap: wrap; row-gap: 6px; display: flex; align-items: center; gap: 12px; padding: 8px 16px; background: var(--surface); border-bottom: 1px solid var(--line); }
+  .review-title { flex: 1; min-width: 110px; display: flex; align-items: center; gap: 10px; }
+  .review-bar > .btn, .review-bar > .seg { flex: none; white-space: nowrap; } .review-bar .seg button { white-space: nowrap; }
   .review-title h2 { margin: 0; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .review-body { flex: 1; min-height: 0; display: flex; }
   .review-side { flex: 0 0 340px; overflow-y: auto; padding: 16px; background: var(--surface); border-right: 1px solid var(--line); }
@@ -244,6 +245,13 @@
   .compare .slot { flex: 1; min-height: 0; position: relative; }
   .compare .slot > * { position: absolute; inset: 0; display: block; overflow: auto; }
   .compare.flip { display: block; position: relative; }
+  .compare .slot > .focus-list { position: absolute; inset: 0; overflow: auto; display: flex; flex-direction: column; gap: 14px; padding: 10px; }
+  .focus-list.one { padding: 0; } .focus-list.one .focus-item, .focus-list.one .focus-slot { flex: 1; height: auto; }
+  .focus-item { display: flex; flex-direction: column; flex: 0 0 auto; }
+  .focus-slot { position: relative; height: 380px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .focus-list.one .focus-slot { border: 0; border-radius: 0; }
+  .focus-slot > metabase-question { position: absolute; inset: 0; display: block; }
+  .focus-slot > .empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--faint); }
   .compare.flip figure { position: absolute; inset: 12px; }
   .compare.flip figure.off { visibility: hidden; pointer-events: none; }   /* kept loaded, so switching is instant */
   @media (max-width: 900px) {
@@ -395,6 +403,7 @@
     <div class="seg" id="seg" hidden role="group" aria-label="Which version to show">
       <button data-v="before">Now</button><button class="on" data-v="after">After change</button>
     </div>
+    <button class="btn quiet" id="wholeBtn" hidden>Whole dashboard</button>
     <button class="btn quiet" id="laterBtn" title="Close and decide later (Esc)">Decide later</button>
     <button class="btn danger" id="rejectBtn">Reject</button>
     <button class="btn approve" id="approveBtn">Approve and apply</button>
@@ -897,10 +906,37 @@ function openReview(p) {
     wb.appendChild(el('b', '', p.removes > 0 ? 'This removes charts from the dashboard' : 'Check the preview before approving')); const ul = el('ul');
     p.warnings.forEach(w => ul.appendChild(el('li', '', w))); wb.appendChild(ul); wb.hidden = false;
   } else wb.hidden = true;
-  state.reviewDash = isDash; fitCompare(true);
-  $('capBefore').textContent = isDash ? 'Now (live dashboard)' : 'Now (live chart)';
-  $('capAfter').textContent = ['duplicate_dashboard', 'new_dashboard'].includes(p.kind) ? 'The new dashboard (preview)' : 'After change (preview)';
-  if (isDash) {
+  state.whole = false; showCompare(p);
+  $('reviewPane').hidden = false;
+  $('approveBtn').disabled = $('rejectBtn').disabled = false; $('approveBtn').title = ''; $('approveBtn').focus();
+  if (p.id) api('GET', `/api/proposals/${p.id}`).then(q => { if (state.pending === p && q.status !== 'pending') outOfDate(p, q.status); }).catch(() => {});
+}
+/* few changed charts: only they are shown (asked: with 20 charts the change had to be found); the whole dashboard
+   one click away. Changes to the dashboard itself, or many charts: the whole dashboard. */
+function showCompare(p) {
+  const isDash = DASH_KINDS.includes(p.kind), focus = isDash && !state.whole && p.focus && p.focus.length ? p.focus : null;
+  $('wholeBtn').hidden = !(isDash && p.focus && p.focus.length);
+  $('wholeBtn').textContent = focus ? 'Whole dashboard' : `Changed chart${p.focus && p.focus.length > 1 ? 's' : ''} only`;
+  $('wholeBtn').title = focus ? 'Show the whole dashboard' : 'Show only what changes';
+  const onlyNew = !!(focus && focus.every(c => !c.before));   // new charts: nothing to compare with, only the After
+  state.reviewDash = (isDash && !focus) || onlyNew; fitCompare(true);
+  if (onlyNew) $('seg').hidden = true;
+  $('capBefore').textContent = focus ? `Now (${focus.length === 1 ? 'the chart' : focus.length + ' charts'})` : isDash ? 'Now (live dashboard)' : 'Now (live chart)';
+  $('capAfter').textContent = focus ? (focus.every(c => !c.before) ? `The new chart${focus.length > 1 ? 's' : ''} (preview)` : 'After change (preview)')
+    : ['duplicate_dashboard', 'new_dashboard'].includes(p.kind) ? 'The new dashboard (preview)' : 'After change (preview)';
+  if (focus) {
+    for (const [holder, side] of [[$('beforeHolder'), 'before'], [$('afterHolder'), 'after']]) {
+      const list = el('div', 'focus-list' + (focus.length === 1 ? ' one' : ''));
+      focus.forEach(c => {
+        const item = el('div', 'focus-item');
+        const slot = el('div', 'focus-slot');
+        if (c[side]) mount(slot, 'metabase-question', 'question-id', c[side], true);
+        else slot.appendChild(el('div', 'empty', 'Not on the dashboard yet'));
+        item.appendChild(slot); list.appendChild(item);
+      });
+      holder.replaceChildren(list);
+    }
+  } else if (isDash) {
     mount($('beforeHolder'), 'metabase-dashboard', 'dashboard-id', p.dashboard_id, false);
     mount($('afterHolder'), 'metabase-dashboard', 'dashboard-id', p.draft_id, false);
   } else {
@@ -908,10 +944,8 @@ function openReview(p) {
     mount($('beforeHolder'), 'metabase-question', 'question-id', p.chart_id, withTitle);
     mount($('afterHolder'), 'metabase-question', 'question-id', p.draft_id, withTitle);
   }
-  $('reviewPane').hidden = false;
-  $('approveBtn').disabled = $('rejectBtn').disabled = false; $('approveBtn').title = ''; $('approveBtn').focus();
-  if (p.id) api('GET', `/api/proposals/${p.id}`).then(q => { if (state.pending === p && q.status !== 'pending') outOfDate(p, q.status); }).catch(() => {});
 }
+$('wholeBtn').onclick = () => { if (state.pending) { state.whole = !state.whole; showCompare(state.pending); } };
 /* a preview reopened after it was replaced, approved or ended: say so, offer no Approve (BUG-29) */
 const ENDED = {superseded: 'it was replaced by a newer change', applied: 'it was already applied', rejected: 'it was rejected',
                expired: 'it expired', undone: 'it was applied and then undone', stale: 'the dashboard changed since'};

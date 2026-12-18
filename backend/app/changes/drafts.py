@@ -98,6 +98,58 @@ def _discard(p: Proposal) -> None:
         log.warning("could not delete preview copies of proposal %s: %s", p.get("id"), err)
 
 
+FOCUS_MAX = 4  # up to this many changed charts preview on their own; more: the whole dashboard
+_NEW_CHART = ("new_chart", "duplicate_chart")
+_CHART_LEVEL = ("chart", "sql", "query", "format")  # changes to one chart itself
+
+
+def _alone_ok(dash: JsonDict, card_id: int) -> bool:
+    """A chart shown on its own looks as it does on the dashboard: nothing set on its dashboard tile (that would not
+    show) and no dashboard filter with a default value on it (the chart alone would show all the data)."""
+    dc = dashcard_for_chart(dash, card_id) or next(
+        (d for d in dash.get("dashcards") or [] if d.get("card_id") == card_id), None
+    )
+    if dc is None:
+        return False
+    if any(v not in (None, "", {}, []) for v in (dc.get("visualization_settings") or {}).values()):
+        return False
+    defaults = {prm.get("id") for prm in dash.get("parameters") or [] if prm.get("default") not in (None, "", [], {})}
+    return not any(pm.get("parameter_id") in defaults for pm in dc.get("parameter_mappings") or [])
+
+
+def set_focus(p: Proposal, applied: list[Proposal] | None = None) -> None:
+    """p["focus"]: the charts a dashboard preview changed, [{name, before, after}] (before None for a new chart), when
+    they are few enough to preview on their own, else None (the whole dashboard). Asked by the user: with 20 charts
+    they scrolled to find the one that changed. Never for changes to the dashboard itself (layout, tabs, filters,
+    headings) or charts that would look different alone."""
+    p["focus"] = None
+    if not p.get("draft_id") or p.get("kind") not in (*_NEW_CHART, "bundle"):
+        return
+    changed: list[JsonDict] = []
+    if p["kind"] in _NEW_CHART:
+        if not p.get("new_card_id"):
+            return
+        changed.append({"name": p.get("new_title") or p.get("chart_name"), "before": None, "after": p["new_card_id"]})
+    else:
+        for item, q in zip(p.get("items") or [], applied or []):
+            kind = q.get("kind") or "chart"
+            if kind in _NEW_CHART and q.get("new_card_id"):
+                changed.append({"name": q.get("new_title") or q.get("chart_name"), "before": None, "after": q["new_card_id"]})
+            elif kind in _CHART_LEVEL and q.get("chart_id") and item.get("chart_id"):
+                if all(c["after"] != q["chart_id"] for c in changed):
+                    changed.append({"name": q.get("chart_name"), "before": item["chart_id"], "after": q["chart_id"]})
+            else:  # the dashboard itself changes: show all of it
+                return
+    if not changed or len(changed) > FOCUS_MAX:
+        return
+    draft = m.get_dashboard(p["draft_id"])
+    live = m.get_dashboard(p["dashboard_id"]) if any(c["before"] for c in changed) else None
+    if all(_alone_ok(draft, c["after"]) and (c["before"] is None or _alone_ok(live, c["before"])) for c in changed):
+        for cid in {i for c in changed for i in (c["before"], c["after"]) if i}:
+            m.publish("card", cid)  # shown on its own: a chart embed (as chart previews do)
+        p["focus"] = changed
+
+
 def _looks(dash: JsonDict) -> list[tuple[str, list[str]]]:
     """Per tab (in order): its name and what its charts look like, to see which tab a preview changed."""
     import json

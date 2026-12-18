@@ -62,6 +62,7 @@ PROPOSAL_FIELDS = (
     "new_tabs",
     "heading",
     "items",
+    "focus",  # the changed charts, previewed on their own (None: the whole dashboard)
     "tab_name",
     "position",
     "layout_args",
@@ -269,6 +270,15 @@ class Store:
                 self._pending(change_proposals.c.user_id == user_id, change_proposals.c.draft_id.is_not(None))
             )
         }
+
+    def pending_focus(self, user_id: int) -> set[int]:
+        """The chart ids a user's pending previews show on their own (the changed charts and their copies)."""
+        rows = self._all(self._pending(change_proposals.c.user_id == user_id, change_proposals.c.draft_id.is_not(None)))
+        out: set[int] = set()
+        for r in rows:
+            for c in (r.details or {}).get("focus") or []:
+                out |= {int(i) for i in (c.get("before"), c.get("after")) if isinstance(i, int)}
+        return out
 
     def pending_drafts(self, user_id: int) -> set[tuple[str, int]]:
         """{(kind, id)} of every draft a user may view: kind is 'chart' (a draft chart) or a dashboard-draft kind."""

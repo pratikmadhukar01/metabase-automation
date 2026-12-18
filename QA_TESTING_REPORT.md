@@ -173,6 +173,7 @@ re-tested in the app the way it was found).
 | BUG-66 | "Suggest how to group these charts into 2 or 3 tabs" lost its plan ("Shall I create these 3 tabs ...?" only); "yes" then made the wrong tabs (rebuilt every chart as a new one, an empty "Overview" first, the plan's order lost, or "the SAME charts" asked again) | High | **Verified** | A plan of tabs is no chart offer (`offered_items`), and a list the check drops is kept; the app's own notes are not what a yes agrees to (`without_app_notes`); "also/too" in the assistant's reply no longer means "keep on both tabs" (`_KEEP_CLEAR`); an existing chart is never rebuilt to move it; the default first-tab name needs no naming; several new tabs are worked out again from which charts go where, in the plan's order, with no empty first tab (`_tabs_as_planned`); the suggest-only refusal no longer mentions offer_charts for tabs | 9 tests, 5 evals; live 3/3 on dashboard 282 |
 | BUG-67 | A new chart went to a new row at the bottom while the dashboard had a free place that fits it (beside "Total Customers" on the first row) | Medium | **Verified** | `free_spot`: a new or copied chart goes into the first empty place it fits (top to bottom, never on another chart), else a new row at the end; "at the top" and "beside X" unchanged; the copy's text no longer says "at the bottom" | 3 tests (no eval: the place is chosen in code, not by the AI); live 3/3 on 523 |
 | FEAT-3 | "+" button: an empty dashboard (optionally with empty tabs), no chat | — | **Verified** | Small form beside the dashboard picker: name, "Add tabs" (2-10 names); POST /api/dashboards/{id}/new-dashboard -> the usual preview / Approve / Undo; next to the open dashboard, or the user's own collection when they may only view it | 6 tests (no AI: no eval); live 3/3 (with tabs, one tab refused, plain) |
+| FEAT-4 | Preview shows only the changed charts when few (with 20 charts the change had to be found by scrolling) | — | **Verified** | `set_focus`: a new or copied chart, or up to 4 charts changed together, preview on their own (Now / After); the whole dashboard for changes to the dashboard itself (layout, tabs, filters, headings), more than 4 charts, or when a chart alone would look different (a filter default on it, settings on its dashboard tile); "Whole dashboard" button to switch; the review bar wraps instead of cutting off Approve | 7 tests (no AI: no eval); live 3/3 on 523 (new chart alone; two charts green side by side; 11 charts -> whole dashboard) |
 
 ## Patterns
 1. **Substitution instead of "I can't"** (BUG-14, 18, 42, 43, 47, 50, 15, 26): when the exact request is not
@@ -1999,6 +2000,15 @@ the asked-for result cannot be reached or needs several retries; **Low** = cosme
 - Built: `propose_empty_dashboard` (service), the route, the form in index.html.
 - Live: "QA Plus Test" with tabs Summary / Details previewed (both tabs, empty); one tab name refused with a clear
   message; "QA Plus Plain" previewed; all rejected and deleted. **Status: Verified.**
+
+### FEAT-4: focused preview
+- Asked by the user: show only what changed when it is one or a few charts; the whole dashboard for wide changes.
+- Built: `set_focus` (app/changes/drafts.py), stored with the proposal (kept after a reload), the charts' embeds
+  allowed and turned on; the page shows them stacked, with a "Whole dashboard" / "Changed charts only" switch.
+- Found live and fixed before commit: the new chart was not enabled for embedding (blank); a CSS rule hid the chart
+  box; the extra button cut off "Approve and apply" in a narrow window (the bar now wraps).
+- Live (523, previews rejected): a new pie chart shown alone; "make Total Revenue and Total Orders green" showed just
+  those two, green after; "all bar and line charts green" (11) showed the whole dashboard. **Status: Verified.**
 
 ## Limitations (not bugs, but users will hit them)
 - **LIM-01**: cannot answer questions about the numbers on the charts ("which city has the most customers?"),

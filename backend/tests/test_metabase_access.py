@@ -249,3 +249,12 @@ def test_the_preferences_list_and_remove_through_the_web(web):
     assert client.delete(f"/api/dashboards/4/preferences/{rid}").status_code == 200
     assert client.get("/api/dashboards/4/preferences").json()["dashboard"] == []
     assert client.get("/api/dashboards/6/preferences").status_code == 403
+
+
+def test_the_plus_button_through_the_web(web):
+    client, main, sales, _ = web
+    client.post("/api/auth/login", json={"email": "alice@example.test", "password": "alice-pw"})
+    r = client.post("/api/dashboards/4/new-dashboard", json={"name": "Review", "tabs": ["A", "B"]})
+    assert r.status_code == 200 and r.json()["kind"] == "new_dashboard" and r.json()["status"] == "pending"
+    assert client.post("/api/dashboards/4/new-dashboard", json={"name": ""}).status_code == 400
+    assert client.post("/api/dashboards/6/new-dashboard", json={"name": "X"}).status_code == 403

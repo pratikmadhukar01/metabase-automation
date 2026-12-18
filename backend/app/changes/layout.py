@@ -352,8 +352,26 @@ def _top_spot(cards: list[JsonDict], sx: int, sy: int) -> tuple[int, int]:
     return start, 0
 
 
+def free_spot(cards: list[JsonDict], sx: int, sy: int) -> tuple[int, int]:
+    """Where a new sx x sy card goes: the first empty place it fits in, top to bottom and left to right (next to a
+    card that leaves room on its row, or in a hole), else a new row at the end. Live: a half-width chart went to a
+    new row at the bottom while the first row had a free half beside "Total Customers"."""
+    bottom = max([c["row"] + c["size_y"] for c in cards], default=0)
+    rows = sorted({0} | {c["row"] for c in cards} | {c["row"] + c["size_y"] for c in cards})
+    cols = sorted({0} | {c["col"] + c["size_x"] for c in cards})
+    for row in rows:
+        if row >= bottom:
+            break
+        for col in cols:
+            box = {"row": row, "col": col, "size_x": sx, "size_y": sy}
+            if col + sx <= GRID and not any(overlaps(box, c) for c in cards):
+                return row, col
+    return bottom, 0
+
+
 def add_dashcard(dashcards: list[JsonDict], card_id: int, like: JsonDict | None = None) -> list[JsonDict]:
-    """The dashboard's cards plus one new card at the bottom (id -1 tells Metabase it is new)."""
+    """The dashboard's cards plus one new card in the first empty place it fits, else at the bottom (id -1 tells
+    Metabase it is new)."""
     cards = clean_dashcards(dashcards)
     tab_id = (like or {}).get("dashboard_tab_id")
     same_tab = [c for c in cards if c.get("dashboard_tab_id") == tab_id] if tab_id is not None else cards
@@ -365,10 +383,7 @@ def add_dashcard(dashcards: list[JsonDict], card_id: int, like: JsonDict | None 
     if (like or {}).get("at_top"):
         row, col = _top_spot(same_tab, sx, sy)
     elif last:
-        top = min(c["row"] for c in last)
-        right = max(c["col"] + c["size_x"] for c in same_tab if c["row"] < top + sy and c["row"] + c["size_y"] > top)
-        if right + sx <= GRID and top + sy == bottom:
-            row, col = top, right
+        row, col = free_spot(same_tab, sx, sy)
     mappings = [
         dict(pm, card_id=card_id) for pm in (like or {}).get("parameter_mappings") or []
     ]  # same filters as the source chart

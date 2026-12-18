@@ -146,6 +146,11 @@ class FeedbackBody(BaseModel):
     action: str  # used | dismissed
 
 
+class NewDashboardBody(BaseModel):
+    name: str = Field(max_length=200)
+    tabs: list[str] = Field(default_factory=list, max_length=20)
+
+
 class KeepBody(BaseModel):
     keep: list[int]  # positions (from 0) of the changes in a group to keep
 
@@ -218,6 +223,12 @@ def make_ideas(dashboard_id: int, user: JsonDict = Depends(current_user)) -> Jso
 def suggestion_feedback(dashboard_id: int, body: FeedbackBody, user: JsonDict = Depends(current_user)) -> JsonDict:
     service.suggestion_feedback(user["id"], dashboard_id, body.key, body.action)
     return {"ok": True}
+
+
+@app.post("/api/dashboards/{dashboard_id}/new-dashboard")
+def new_dashboard(dashboard_id: int, body: NewDashboardBody, user: JsonDict = Depends(current_user)) -> JsonDict:
+    """The "+" button: an empty dashboard (with empty tabs if asked), previewed like any change."""
+    return public(service.propose_empty_dashboard(user["id"], dashboard_id, body.name, body.tabs))
 
 
 @app.get("/api/dashboards/{dashboard_id}/preferences")

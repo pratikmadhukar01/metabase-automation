@@ -540,6 +540,41 @@ class Service:
             raise ServiceError(400, res["error"])
         return self._start_preview(user_id, dashboard_id, ctx.proposals[res["proposal_id"]], request_text)
 
+    def propose_empty_dashboard(self, user_id: int, dashboard_id: int, name: str, tabs: list[str]) -> Proposal:
+        """The "+" button, no AI: an empty dashboard with the tabs asked for (none, or 2 or more names). It goes next to
+        the open dashboard (or into the user's own collection when they may only view that one), is previewed, and
+        becomes theirs on Approve; Undo removes it."""
+        self.require_dashboard(user_id, dashboard_id)
+        name = " ".join(str(name or "").split())[:100]
+        if not name:
+            raise ServiceError(400, "Give the new dashboard a name.")
+        tabs = [" ".join(str(t or "").split())[:40] for t in tabs or []]
+        tabs = [t for t in tabs if t]
+        if len(tabs) == 1:
+            raise ServiceError(400, "Give at least two tab names, or none for a dashboard without tabs.")
+        if len({t.lower() for t in tabs}) != len(tabs):
+            raise ServiceError(400, "Each tab needs a different name.")
+        if len(tabs) > 10:
+            raise ServiceError(400, "At most 10 tabs.")
+        p: Proposal = {
+            "id": uuid.uuid4().hex[:8],
+            "user_id": user_id,
+            "kind": "new_dashboard",
+            "field": "new_dashboard",
+            "chart_id": 0,
+            "dashboard_id": dashboard_id,
+            "chart_name": "New dashboard",
+            "new_title": name,
+            "new_charts": [],
+            "new_tabs": tabs or None,
+            "new_filters": [],
+            "old": "Does not exist yet",
+            "new": f'An empty dashboard "{name}"' + (f". Tabs: {', '.join(tabs)}" if tabs else ""),
+            "warnings": [],
+            "status": "pending",
+        }
+        return self._start_preview(user_id, dashboard_id, p, f"New dashboard: {name}")
+
     def propose_tool(
         self, user_id: int, dashboard_id: int, tool: str, args: JsonDict, request_text: str = ""
     ) -> Proposal:

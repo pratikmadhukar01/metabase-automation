@@ -461,3 +461,28 @@ def test_beside_is_kept_even_when_the_model_sends_it_to_the_top(svc, store, mb, 
     assert p["layout_action"] == "place_beside" and 'Beside "By City", which stays where it is' in p["new"]
     svc.approve(alice, p["id"])
     assert mb.place(4, 43)[:2] == (4, 12) and mb.place(4, 40)[0] == 4 and no_overlap(mb.dashboards[4]["dashcards"])
+
+
+# ---------------------------------------------------------------- a new chart fills an empty place (live, 523)
+def box(r, c, x, y):
+    return {"row": r, "col": c, "size_x": x, "size_y": y}
+
+
+def test_a_new_chart_fills_the_first_empty_place_it_fits():
+    """Live: "Total Customers" alone on the first row (12 free columns): new half-width charts went to the bottom."""
+    cards = [box(0, 0, 12, 6), box(6, 0, 12, 6), box(6, 12, 12, 6), box(12, 0, 12, 6)]
+    assert layout.free_spot(cards, 12, 6) == (0, 12)  # beside Total Customers, not row 18
+    full = [box(0, 0, 12, 6), box(0, 12, 12, 6), box(6, 0, 12, 6)]
+    assert layout.free_spot(full, 12, 6) == (6, 12)  # the last row's free half
+    assert layout.free_spot(full + [box(6, 12, 12, 6)], 12, 6) == (12, 0)  # no room: a new row at the end
+    short = [box(0, 0, 12, 6), box(0, 12, 12, 2), box(6, 0, 24, 6)]  # a 4-row hole under a short chart
+    assert layout.free_spot(short, 12, 6) == (12, 0)  # too small for a 6-row chart: never on top of another
+    assert layout.free_spot(short, 12, 4) == (2, 12)
+    assert layout.free_spot([], 12, 6) == (0, 0)
+
+
+def test_new_chart_on_the_dashboard_goes_into_the_gap(mb):
+    cards = shapes.clean_dashcards(mb.dashboards[4]["dashcards"])  # row 0: 6 + 18 wide; row 4: 12 + 12
+    out = layout.add_dashcard([c for c in cards if c["id"] != 2], 99, like={"size_x": 12, "size_y": 4})
+    new = next(c for c in out if c["id"] == -1)
+    assert (new["row"], new["col"]) == (0, 6) and no_overlap(out)

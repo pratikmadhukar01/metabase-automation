@@ -171,6 +171,8 @@ re-tested in the app the way it was found).
 | BUG-64 | A chip asked for "average review score by product category using products, order_items, and order_reviews" (two unrelated data sets); the AI then offered SQL, and "yes" ended in "cannot be done" | Medium | **Verified** | Saved ideas carry a rules version (ideas made before the checks are made again); a new-chart idea without a checkable query is dropped; a chip asks for exactly the checked chart ("Add a bar chart \"X\": sum of amount by status"); ids of different kinds are called unlinkable with SQL either; a SQL offer is removed when no SQL chart can be made on the dashboard (`sql_base`), and the reply says so | 8 tests (no eval: the fake data has no ids of different kinds); live 3/3 on dashboard 320 |
 | BUG-65 | "Add the recent pie chart on the second row" moved it to row 1; "add it beside Order Count by Status" moved BOTH charts to the top | Medium | **Verified** | New layout steps `place_beside` (the named chart stays where it is; the moved one takes the free columns next to it, or shares its width) and `move_to_row` (the Nth row of charts as a reader sees them); the user's own words ("beside / next to X", "second row", "row 3") decide the step in code, whatever step the model picked | 9 tests, 3 evals; live 3/3 on dashboard 523 |
 | BUG-66 | "Suggest how to group these charts into 2 or 3 tabs" lost its plan ("Shall I create these 3 tabs ...?" only); "yes" then made the wrong tabs (rebuilt every chart as a new one, an empty "Overview" first, the plan's order lost, or "the SAME charts" asked again) | High | **Verified** | A plan of tabs is no chart offer (`offered_items`), and a list the check drops is kept; the app's own notes are not what a yes agrees to (`without_app_notes`); "also/too" in the assistant's reply no longer means "keep on both tabs" (`_KEEP_CLEAR`); an existing chart is never rebuilt to move it; the default first-tab name needs no naming; several new tabs are worked out again from which charts go where, in the plan's order, with no empty first tab (`_tabs_as_planned`); the suggest-only refusal no longer mentions offer_charts for tabs | 9 tests, 5 evals; live 3/3 on dashboard 282 |
+| BUG-67 | A new chart went to a new row at the bottom while the dashboard had a free place that fits it (beside "Total Customers" on the first row) | Medium | **Verified** | `free_spot`: a new or copied chart goes into the first empty place it fits (top to bottom, never on another chart), else a new row at the end; "at the top" and "beside X" unchanged; the copy's text no longer says "at the bottom" | 3 tests (no eval: the place is chosen in code, not by the AI); live 3/3 on 523 |
+| FEAT-3 | "+" button: an empty dashboard (optionally with empty tabs), no chat | — | **Verified** | Small form beside the dashboard picker: name, "Add tabs" (2-10 names); POST /api/dashboards/{id}/new-dashboard -> the usual preview / Approve / Undo; next to the open dashboard, or the user's own collection when they may only view it | 6 tests (no AI: no eval); live 3/3 (with tabs, one tab refused, plain) |
 
 ## Patterns
 1. **Substitution instead of "I can't"** (BUG-14, 18, 42, 43, 47, 50, 15, 26): when the exact request is not
@@ -1983,6 +1985,20 @@ the asked-for result cannot be reached or needs several retries; **Low** = cosme
   one reply, never rebuild a chart.
 - Live (282, previews rejected) 3/3: suggest → the plan in full; "yes please" → one preview with exactly the plan's
   3 tabs in its order, charts moved (none built again, none copied), no empty tab. **Status: Verified.**
+
+### BUG-67: new charts did not fill empty places
+- Reported by the user (523): new half-width charts went to new rows at the bottom while the first row had a free half
+  beside "Total Customers".
+- Cause: a new chart only looked at the last row for room.
+- Fix: `free_spot` (app/changes/layout.py), used for new and copied charts.
+- Live (523, previews rejected): two new charts and one copy each went to row 1 beside "Total Customers".
+  **Status: Verified.**
+
+### FEAT-3: "+" button for a new empty dashboard
+- Asked by the user: make a dashboard by hand (name, optional tabs), then the same preview / approve flow.
+- Built: `propose_empty_dashboard` (service), the route, the form in index.html.
+- Live: "QA Plus Test" with tabs Summary / Details previewed (both tabs, empty); one tab name refused with a clear
+  message; "QA Plus Plain" previewed; all rejected and deleted. **Status: Verified.**
 
 ## Limitations (not bugs, but users will hit them)
 - **LIM-01**: cannot answer questions about the numbers on the charts ("which city has the most customers?"),

@@ -1348,3 +1348,35 @@ def test_a_yes_to_a_tab_plan_moves_unless_it_said_the_same_charts(svc, store, mb
     store.add_message(alice, 4, "assistant", "Shall I show the same charts on a new Avgs tab as well?")
     res, model = run_agent(svc, store, alice, 4, [Turn(calls=[call_]), Turn(text="ok")], "yes")
     assert "SAME charts" in model.results[0][0]["response"]["error"]  # said plainly: still kept on both
+
+
+# ---------------------------------------------------------------- the "+" button: an empty dashboard, no chat
+def test_the_plus_button_makes_an_empty_dashboard_with_empty_tabs(svc, store, mb, alice):
+    p = svc.propose_empty_dashboard(alice, 4, "  Sales   review ", ["Overview", "Regions", " "])
+    did = p["new_dashboard_id"]
+    dash = mb.dashboards[did]
+    assert (dash["name"], dash["collection_id"], dash["dashcards"]) == ("Sales review", 5, [])
+    assert [t["name"] for t in sorted(dash["tabs"], key=lambda t: t["position"])] == ["Overview", "Regions"]
+    assert public(p)["new"] == 'An empty dashboard "Sales review". Tabs: Overview, Regions'
+    assert p["request_text"] == "New dashboard: Sales review" and not store.messages(alice, 4, 5)  # no chat
+    svc.approve(alice, p["id"])
+    assert did in [d["id"] for d in svc.dashboards(alice)]
+    svc.undo(alice, p["id"])
+    assert did not in mb.dashboards and set(mb.cards) == {41, 42, 50}
+    q = svc.propose_empty_dashboard(alice, 4, "Plain", [])
+    assert mb.dashboards[q["new_dashboard_id"]].get("tabs") in (None, []) and public(q)["new"] == 'An empty dashboard "Plain"'
+
+
+@pytest.mark.parametrize("name, tabs, words", [
+    ("", [], "Give the new dashboard a name"),
+    ("X", ["Only one"], "at least two tab names"),
+    ("X", ["A", "a"], "different name"),
+    ("X", [f"T{i}" for i in range(11)], "At most 10 tabs"),
+])  # fmt: skip
+def test_the_plus_button_refusals(svc, mb, alice, name, tabs, words):
+    assert words in expect(400, svc.propose_empty_dashboard, alice, 4, name, tabs)
+    assert set(mb.dashboards) == {4, 6}
+
+
+def test_the_plus_button_needs_access_to_the_open_dashboard(svc, mb, alice, bob):
+    expect(403, svc.propose_empty_dashboard, bob, 4, "Mine", [])

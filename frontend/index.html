@@ -63,7 +63,14 @@
   /* ---------- top bar ---------- */
   #appView { height: 100%; display: flex; flex-direction: column; }
   .top { flex: 0 0 var(--bar); display: flex; align-items: center; gap: 16px; padding: 0 12px 0 16px; background: var(--surface); border-bottom: 1px solid var(--line); }
-  .dash-pick { position: relative; flex: 1; min-width: 0; display: flex; align-items: center; }
+  .dash-pick { position: relative; flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
+  .new-dash { display: flex; flex-direction: column; gap: 8px; padding: 12px; min-width: 280px; }
+  .new-dash label { font-size: 12px; color: var(--faint); } .new-dash label.check { display: flex; gap: 6px; align-items: center; color: inherit; font-size: 13px; }
+  .new-dash input:not([type=checkbox]) { border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: inherit; }
+  .new-dash #newDashTabs { display: flex; flex-direction: column; gap: 6px; } .new-dash .err { color: #c24b4b; font-size: 12px; min-height: 0; }
+  .new-dash .row-btns { display: flex; gap: 6px; justify-content: flex-end; }
+  .new-dash label.check { justify-content: flex-start; width: auto; } .new-dash input[type=checkbox] { width: auto; margin: 0; flex: none; }
+  .new-dash .btn { width: auto; flex: none; align-self: flex-start; } .new-dash .row-btns .btn { align-self: auto; }
   .dash-btn { display: inline-flex; align-items: center; gap: 8px; max-width: min(420px, 100%); border: 1px solid var(--line); background: var(--surface);
               border-radius: 8px; padding: 6px 10px; cursor: pointer; color: var(--text); font: inherit; font-weight: 600; }
   .dash-btn:hover, .dash-btn[aria-expanded="true"] { border-color: var(--line-strong); background: var(--subtle); }
@@ -260,6 +267,7 @@
   <symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></symbol>
   <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
   <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6V14M12 17.5v.01"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
   <symbol id="i-send" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
 </svg>
@@ -297,6 +305,16 @@
         <input id="dashSearch" type="search" placeholder="Search dashboards" aria-label="Search dashboards" autocomplete="off">
         <div class="opts" id="dashOpts" role="listbox" aria-label="Your dashboards"></div>
       </div>
+      <button class="btn quiet small" id="newDashBtn" type="button" title="New dashboard" aria-label="New dashboard" aria-expanded="false"><svg class="icon"><use href="#i-plus"/></svg></button>
+      <form class="dash-menu new-dash" id="newDashBox" hidden autocomplete="off">
+        <label for="newDashName">New dashboard name</label>
+        <input id="newDashName" maxlength="100" placeholder="e.g. Sales review" required>
+        <label class="check"><input type="checkbox" id="newDashTabsOn"> Add tabs</label>
+        <div id="newDashTabs" hidden></div>
+        <button class="btn quiet small" type="button" id="newDashAddTab" hidden>+ Another tab</button>
+        <div class="err" id="newDashMsg" role="alert"></div>
+        <div class="row-btns"><button class="btn quiet small" type="button" id="newDashCancel">Cancel</button><button class="btn primary small" type="submit" id="newDashGo">Preview</button></div>
+      </form>
     </div>
     <div class="top-actions">
       <button class="btn small pending" id="pendingBtn" hidden><span class="dot"></span><span class="label-s">Change to review</span></button>
@@ -1119,6 +1137,39 @@ $('loginForm').onsubmit = async ev => {
   $('loginBtn').disabled = false;
 };
 $('logoutBtn').onclick = async () => { try { await api('POST', '/api/auth/logout'); } finally { location.reload(); } };
+
+/* ---------------------------------------------------------------- "+": an empty dashboard (with empty tabs), no chat */
+function newDashOpen(open) {
+  $('newDashBox').hidden = !open; $('newDashBtn').setAttribute('aria-expanded', String(open));
+  if (open) { toggleDashMenu(false); $('newDashMsg').textContent = ''; setTimeout(() => $('newDashName').focus(), 30); }
+}
+function newDashTab(value) {
+  const i = el('input'); i.maxLength = 40; i.placeholder = `Tab ${$('newDashTabs').children.length + 1} name`; i.value = value || '';
+  $('newDashTabs').appendChild(i); return i;
+}
+$('newDashBtn').onclick = e => { e.stopPropagation(); newDashOpen($('newDashBox').hidden); };
+$('newDashBox').addEventListener('click', e => e.stopPropagation());
+$('newDashCancel').onclick = () => newDashOpen(false);
+$('newDashTabsOn').onchange = () => {
+  const on = $('newDashTabsOn').checked;
+  $('newDashTabs').hidden = !on; $('newDashAddTab').hidden = !on;
+  if (on && !$('newDashTabs').children.length) { newDashTab(); newDashTab(); }
+};
+$('newDashAddTab').onclick = () => { if ($('newDashTabs').children.length < 10) newDashTab().focus(); };
+document.addEventListener('click', () => { if (!$('newDashBox').hidden) newDashOpen(false); });
+$('newDashBox').onsubmit = async ev => {
+  ev.preventDefault();
+  const name = $('newDashName').value.trim();
+  const tabs = $('newDashTabsOn').checked ? [...$('newDashTabs').querySelectorAll('input')].map(i => i.value.trim()).filter(Boolean) : [];
+  $('newDashGo').disabled = true; $('newDashGo').textContent = 'Preparing…'; $('newDashMsg').textContent = '';
+  try {
+    const p = await api('POST', `/api/dashboards/${state.current}/new-dashboard`, { name, tabs });
+    newDashOpen(false); $('newDashName').value = ''; $('newDashTabsOn').checked = false; $('newDashTabs').innerHTML = '';
+    $('newDashTabs').hidden = $('newDashAddTab').hidden = true;
+    state.pending = p; openReview(p); loadHistory();
+  } catch (e) { $('newDashMsg').textContent = e.message; }
+  $('newDashGo').disabled = false; $('newDashGo').textContent = 'Preview';
+};
 
 /* ---------------------------------------------------------------- developer tools (only when DEV_MODE=1) */
 $('devBtn').onclick = async () => {

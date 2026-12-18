@@ -68,7 +68,7 @@ def propose_duplicate_chart(
         "explain": (explain or "").strip()[:300],
         "warnings": display_warnings(card, display) if display != card.get("display") and not new_sql else [],
         "old": "Does not exist yet",
-        "new": f'A new chart "{title}" ({display}) added at the bottom of the dashboard',
+        "new": f'A new chart "{title}" ({display}) added in the first free place on the dashboard',
         "status": "pending",
     }
     return {

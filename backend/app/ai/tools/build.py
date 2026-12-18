@@ -99,10 +99,11 @@ def _find_table(ctx: Context, dashboard_id: int, table: str | None) -> JsonDict 
     return f"Unknown table '{table}'. Use one of: {', '.join(names[:60])}{more}."
 
 
-def _twin_in_use(ctx: Context, dashboard_id: int, t: JsonDict) -> str | None:
+def _twin_in_use(ctx: Context, dashboard_id: int, t: JsonDict, uses: str = "") -> str | None:
     """BUG-47: two schemas can hold a table of the same name (demo 'orders' and 'kaggle.orders'). A new chart on a
     dashboard whose charts read one of them must not quietly use the other: that counts a different data set under
-    the same words. Allowed only when the user named that table's schema themselves."""
+    the same words. Allowed when the user named that table's schema, or when the chart needs a column only that table
+    has (`uses`: the query or SQL; the user knows the data, never schemas: "late deliveries" can only be kaggle's)."""
     def key(x: JsonDict) -> tuple[Any, str, str]:
         return x["database_id"], str(x.get("schema") or "").lower(), _tables.plain_name(x)
 
@@ -115,6 +116,10 @@ def _twin_in_use(ctx: Context, dashboard_id: int, t: JsonDict) -> str | None:
     said = f"{ctx.said} {ctx.earlier}"
     if t.get("schema") and mentioned(str(t["schema"]), said):
         return None
+    words = {w.lower() for w in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", uses or "")}
+    own = {str(f.get("name") or "").lower() for f in t.get("fields") or []}
+    if any((own & words) - {str(f.get("name") or "").lower() for f in u.get("fields") or []} for u in twins):
+        return None  # only this table holds what the chart needs
     return (
         f'"{t["name"]}" is not the table this dashboard uses: its charts read "{twins[0]["name"]}" (same name, other '
         f'schema "{twins[0].get("schema")}", different data). Use "{twins[0]["name"]}" instead.'
@@ -408,8 +413,9 @@ def _calculated_way(ctx: Context, dashboard_id: int, table: JsonDict, formula: s
             f"column names, then propose_new_sql_chart with SQL using {formula}."
         )
     return (
-        "Tell the user plainly that this needs a SQL chart, which you cannot make here. Do NOT build a different "
-        "measure under their words; you may ASK whether another chart (for example units sold) would help."
+        "Tell the user in business words (never naming SQL) that this calculation is not allowed with their data "
+        "access, and their admin can allow it. Do NOT build a different measure under their words; you may ASK "
+        "whether another chart (for example units sold) would help."
     )
 
 
@@ -421,7 +427,7 @@ def sql_twin_error(ctx: Context, dashboard_id: int, database_id: int | None, sql
     found = _tables.tables_in(ctx, database_id)
     for ref in sorted(sqlcheck.table_refs(sql, engine_of(database_id))):
         t = next((x for x in found if x["name"].lower() == ref), None)
-        err = _twin_in_use(ctx, dashboard_id, t) if t is not None else None
+        err = _twin_in_use(ctx, dashboard_id, t, sql) if t is not None else None
         if err:
             return err.replace(" instead.", " instead (write the schema in the SQL).")
     return None
@@ -461,6 +467,67 @@ def _filter_column(ctx: Context, dashboard_id: int, prm: JsonDict, column: str |
         if len({c["name"] for c in dates}) == 1:
             return dates[0]
     return _find_column(ctx, dashboard_id, column or prm.get("slug") or prm.get("name"), None)
+
+
+_FILLER = {"the", "a", "an", "of", "per", "by", "and", "or", "for", "in", "on", "to", "with", "data", "column",
+           "columns", "field", "table", "value", "values", "info", "information", "number", "total", "amount"}
+
+
+def _data_stems(text: str) -> set[str]:
+    """'delivery dates' / 'order_delivered_customer_date' -> {'deliv', 'date', ...}: words cut to 5 letters."""
+    words = [w for w in re.findall(r"[a-z0-9]+", str(text or "").lower().replace("_", " ")) if len(w) > 1]
+    words = [w for w in words if w not in _FILLER] or words  # "amount" alone is a column's own name
+    return {w[:5] if len(w) > 5 else w.rstrip("s") for w in words}
+
+
+_WHEN = {"date", "time", "times", "datet", "day", "when", "stamp", "on"}  # "purchase date" = order_purchase_timestamp
+
+
+def _is_when(f: JsonDict) -> bool:
+    return any(k in str(f.get(x) or "") for x in ("base_type", "effective_type", "semantic_type")
+               for k in ("Date", "Time"))  # fmt: skip
+
+
+def check_data(ctx: Context, dashboard_id: int, things: list[Any] | None = None) -> ToolResult:
+    """Whether the data the user needs is there, checked against every table and column the user may use (code names,
+    Metabase's display names and column types: any schema). Live: "I can't see the delivery dates" (kaggle.orders has
+    two), "the purchase date is not available" (order_purchase_timestamp), and "profit using SQL" with no cost data."""
+    if dashboard_id not in ctx.dashboard_ids:
+        return {"error": "The user does not have access to that dashboard."}
+    asked = [str(t).strip()[:80] for t in (things if isinstance(things, list) else [things]) if str(t or "").strip()]
+    if not asked:
+        return {"error": "Give things: the data needed, in plain words (e.g. [\"delivery date\", \"cost\"])."}
+    cols = [(t, f, _data_stems(f"{f.get('name', '')} {f.get('display_name') or ''}"))
+            for t in _tables.table_list(ctx, dashboard_id) for f in t.get("fields") or []]  # fmt: skip
+    # a date column also answers for its table: "order date" = the orders table's created_at
+    cols = [(t, f, own | _data_stems(_tables.plain_name(t)) if _is_when(f) else own) for t, f, own in cols]
+
+    def shown(t: JsonDict, f: JsonDict) -> str:
+        return f"{t.get('display_name') or t['name']}: {f.get('display_name') or f['name']} ({t['name']}.{f['name']})"
+
+    found, close, missing = {}, {}, []
+    for thing in asked[:8]:
+        want = _data_stems(thing)
+        when = bool(want & _WHEN) and bool(want - _WHEN)  # a date of something: any date column with its words
+        core = want - _WHEN if when else want
+        hits = [shown(t, f) for t, f, own in cols if core and core <= own and (not when or _is_when(f) or want <= own)]
+        near = [shown(t, f) for t, f, own in cols if core & own and (not when or _is_when(f))]
+        if hits:
+            found[thing] = hits[:6]
+        elif near:
+            close[thing] = near[:6]
+        else:
+            missing.append(thing)
+    return {
+        "found": found,
+        "close": close,
+        "missing": missing,
+        "note": "found: the data is there: offer or build the chart (never say it is missing). close: columns that "
+        "may hold it: look at them and use one when it fits (never call it missing without saying what you looked "
+        "at). missing: in no table the user may use, so no chart (of any kind) can show it: say so plainly in "
+        "business words and offer what the data can show instead. Never offer to calculate a missing thing another "
+        "way.",
+    }
 
 
 def get_tables(ctx: Context, dashboard_id: int, tables: list[Any] | None = None) -> ToolResult:
@@ -1205,6 +1272,21 @@ def offer_charts(ctx: Context, dashboard_id: int | None = None, charts: list[Any
         if not title:
             continue
         display = str(item.get("display") or "bar").lower()
+        if str(item.get("sql") or "").strip():  # a chart only SQL can make: offered in business words, the method
+            sql = str(item["sql"]).strip().rstrip(";").strip()  # is the app's business (checked like a build)
+            why = (f"Pick a chart type: {', '.join(_NEW_SQL_DISPLAYS)}." if display not in _NEW_SQL_DISPLAYS
+                   else _sql_checked(ctx, dashboard_id, sql))  # fmt: skip
+            explain = " ".join(str(item.get("explain") or "").split())[:200]
+            if isinstance(why, str):
+                cannot.append({"title": title, "why": why})
+            elif not explain:
+                cannot.append({"title": title, "why": "Give explain: one short sentence, in business words, on what "
+                                                     "the chart shows."})  # fmt: skip
+            elif all(o["title"].lower() != title.lower() for o in ctx.offered):
+                ctx.offered.append({"title": title, "display": display, "explain": explain,
+                                    "spec": {"title": title, "display": display, "sql": sql, "explain": explain}})
+                can.append(title)
+            continue
         # the same checks as building it (data, and meaning: a calculation the user named is kept whole): what is
         # offered is what a "yes" builds (live: "Sales Value by Product Category" offered as a sum of quantity)
         spec = _chart_spec(ctx, dashboard_id, item)
@@ -1245,7 +1327,7 @@ def _chart_spec(ctx: Context, dashboard_id: int, item: Any) -> JsonDict | str:
         if display not in ("bar", "area", "row"):
             return f'"{title}": only bar, row and area charts can be stacked, not a {display} chart.'
         item = dict(item, query=dict(item.get("query") or {}, stacked=item["stacked"]))
-    twin = _twin_in_use(ctx, dashboard_id, t)
+    twin = _twin_in_use(ctx, dashboard_id, t, json.dumps(item.get("query") or {}))
     if twin:
         return f'"{title}": {twin}'
     try:  # joins: only other tables of the same database that the user may query (same schema first)
@@ -1326,6 +1408,28 @@ def propose_new_chart(
 _NEW_SQL_DISPLAYS = ("bar", "line", "area", "row", "pie", "table", "scalar", "combo", "scatter", "funnel", "progress")
 
 
+def _sql_checked(ctx: Context, dashboard_id: int, sql: str) -> int | str:
+    """The database a new SQL chart goes to, or why it cannot be made (the same checks for an offer and a build)."""
+    if not sql:
+        return "Give the complete SQL (one read-only SELECT). Use get_schema for table and column names."
+    db = sql_home(ctx, dashboard_id)
+    if db is None:
+        from app.ai.tools.sql import sql_databases
+
+        dbs = sql_databases(ctx, dashboard_id)
+        return _tables.no_sql_message(ctx, dbs[0] if dbs else None)
+    from app.ai.tools.sql import sql_rules
+
+    allowed, err = sql_rules(ctx, db)
+    err = err or sqlcheck.check(sql, "", allowed, engine_of(db)) or sql_twin_error(ctx, dashboard_id, db, sql)
+    if err:
+        return err
+    if sqlcheck.builder_could_do(sql, engine_of(db)):  # live: a plain sum by payment type was built in SQL
+        return ("This is a plain one-table chart: build it with propose_new_chart instead (no SQL; it also follows "
+                "the dashboard's filters). SQL is only for what the query builder cannot do.")
+    return db
+
+
 def propose_new_sql_chart(
     ctx: Context, dashboard_id: int | None = None, title: str | None = None, display: str | None = None,
     sql: str | None = None, explain: str | None = None, tab: str | None = None, position: str | None = None,
@@ -1342,23 +1446,9 @@ def propose_new_sql_chart(
         return {"error": "The new chart needs a title."}
     if display not in _NEW_SQL_DISPLAYS:
         return {"error": f"Pick a chart type: {', '.join(_NEW_SQL_DISPLAYS)}."}
-    if not sql:
-        return {"error": "Give the complete SQL (one read-only SELECT). Use get_schema for table and column names."}
-    db = sql_home(ctx, dashboard_id)
-    if db is None:
-        from app.ai.tools.sql import sql_databases
-
-        dbs = sql_databases(ctx, dashboard_id)
-        return {"error": _tables.no_sql_message(ctx, dbs[0] if dbs else None)}
-    from app.ai.tools.sql import sql_rules
-
-    allowed, err = sql_rules(ctx, db)
-    err = err or sqlcheck.check(sql, "", allowed, engine_of(db)) or sql_twin_error(ctx, dashboard_id, db, sql)
-    if err:
-        return {"error": err}
-    if sqlcheck.builder_could_do(sql, engine_of(db)):  # live: a plain sum by payment type was built in SQL
-        return {"error": "This is a plain one-table chart: build it with propose_new_chart instead (no SQL; it also "
-                         "follows the dashboard's filters). SQL is only for what the query builder cannot do."}
+    db = _sql_checked(ctx, dashboard_id, sql)
+    if isinstance(db, str):
+        return {"error": db}
     tab = str(tab or "").strip()[:100] or None
     where = f' on the "{tab}" tab' if tab else ""
     position = "top" if str(position or "").lower() == "top" and _AT_TOP.search(ctx.heard()) else "bottom"
@@ -1531,13 +1621,28 @@ DECLARATIONS = [
                 "charts": {
                     "type": "array",
                     "description": "Up to 6 charts, each {title, display, table, query (as for propose_new_chart), "
-                    "explain: one short sentence on what it shows}.",
+                    "explain: one short sentence in business words on what it shows}. A chart the query builder "
+                    "cannot make (two columns compared, days between dates): sql (one read-only SELECT, as for "
+                    "propose_new_sql_chart) instead of table and query. The user only reads title and explain.",
                     "items": {"type": "object", "properties": {
                         "title": {"type": "string"}, "display": {"type": "string"}, "table": {"type": "string"},
-                        "query": _QUERY, "explain": {"type": "string"}}},  # fmt: skip
+                        "query": _QUERY, "sql": {"type": "string"}, "explain": {"type": "string"}}},  # fmt: skip
                 },
             },
             "required": ["dashboard_id", "charts"],
+        },
+    },
+    {
+        "name": "check_data",
+        "description": "Before telling the user some data is not available, check it here: give the raw data "
+        "needed in plain words (\"delivery date\", \"estimated delivery date\", \"cost\"), not a measure made from "
+        "it (\"lateness\", \"profit\" = price - cost). found: columns that hold it; missing: in no table the user "
+        "may use.",
+        "parameters": {
+            "type": "object",
+            "properties": {"dashboard_id": _DASH,
+                           "things": {"type": "array", "items": {"type": "string"}, "description": "Up to 8."}},
+            "required": ["dashboard_id", "things"],
         },
     },
     {

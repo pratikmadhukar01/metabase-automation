@@ -14,11 +14,13 @@ no provider and is tested with a fake model.
 import inspect
 import logging
 import re
+
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Any, Protocol
 
 from app.ai import contexts, llm, tools
+from app.ai import plain
 from app.ai.plain import FOR_THE_MODEL
 from app.ai.tools import tables
 from app.ai.llm import ModelBusy, ModelQuota, ModelTimeout, ModelUnavailable, classify  # noqa: F401  (used by others)
@@ -63,6 +65,8 @@ def scrub_reply(text: str | None, charts: list[JsonDict]) -> str:
     """Output guardrail: users never see internal ids. "(id 43)" is dropped; "chart id 43" becomes the chart's name."""
     names = {c["id"]: contexts.clean(c["name"]) for c in charts}
     text = _ID_IN_PARENS.sub("", text or "")
+    # live: "revenue by product category (3743)": a bare chart id in brackets after its name
+    text = re.sub(r"\s*[(\[](?:#\s*)?(\d{2,})[)\]]", lambda mt: "" if int(mt.group(1)) in names else mt.group(0), text)
     return _ID_REF.sub(lambda mt: f'"{names[int(mt.group(1))]}"' if int(mt.group(1)) in names else "that chart", text)
 
 
@@ -70,6 +74,11 @@ def scrub_reply(text: str | None, charts: list[JsonDict]) -> str:
 _DONE = (r"(changed|updated|added|applied|set up|made|created|built|included|generated|designed|combined|swapped|"
          r"replaced|inserted|coloured|colored|moved|renamed|removed|deleted|resized|sorted|filtered|fixed|put|proposed|"
          r"drafted|put together|assembled|configured|arranged|laid out|organi[sz]ed|prepped)")
+CHECK_DATA_NOTE = (
+    "NOTE FROM THE APP (not the user): your answer says some data is not available. Check it first with check_data "
+    "(the raw data needed, in plain words), then answer: build or offer the chart when it is there; when it is not, "
+    "say so in business words and offer what the data can show."
+)
 HISTORY_ECHO = re.compile(r"^\s*\[proposed:", re.I)
 ECHO_NOTE = (
     "NOTE FROM THE APP (not the user): you answered with a \"[proposed: ...]\" line. Those lines in the chat history are "
@@ -91,17 +100,28 @@ _SQL_WORDS = re.compile(
     r"COALESCE|EXTRACT\s*\(|INTERVAL\s+'|WHERE\s+\w+\s*[=<>])", re.S
 )
 PLAIN_NOTE = (
-    "NOTE FROM THE APP (not the user): your answer uses SQL (code or keywords such as CASE WHEN). The user asked in "
-    "plain words: answer again in plain business words, with no code, no SQL keywords and no column code names."
+    "NOTE FROM THE APP (not the user): your answer uses technical words (SQL, the query builder, joins, schemas, or "
+    "table and column code names). The user is a business reader who knows none of that: answer again in plain "
+    "business words. Never say how a chart is made: just say what it shows and offer it (or build it). Name data the "
+    "way a person would (\"order date\", not order_purchase_timestamp)."
 )
+_TECH_WORDS = re.compile(r"\b(SQL|query[- ]builder|MBQL|native query|schema|joins?|joined|joining)\b|`[^`\n]+`"
+                         r"|\b[a-z][a-z0-9]*_[a-z0-9_]+\b", re.I)
 _YES_FIRST = re.compile(r"^\s*(yes|yep|yeah|absolutely|sure|of course|definitely|certainly)\b[^.!?\n]*[.!?]\s*", re.I)
 _CANNOT = re.compile(r"\b(cannot|can't|can not|can’t|not possible|isn't possible|is not possible|unable to|"
                      r"not able to|no way to|doesn't support|does not support)\b", re.I)
 
 
+def technical(said: str) -> bool:
+    """The user talks in technical words themselves (SQL, the query builder, code names): they may get them back."""
+    return bool(_SQL_WORDS.search(said or "") or _TECH_WORDS.search(said or ""))
+
+
 def sql_jargon(reply: str, said: str) -> bool:
-    """The reply shows SQL while the user did not write any (BUG-26: "CASE WHEN ..." to a director)."""
-    return bool(_SQL_WORDS.search(reply or "")) and not _SQL_WORDS.search(said or "") and "sql" not in (said or "").lower()
+    """The reply uses SQL or other technical words while the user did not (BUG-26: "CASE WHEN ..." to a director;
+    "the query builder cannot ... shall I build a SQL chart?" to a business user)."""
+    reply = re.sub(r'"[^"\n]{0,200}"', "", reply or "")  # a chart's own title, in quotes, is its name
+    return bool(_SQL_WORDS.search(reply) or _TECH_WORDS.search(reply)) and not technical(said)
 
 
 def no_false_yes(text: str) -> str:
@@ -151,7 +171,8 @@ def only_suggestions(said: str) -> bool:
 
 OFFER_NOTE = (
     "NOTE FROM THE APP (not the user): you suggested charts in words. Give them to offer_charts (title, display, "
-    "table, query, explain) so each is checked against the tables; the app then lists the ones that can be built."
+    "table, query, explain; sql instead of table and query for one the query builder cannot make) so each is checked "
+    "against the tables; the app then lists the ones that can be built."
 )
 
 
@@ -172,7 +193,8 @@ def last_reply_in_full(service: Any, user_id: int, dashboard_id: int) -> str:
 
 
 _SQL_OFFER = re.compile(r"[^.!?\n]*\bSQL\b[^.!?\n]*\?", re.I)
-NO_SQL_HERE = "A SQL chart cannot be made on this dashboard either, so this chart cannot be built here."
+NO_SQL_HERE = ("This chart needs a calculation your data access does not allow here, so it cannot be built. Your "
+               "admin can allow it.")
 
 
 def offers_sql(text: str) -> bool:
@@ -185,23 +207,6 @@ def can_make_sql(ctx: Any, dashboard_id: int) -> bool:
 
     return sql_home(ctx, dashboard_id) is not None
 
-
-def impossible_sql_offer(text: str, tables: list[JsonDict]) -> str:
-    """A SQL offer for something the reply itself says is not in the data, and no column has: SQL cannot make it
-    either (live Q22: "there is no profit column ... or would you like to calculate profit using a SQL chart?").
-    The reply without that offer; the text unchanged otherwise."""
-    gone = missing_words(text)
-    if not gone:
-        return text
-    have = {w for t in tables for f in t.get("fields") or [] for w in _stems(str(f.get("name", "")).replace("_", " "))}
-    out = text
-    for mt in _SQL_OFFER.finditer(text or ""):
-        sent = mt.group(0)
-        if not any(w in _stems(sent) and w not in have for w in gone):
-            continue
-        part = re.search(r",?\s+or\s+(would you like|should i|shall i|do you want|i can)?[^,?]*\bSQL\b[^?]*\?$", sent, re.I)
-        out = out.replace(sent, sent[: part.start()] + "?" if part else "")
-    return re.sub(r"[ \t]{2,}", " ", out).strip()
 
 
 def without_sql_offer(text: str) -> str:
@@ -649,43 +654,28 @@ def off_list(call: str, args: JsonDict, items: list[str]) -> str | None:
     return None
 
 
-# ---------------------------------------------------------------- "that data does not exist" (BUG-19)
-_SAYS_MISSING = re.compile(
-    r"\b(don'?t|do not|doesn'?t|does not|isn'?t|is not|aren'?t|are not|no|not|without|lacks?)\b[^.?!]{0,60}"
-    r"\b(contain|have|has|include|available|exist|stored|columns?|data|fields?|information|dates?|tables?)\b"
-    # live (25-question test, Q3): "I can't see the underlying order delivery dates or lateness data" (it never
-    # looked: kaggle.orders has both dates). "I can't see the data itself" (no numbers) is not such a claim.
-    r"|\b(can'?t|cannot|can not|unable to)\s+(see|find|access)\b[^.?!]{0,60}\b(dates?|columns?|fields?|tables?)\b",
+# ---------------------------------------------------------------- "that data does not exist" (BUG-19, BUG-76)
+_HELD = r"\b(data|columns?|fields?|information|records?|stor(e|es|ed)|track(s|ed)?|record(s|ed)?)\b"
+_NAMED = r"\b(data|columns?|fields?|information|records?|dates?|tables?)\b"
+_SAYS_NO_DATA = re.compile(  # about the DATA, never what a chart can do ("the builder cannot compare two dates")
+    r"\b(don'?t|do not|doesn'?t|does not|isn'?t|is not|aren'?t|are not|no|not|without|lacks?)\b[^.?!]{0,60}" + _HELD
+    + r"|\b(don'?t|do not|doesn'?t|does not|has no|have no)\s+(have|contain|include|hold)?[^.?!]{0,60}" + _NAMED
+    + r"|\b(can'?t|cannot|can not|unable to)\s+(see|find|access|locate)\b[^.?!]{0,60}" + _NAMED
+    + r"|" + _NAMED + r"\s+(is|are)\s+(not|n't)\s+(available|there|stored|recorded|kept)\b",
     re.I,
 )
-_MISSING_FILLER = {"don", "dont", "do", "doesn", "does", "isn", "is", "aren", "are", "no", "not", "without", "lack",
-                   "lacks", "conta", "have", "has", "inclu", "avail", "exist", "store", "colum", "column", "data",
-                   "field", "infor", "date", "table", "can", "cannot", "t", "unabl", "to", "see", "find", "acces",
-                   "the", "a", "an", "any", "or", "and", "of", "under", "this", "these", "that", "there", "it",
-                   "dashb", "only"}  # fmt: skip
+_NOT_ABOUT_DATA = re.compile(  # access rights, and "I can't see the numbers themselves" (no live look-ups)
+    r"\b(data\s+)?(access|permissions?|rights)\b|\bthe\s+(actual\s+|live\s+)?(data|numbers|results|figures)\s+"
+    r"(itself|themselves|directly)\b", re.I)
 
 
-def missing_words(reply: str) -> set[str]:
-    """Stems of what the reply says is not in the data ("a profit column" -> {"profi"})."""
-    return {w for mt in _SAYS_MISSING.finditer(reply or "") for w in _stems(mt.group(0))} - _MISSING_FILLER
+def says_no_data(text: str) -> bool:
+    """The reply says some data is not there ("there is no cost column", "I can't see the delivery dates"): the app
+    then has it checked against every table (check_data) before the user hears it. Not a refusal about access rights,
+    nor "I can't see the numbers themselves"."""
+    return bool(_SAYS_NO_DATA.search(_NOT_ABOUT_DATA.sub("", text or "")))
 
 
-def columns_named(tables: list[JsonDict], said: str, reply: str) -> list[str]:
-    """Columns whose words the user used ("delivered date", "estimated date"), when the reply says such data is
-    missing: QA T36 said kaggle.orders had no delivery dates; it has two."""
-    if not _SAYS_MISSING.search(reply or ""):
-        return []
-    # the user's words and what the reply says is missing ("delivery dates" -> the two delivery date columns)
-    want = (_stems(said) | missing_words(reply) | {"date"} & _stems(" ".join(
-        mt.group(0) for mt in _SAYS_MISSING.finditer(reply or "")))) - _GENERIC - {"id"}
-    found = []
-    for t in tables:
-        for f in t.get("fields") or []:
-            own = _stems(f["name"].replace("_", " ")) - _GENERIC - {"id"}
-            hit = own & want
-            if own and (len(hit) >= 2 or hit == own) and f["name"].lower() not in (reply or "").lower():
-                found.append(f'{t["name"]}.{f["name"]}')
-    return found[:8]
 
 
 _NEW_DASHBOARD = re.compile(r"\b(new|another|separate|second)\s+dashboard\b|\b(create|make|build)\s+(me\s+)?a\s+dashboard\b", re.I)
@@ -759,9 +749,9 @@ def off_intent(ctx: Any, call: str, args: JsonDict, said: str, charts: list[Json
     if _NEW_DASHBOARD.search(said) and call not in ("propose_new_dashboard", "propose_duplicate_dashboard"):
         return (  # live (BUG-18 re-test): a new SQL chart was put on the open dashboard instead
             "The user asked for a NEW dashboard; this changes the dashboard that is open. Build the new dashboard "
-            "with propose_new_dashboard from the charts that can be built without SQL, and say which asked-for "
-            "charts need SQL (an admin can add those as SQL charts to a dashboard afterwards). If none can be built, "
-            "say so and ask."
+            "with propose_new_dashboard from the charts that can be built without SQL, and say in business words which "
+            "asked-for charts could not be added to it (they can be added to the dashboard afterwards). If none can "
+            "be built, say so and ask."
         )
     target = args.get("chart_id")
     renames = (call == "propose_change" and str(args.get("field") or "").lower() in ("name", "title")
@@ -971,6 +961,8 @@ class Agent:
 
         def done(**out: Any) -> JsonDict:
             out["reply"] = with_data_note(message, out.get("reply") or "")
+            if not technical(message):  # business words only: never how it is built or a column's code name
+                out["reply"] = plain.say(out["reply"])
             return dict(out, steps=steps, usage=usage)
 
         model_name = getattr(self.model, "model", None)
@@ -1069,24 +1061,26 @@ class Agent:
 
         failed_once = lambda: any(st.get("error") for st in steps)  # noqa: E731
 
-        rechecked = False  # told once that the data it called missing is there
         undo_parts = undo_part_note(message, recent)  # BUG-48: told once
         undo_asked = False
         plain_asked = False
         offer_asked = False  # sent back once to check a list of suggested charts with offer_charts
         echo_asked = False  # sent back once after copying the app's "[proposed: ...]" history line as its reply
+        data_asked = False  # sent back once to check_data before saying some data is not there
+        plain_reply = ""  # the answer before it was asked again in plain words
         listed_reply = ""  # the reply that listed charts, before it was sent back to be checked
 
         saved = picked_specs(plan, service.offered_specs(user_id, dashboard_id)) if plan else []
         if saved:  # a yes to charts the app checked and offered: exactly those are built, without asking the model
             for spec in saved:
                 args = dict(spec, dashboard_id=dashboard_id)
-                response = tools.run_tool(ctx, "propose_new_chart", args)
-                steps.append({"tool": "propose_new_chart", "args": args, "error": response.get("error"), "saved": True})
+                tool = "propose_new_sql_chart" if spec.get("sql") else "propose_new_chart"  # as it was offered
+                response = tools.run_tool(ctx, tool, args)
+                steps.append({"tool": tool, "args": args, "error": response.get("error"), "saved": True})
                 if response.get("error"):
                     break
                 item = ctx.proposals[response["proposal_id"]]
-                item.update(tool="propose_new_chart", args=args)
+                item.update(tool=tool, args=args)
                 prepared.append(item)
             if len(prepared) == len(saved):
                 try:
@@ -1098,18 +1092,13 @@ class Agent:
         turn = ask(session.first, {"system": built.system, "history": built.history} if traced else None)
 
         for step in range(MAX_STEPS):
-            if not turn.calls and not prepared and not rechecked and step < MAX_STEPS - 1 and hasattr(session, "say"):
-                found = columns_named(tables.table_list(ctx, dashboard_id), message, turn.text or "")
-                if found:  # never "that data does not exist" when it does: one more look, with the columns
-                    rechecked = True
-                    note = (
-                        "NOTE FROM THE APP (not the user): your answer says some data is not there, but these columns "
-                        f"exist: {', '.join(found)}. Look again (get_tables with those tables) and answer the user "
-                        "with what is really possible; never say data is missing without checking."
-                    )
-                    steps.append({"tool": "recheck_data", "args": {"columns": found}, "error": None})
-                    turn = ask(partial(session.say, note), note if traced else None)
-                    continue
+            if (not turn.calls and not prepared and not data_asked and step < MAX_STEPS - 1 and hasattr(session, "say")
+                    and says_no_data(turn.text or "")
+                    and not any(st.get("tool") == "check_data" for st in steps)):  # fmt: skip
+                data_asked = True  # "that data is not there" is checked against every table first, in code
+                steps.append({"tool": "check_data_first", "args": {}, "error": None})
+                turn = ask(partial(session.say, CHECK_DATA_NOTE), CHECK_DATA_NOTE if traced else None)
+                continue
             if not turn.calls and not prepared and undo_parts and step < MAX_STEPS - 1 and hasattr(session, "say"):
                 # "undo only the rename" answered with "it already has that title": the old values are there
                 steps.append({"tool": "undo_part", "args": {}, "error": None})
@@ -1138,8 +1127,13 @@ class Agent:
                 text = scrub_reply(turn.text, charts)
                 if (not text or _CLAIMS_CHANGE.search(text)) and failed_once():  # no true answer: ask for the reason
                     text = final_answer(None) or text
+                if offers_sql(text) and not can_make_sql(ctx, dashboard_id):  # live: offered, then "cannot be done";
+                    text = without_sql_offer(text)  # decided before the offer is put in plain words (they hide it)
+                if not text and plain_reply:
+                    text = plain_reply  # nothing after "say it in plain words": the first answer, cleaned in done()
                 if not plain_asked and step < MAX_STEPS - 1 and hasattr(session, "say") and sql_jargon(text, message):
                     plain_asked = True  # BUG-26: "CASE WHEN ..." to a business user: once more, in plain words
+                    plain_reply = text
                     steps.append({"tool": "plain_words", "args": {}, "error": None})
                     turn = ask(partial(session.say, PLAIN_NOTE), PLAIN_NOTE if traced else None)
                     continue
@@ -1153,10 +1147,6 @@ class Agent:
                 if offer_asked and not ctx.offered and listed_reply and len(_list_titles(text)) < 2:
                     text = listed_reply  # the list the user needs to answer, never a bare "Shall I ...?"
                 text = no_false_yes(text)
-                if offers_sql(text) and not can_make_sql(ctx, dashboard_id):  # live: offered, then "cannot be done"
-                    text = without_sql_offer(text)
-                elif offers_sql(text) and missing_words(text):
-                    text = impossible_sql_offer(text, tables.table_list(ctx, dashboard_id))
                 if ctx.offered:  # the app lists only the suggested charts that can really be built
                     text = offer_reply(ctx.offered)
                     service.remember_offer(user_id, dashboard_id, ctx.offered)  # a yes builds exactly these

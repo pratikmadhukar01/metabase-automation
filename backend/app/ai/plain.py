@@ -1,7 +1,16 @@
-"""Tool errors are written for the AI ("Say so plainly; ... propose_query still work"). Where one reaches a person
-directly (developer tools, the "could not prepare" reply), only its sentences about the dashboard are shown (BUG-44)."""
+"""Words a person reads.
+
+Tool errors are written for the AI ("Say so plainly; ... propose_query still work"). Where one reaches a person
+directly (developer tools, the "could not prepare" reply), only its sentences about the dashboard are shown (BUG-44).
+
+The user is a business reader: they never see how a chart is built (SQL, the query builder, joins) or a column's
+code name ("order_purchase_timestamp"); Metabase's own display names stand in ("Order Purchase Timestamp"), so this
+works for any schema."""
 
 import re
+from typing import Any
+
+from app.ai.tools import tables as _tables
 
 FOR_THE_MODEL = re.compile(
     r"\b(propose_\w+|get_\w+|list_\w+|run_\w+|tell the user|the user (did|does|has|wants|asked|said|may)|say so|"
@@ -19,4 +28,95 @@ def for_user(text: str, fallback: str = "That cannot be done here.") -> str:
     kept = [s for s in _SENTENCE.split(str(text or "").strip())
             if s and not FOR_THE_MODEL.search(s) and not _TO_THE_MODEL.search(s)]  # fmt: skip
     out = " ".join(kept).strip()
-    return out or fallback
+    return say(out) or fallback
+
+
+_CODE_NAME = re.compile(r"`?\b([A-Za-z][A-Za-z0-9]*(?:[._][A-Za-z0-9]+)+)\b`?")
+_BACKTICK = re.compile(r"`([^`\n]{1,80})`")
+_JOIN = re.compile(r",?\s*joining\s+([\w.]+)\s+on\s+[\w.]+\s*=\s*[\w.]+", re.I)
+_METHOD_SENTENCE = re.compile(r"[^.!?\n]*\b(query[- ]builder|MBQL|native query)\b[^.!?\n]*[.!?]?\s*", re.I)
+_SQL_PHRASES = [  # our own wording and the model's: the chart is what matters, not how it is made
+    (re.compile(r",?\s*with its own SQL\b", re.I), ""),
+    (re.compile(r"\bthe SQL query changes\b", re.I), "what the chart shows changes"),
+    (re.compile(r"\b(a|an)\s+(custom\s+|new\s+)?SQL(-based)?\s+(chart|query|version)\b", re.I), r"a \2chart"),
+    (re.compile(r"\b(the|this|its)\s+SQL(\s+query)?\b", re.I), r"\1 chart"),
+    (re.compile(r",?\s*\b(using|with|in|via|through)\s+(a\s+)?(custom\s+)?SQL(\s+query)?\b", re.I), ""),
+    (re.compile(r"\bSQL\s+(charts?)\b", re.I), r"\1"),
+    (re.compile(r"\bscalar\b", re.I), "number"),  # Metabase's name for a number tile
+]
+
+
+def names() -> dict[str, str]:
+    """{code name: display name} for every table and column the user may see (cached with the table lists).
+    {} when Metabase cannot be read: the text is then only cleaned of method words."""
+    out: dict[str, str] = {}
+    try:
+        for db in _tables.databases(None):
+            for t in _tables.tables_in(None, db):
+                shown = str(t.get("display_name") or "").strip()
+                if shown:
+                    out.setdefault(t["name"].lower(), shown)
+                    out.setdefault(_tables.plain_name(t), shown)
+                for f in t.get("fields") or []:
+                    if f.get("name") and f.get("display_name"):
+                        out.setdefault(str(f["name"]).lower(), str(f["display_name"]))
+    except Exception:  # noqa: BLE001 - wording only: never fail a reply for it
+        return out
+    return out
+
+
+def _shown(code: str, known: dict[str, str]) -> str:
+    low = code.lower()
+    if low in known:
+        return known[low]
+    last = low.split(".")[-1]  # p.product_category_name, kaggle.products
+    if last in known:
+        return known[last]
+    return " ".join(w.capitalize() for w in re.split(r"[._]", last) if w)
+
+
+def say(text: Any, known: dict[str, str] | None = None) -> str:
+    """The text a user reads: no build-method words, no code names. Text in double quotes (a chart's or tab's own
+    title) is kept as it is."""
+    s = str(text or "")
+    if not s:
+        return s
+    known = names() if known is None else known
+    parts = re.split(r'("[^"\n]{0,200}")', s)
+    return "".join(part if part.startswith('"') and part.endswith('"') and len(part) > 1 else _say(part, known)
+                   for part in parts).strip()  # fmt: skip
+
+
+def _say(s: str, known: dict[str, str]) -> str:
+    s = _JOIN.sub(lambda mt: f", using {_shown(mt.group(1), known)}", s)
+    for rx, to in _SQL_PHRASES:
+        s = rx.sub(to, s)
+    s = _METHOD_SENTENCE.sub("", s)
+    s = _BACKTICK.sub(lambda mt: _shown(mt.group(1), known) if _CODE_NAME.fullmatch(mt.group(1)) or
+                      mt.group(1).lower() in known else mt.group(1), s)  # fmt: skip
+    s = _CODE_NAME.sub(lambda mt: mt.group(0) if _is_number_or_file(mt.group(1)) else _shown(mt.group(1), known), s)
+    return re.sub(r"[ \t]{2,}", " ", s).replace(" ,", ",").replace(" .", ".")
+
+
+def _is_number_or_file(token: str) -> bool:
+    """1.5, v2.1, index.html, e.g. are not code names."""
+    return bool(re.fullmatch(r"v?\d[\d.]*|[a-z]\.[a-z]|e\.g|i\.e|.*\.(html|csv|xlsx?|pdf|png|jpg)", token, re.I))
+
+
+def proposal_texts(p: dict, known: dict[str, str] | None = None) -> dict:
+    """A public proposal with every text the user reads in business words."""
+    known = names() if known is None else known
+    out = dict(p)
+    out["own_data"] = bool(out.get("new_sql")) or out.get("kind") == "sql"  # "a new chart with its own data"
+    if out.get("kind") == "sql":  # old and new are the query itself: the user reads what changes, not the code
+        out["old"] = "What the chart shows now"
+        out["new"] = out.get("explain") or "What the chart shows changes"
+    for k in ("old", "new", "summary", "explain"):
+        if isinstance(out.get(k), str):
+            out[k] = say(out[k], known)
+    if isinstance(out.get("warnings"), list):
+        out["warnings"] = [say(w, known) for w in out["warnings"]]
+    if isinstance(out.get("items"), list):
+        out["items"] = [proposal_texts(i, known) for i in out["items"]]
+    out.pop("new_sql", None)  # the front end never shows code to the user
+    return out

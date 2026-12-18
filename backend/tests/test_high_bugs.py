@@ -200,24 +200,27 @@ def test_the_same_chart_twice_in_a_new_dashboard_is_refused(svc, store, mb, alic
 
 # ---------------------------------------------------------------- BUG-19
 def test_data_called_missing_is_looked_up_and_named(svc, store, mb, alice):  # noqa: F811
-    """QA T36: "the tables don't contain delivery dates"; kaggle.orders had two of them."""
+    """QA T36: "the tables don't contain delivery dates"; kaggle.orders had two of them. Now checked in code
+    (check_data) before the user hears it, on any schema."""
     mb.metadata["tables"][0]["fields"] = FIELDS + [
         {"id": 90, "name": "delivered_date", "base_type": "type/Date"},
         {"id": 91, "name": "estimated_delivery_date", "base_type": "type/Date"}]  # fmt: skip
     res, model = run_agent(svc, store, alice, 4, [
         Turn(text="Sorry, the tables don't contain delivery dates or estimated delivery dates."),
-        Turn(text="orders has delivered_date and estimated_delivery_date: late = delivered after estimated. "
-                  "That needs a SQL chart; want me to plan one?"),
+        Turn(calls=[{"name": "check_data", "args": {"things": ["delivery date", "estimated delivery date"]}}]),
+        Turn(text="We have each order's delivery date and estimated delivery date. Shall I add a chart of late orders?"),
     ], "can you calculate if an order was delivered late (delivered date after the estimated date)?")  # fmt: skip
-    note = model.results[0][0]["response"]["note"]
-    assert "orders.delivered_date" in note and "orders.estimated_delivery_date" in note
-    assert res["reply"].startswith("orders has delivered_date") and "recheck_data" in [s["tool"] for s in res["steps"]]
+    found = model.results[1][0]["response"]["found"]
+    assert "orders.delivered_date" in str(found["delivery date"]) and found["estimated delivery date"]
+    assert res["reply"].startswith("We have each order's") and res["steps"][0]["tool"] == "check_data_first"
 
 
-def test_a_true_no_is_left_alone(svc, store, mb, alice):  # noqa: F811
-    res, model = run_agent(svc, store, alice, 4, [Turn(text="There is no delivery date column in this data.")],
-                           "show late deliveries")  # fmt: skip
-    assert model.results == [] and res["reply"].startswith("There is no delivery date")
+def test_a_true_no_is_checked_then_left_alone(svc, store, mb, alice):  # noqa: F811
+    no = "There is no delivery date column in this data."
+    res, model = run_agent(svc, store, alice, 4, [
+        Turn(text=no), Turn(calls=[{"name": "check_data", "args": {"things": ["delivery date"]}}]), Turn(text=no),
+    ], "show late deliveries")  # fmt: skip
+    assert model.results[1][0]["response"]["missing"] == ["delivery date"] and res["reply"] == no
 
 
 @pytest.mark.parametrize("chart, ok", [

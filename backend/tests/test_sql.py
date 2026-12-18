@@ -126,7 +126,7 @@ def test_preview_keeps_live_sql_and_test_runs_the_draft(svc, mb, alice, bob):
     assert native_sql(mb.cards[42]) == SQL42 and native_sql(mb.cards[p["draft_id"]]) == TOP5
     assert ran(mb, p["draft_id"]) and p["warnings"] == []
     pub = public(p)
-    assert pub["explain"] and "top 5" in pub["summary"] and pub["new"] == TOP5 and pub["old"] == SQL42
+    assert pub["explain"] and "top 5" in pub["summary"] and pub["new"] == pub["explain"] and "SELECT" not in pub["old"]  # never code
     assert svc.embed_token(alice, "question", p["draft_id"])
     expect(403, svc.embed_token, bob, "question", p["draft_id"])
 

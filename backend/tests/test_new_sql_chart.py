@@ -23,7 +23,7 @@ def test_a_sql_chart_from_scratch_on_a_dashboard_without_sql_charts(svc, store, 
               explain="Orders delivered after the promised date.")  # fmt: skip
     card = mb.cards[p["new_card_id"]]
     assert card["dataset_query"]["type"] == "native" and card["dataset_query"]["native"]["query"] == LATE
-    assert public(p)["new"].startswith('A new scalar chart "Late Deliveries", with its own SQL')
+    assert public(p)["new"].startswith('A new number chart "Late Deliveries"') and "SQL" not in public(p)["new"]
     assert p["focus"] and p["focus"][0]["after"] == card["id"]  # previewed on its own
     svc.approve(alice, p["id"])
     assert card["id"] in mb.card_ids(4)

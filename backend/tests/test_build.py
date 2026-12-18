@@ -906,7 +906,7 @@ def test_after_a_refused_revenue_no_other_chart_stands_in_for_it(svc, store, sho
                                                            "table": "order_items", "query": units}}]),
         Turn(calls=[{"name": "propose_new_chart", "args": {"title": "Revenue by category", "display": "bar",
                                                            "table": "order_items", "query": units}}]),
-        Turn(text="Revenue needs a SQL chart here. Would units sold by category help?"),
+        Turn(text="Revenue cannot be calculated with your data access here. Would units sold by category help?"),
     ], "add a chart of revenue by product category")  # fmt: skip
     errors = [r[0]["response"].get("error") or "" for r in model.results]
     assert "quantity × unit_price" in errors[0] and '"formula"' in errors[0]

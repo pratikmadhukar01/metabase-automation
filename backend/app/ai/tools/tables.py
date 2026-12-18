@@ -94,6 +94,7 @@ def entries(meta: JsonDict, database_id: int, default_schema: str | None) -> lis
             "table_id": t.get("id"),
             "schema": t.get("schema"),
             "name": sql_name(t, default_schema),
+            "display_name": t.get("display_name"),
             "fields": t.get("fields") or [],
         }
         for t in usable(meta)
@@ -204,8 +205,9 @@ def no_sql_message(ctx: Context, database_id: int | None) -> str:
     name = (databases(ctx).get(database_id) or {}).get("name") if database_id is not None else None
     return (
         f"Metabase does not let this user write SQL on {name or 'this database'} (their data permissions), so no "
-        "SQL can be written or changed there. A Metabase admin can give access. Say so plainly. Charts built without "
-        "SQL (propose_new_chart, propose_query) still work."
+        "SQL can be written or changed there. Charts built without SQL (propose_new_chart, propose_query) still work. "
+        "When that is not enough, tell the user in business words, never naming SQL: this calculation is not allowed "
+        "with their data access, and their admin can allow it."
     )
 
 

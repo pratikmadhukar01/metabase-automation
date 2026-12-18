@@ -224,10 +224,6 @@
   .change td.before { color: var(--bad); text-decoration: line-through; text-decoration-color: rgba(180, 35, 24, .4); }
   .change td.after { color: var(--ok); font-weight: 600; }
   .change .empty-val { color: var(--faint); font-style: italic; font-weight: 400; text-decoration: none; }
-  .sqlbox { margin: 4px 0 0; padding: 8px 10px; background: var(--subtle); border: 1px solid var(--line); border-radius: var(--radius);
-            font: 12px/1.6 ui-monospace, "Cascadia Code", Consolas, monospace; white-space: pre-wrap; word-break: break-word; color: var(--text); }
-  .sqlbox .del { background: #fde2e2; color: #9b1c1c; text-decoration: line-through; border-radius: 2px; }
-  .sqlbox .add { background: #d8f3e1; color: #14632f; border-radius: 2px; }
   .bundle { list-style: none; margin: 0 0 16px; padding: 0; font-size: 13.5px; }
   .bundle li { display: flex; gap: 8px; align-items: flex-start; padding: 8px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
   .bundle li input { margin-top: 3px; } .bundle li.off span { color: var(--faint); text-decoration: line-through; }
@@ -463,7 +459,7 @@ function kindLabel(p) {
   return { sql: 'Data (SQL)', query: 'Data', filter: 'Filter', layout: 'Layout', duplicate_dashboard: 'New dashboard',
            new_dashboard: 'New dashboard', new_chart: 'New chart', dashboard_edit: p.chart_name || 'Dashboard', format: 'Look',
            bundle: (p.items || []).length + ' changes' }[k]
-      || (k === 'duplicate_chart' ? (p.new_sql ? 'New chart' : 'Chart copy') : 'Chart');
+      || (k === 'duplicate_chart' ? (p.own_data ? 'New chart' : 'Chart copy') : 'Chart');
 }
 const DASH_KINDS = ['filter', 'layout', 'duplicate_chart', 'duplicate_dashboard', 'dashboard_edit', 'new_chart', 'new_dashboard', 'bundle'];       // these preview as a whole dashboard
 
@@ -849,24 +845,6 @@ function row(label, value, cls) {
   tr.appendChild(td); return tr;
 }
 function rowNode(label, node) { const tr = el('tr'); tr.appendChild(el('th', '', label)); const td = el('td'); td.appendChild(node); tr.appendChild(td); return tr; }
-/* word-by-word comparison of two SQL texts: returns [oldNode, newNode] with removed / added words marked */
-function sqlDiff(a, b) {
-  const x = a.split(/(\s+)/).filter(s => s !== ''), y = b.split(/(\s+)/).filter(s => s !== '');
-  const n = x.length, m = y.length, L = Array.from({length: n + 1}, () => new Array(m + 1).fill(0));
-  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--)
-    L[i][j] = x[i] === y[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
-  const oldBox = el('pre', 'sqlbox'), newBox = el('pre', 'sqlbox');
-  const put = (box, text, cls) => { if (/^\s+$/.test(text) || !cls) box.appendChild(document.createTextNode(text)); else box.appendChild(el('span', cls, text)); };
-  let i = 0, j = 0;
-  while (i < n && j < m) {
-    if (x[i] === y[j]) { put(oldBox, x[i]); put(newBox, y[j]); i++; j++; }
-    else if (L[i + 1][j] >= L[i][j + 1]) { put(oldBox, x[i], 'del'); i++; }
-    else { put(newBox, y[j], 'add'); j++; }
-  }
-  while (i < n) put(oldBox, x[i++], 'del');
-  while (j < m) put(newBox, y[j++], 'add');
-  return [oldBox, newBox];
-}
 function setView(v) {
   document.querySelectorAll('#seg button').forEach(b => b.classList.toggle('on', b.dataset.v === v));
   const figs = $('compare').querySelectorAll('figure');
@@ -879,7 +857,7 @@ function openReview(p) {
   $('reviewTitle').textContent = p.chart_name || 'This dashboard';
   const box = $('changeBox'); box.innerHTML = '';
   const isDash = DASH_KINDS.includes(p.kind);
-  const what = {filter: 'Default value', layout: 'Size and position', duplicate_chart: p.new_sql ? 'A new chart with its own data' : 'A new copy on this dashboard',
+  const what = {filter: 'Default value', layout: 'Size and position', duplicate_chart: p.own_data ? 'A new chart with its own data' : 'A new copy on this dashboard',
                 duplicate_dashboard: 'A new dashboard', query: p.explain || 'What the chart shows',
                 new_chart: p.explain || 'A new chart on this dashboard', new_dashboard: 'A new dashboard', dashboard_edit: p.chart_name,
                 format: 'How the chart looks'}[p.kind] || p.field_label || p.field;
@@ -895,12 +873,10 @@ function openReview(p) {
     const note = el('p', 'bundle-note', ALL_TOGETHER); note.id = 'bundleNote';
     const upd = btn('small', 'Update preview', () => keepOnly(p)); upd.id = 'keepBtn'; upd.hidden = true;
     box.append(ul, note, upd);
-  } else if (p.kind === 'sql') {
-    const [oldBox, newBox] = sqlDiff(p.old || '', p.new || '');
-    box.append(row('What changes', p.explain || 'The SQL query'), rowNode('Now', oldBox), rowNode('After', newBox));
-  } else if (p.kind === 'duplicate_chart' && p.new_sql) {
-    const pre = el('pre', 'sqlbox'); pre.textContent = p.new_sql;
-    box.append(row('Based on', p.chart_name), row('What changes', p.explain || 'A new chart with its own query'), row('After', p.new, 'after'), rowNode('New chart SQL', pre));
+  } else if (p.kind === 'sql') {  // the user reads what changes; the query itself is never shown
+    box.append(row('What changes', p.explain || 'What the chart shows'), row('Now', p.old, 'before'), row('After', p.new, 'after'));
+  } else if (p.kind === 'duplicate_chart' && p.own_data) {
+    box.append(row('Based on', p.chart_name), row('What changes', p.explain || 'A new chart with its own data'), row('After', p.new, 'after'));
   } else box.append(row('What changes', what), row('Now', p.old, 'before'), row('After', p.new, 'after'));
   const wb = $('warnBox'); wb.innerHTML = '';
   if (p.warnings && p.warnings.length) {

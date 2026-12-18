@@ -93,10 +93,17 @@ def _writes_sql(p: Proposal) -> bool:
 
 
 def public(p: Proposal) -> JsonDict:
-    """What the front end is allowed to see about a proposal. A bundle also lists its changes ("items")."""
+    """What the front end is allowed to see about a proposal, in business words (no code names, no SQL). A bundle also
+    lists its changes ("items")."""
+    from app.ai import plain
+
+    return plain.proposal_texts(_public(p))
+
+
+def _public(p: Proposal) -> JsonDict:
     if p.get("kind") == "bundle":
         items = [
-            public(dict(i, id="", dashboard_id=p["dashboard_id"], status=p["status"])) for i in p.get("items") or []
+            _public(dict(i, id="", dashboard_id=p["dashboard_id"], status=p["status"])) for i in p.get("items") or []
         ]
         out = _public_one(p)
         out["items"] = [

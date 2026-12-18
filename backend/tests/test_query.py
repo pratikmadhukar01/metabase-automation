@@ -406,7 +406,7 @@ def test_adding_a_join_previews_approves_and_undoes(svc, store, mb, alice):
     draft = mb.cards[p["draft_id"]]
     assert draft["dataset_query"]["stages"][0]["joins"][0]["alias"] == "customers"
     assert draft["visualization_settings"] == {"graph.dimensions": ["name"], "graph.metrics": ["sum"]}
-    assert "joining customers" in public(p)["new"]
+    assert "joining customers" in p["new"] and "using Customers" in public(p)["new"]  # the user reads business words
     svc.approve(alice, p["id"])
     assert mb.cards[50]["dataset_query"]["stages"][0]["joins"]
     svc.undo(alice, p["id"])

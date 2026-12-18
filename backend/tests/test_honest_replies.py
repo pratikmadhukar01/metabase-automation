@@ -1,6 +1,8 @@
 """The user never looks for a preview that does not exist, and a "yes" builds the plan it agreed to: the code checks
 both, not only the rules given to Gemini. Also: a colour the user agreed to or copied from another chart is theirs."""
 
+import re
+
 import pytest
 
 from app.ai import agent as A
@@ -265,13 +267,18 @@ def test_sql_is_never_offered_where_no_sql_chart_can_be_made(svc, store, mb, ali
     mb.dashboards[4]["dashcards"] = [dc for dc in mb.dashboards[4]["dashcards"] if dc.get("card_id") == 50]
     mb.databases[0]["native_permissions"] = "none"
     out, _ = run_agent(svc, store, alice, 4, [Turn(text=SQL_OFFER)], "average review score by category", "v3")
-    assert "SQL query instead?" not in out["reply"] and out["reply"].endswith(A.NO_SQL_HERE)
+    assert "SQL" not in out["reply"] and out["reply"].endswith(A.NO_SQL_HERE)
 
 
-def test_sql_is_still_offered_where_it_can_be_made(svc, store, mb, alice):  # noqa: F811
-    mb.dashboards[4]["dashcards"] = [dc for dc in mb.dashboards[4]["dashcards"] if dc.get("card_id") == 50]  # no SQL chart
+def test_the_way_a_chart_is_made_is_never_offered_to_the_user(svc, store, mb, alice):  # noqa: F811
+    # the user knows nothing of SQL or the query builder: "shall I use SQL?" goes back once for plain words
+    mb.dashboards[4]["dashcards"] = [dc for dc in mb.dashboards[4]["dashcards"] if dc.get("card_id") == 50]
+    plain = "Would you like me to add a chart of the average review score for each category?"
+    out, model = run_agent(svc, store, alice, 4, [Turn(text=SQL_OFFER), Turn(text=plain)],
+                           "average review score by category", "v3")  # fmt: skip
+    assert out["reply"] == plain and "business reader" in str(model.results)
     out, _ = run_agent(svc, store, alice, 4, [Turn(text=SQL_OFFER)], "average review score by category", "v3")
-    assert "SQL query instead?" in out["reply"]
+    assert not re.search(r"SQL|query builder|order_items", out["reply"])  # no second answer: the first, cleaned
 
 
 def test_ids_of_different_kinds_are_called_unlinkable_even_with_sql():

@@ -187,6 +187,10 @@ re-tested in the app the way it was found).
 | BUG-78 | "Make this dashboard look better" set Total Revenue "in lakhs" (Indian units) on Brazilian data; the 2-per-row layout matched what was there | Low | **Verified** | Lakhs and crores are refused unless the user says lakhs/crores/rupees/₹ or the amounts are INR | Live 3/3: "look better" with no lakhs; unit test; eval case |
 | BUG-79 | A filter value in a new chart or copy did not match the data ("card" for "Card"), so the chart was empty | Medium | **Verified** | Filter values (= and !=) of text columns are checked against the column's real values: the case is fixed, a value not in the data is refused with the real ones (new charts, suggestions, data changes, copies) | Found in the BUG-74 re-test; live 3/3 (credit card -> Card, cash on delivery -> COD, UPI); unit tests; eval case |
 | BUG-80 | The reply was a copied "[proposed: ...]" line from the chat history, and nothing was made | Medium | **Verified** | Such a reply sends the AI back once to do what was asked; it is never shown as an answer | Found in the BUG-74 re-test; the same request live afterwards built the COD copy; unit test; eval case |
+| FEAT-5 | The user is a business reader: replies and previews used SQL, "query builder", joins and column code names, and asked "shall I build it with SQL?" | — | **Fixed** | New `app/ai/plain.py`: every reply and preview text is put in business words in code (Metabase display names for any table or column, "joining X on a = b" becomes "using X", SQL and query-builder wording and "scalar" removed, chart titles in quotes kept as they are); the preview never shows SQL code (data changes show what changes, a new chart "with its own data"); the AI's rules never mention the method and pick it themselves; suggested charts may be ones only SQL can make (checked like a build, a yes builds them); refusals for missing SQL rights say "your data access does not allow this, your admin can allow it"; a reply with technical words is sent back once, then cleaned | test_plain_words.py (14 tests), 8 eval cases; live: runs 1 and 2 right on all questions, run 3 stopped by the Gemini usage limit after its first question (to finish) |
+| BUG-81 | "That data is not available" was decided from English phrases in the reply (BUG-76/77), so it worked only for some wordings and some schemas | Medium | **Fixed** | New tool `check_data`: the AI must check the raw data it needs against every table the user may use (code names, display names and column types: "purchase date" finds order_purchase_timestamp, "order date" finds the orders table's date) before saying it is missing; found / close / missing come from code. The old phrase-based guards are removed | Unit tests; eval cases; live: profit 3/3 "no cost data", purchase date found 3/3 after the date-type fix |
+| BUG-82 | A new chart on the second "orders" table was refused unless the user typed its schema name ("kaggle"), which a business user never does | Medium | **Fixed** | The other table is allowed when the chart needs a column only that table has (BUG-47 still holds otherwise) | Unit + eval case (days from purchase to delivery, no schema named) |
+| BUG-83 | A reply named a chart by its id: "revenue by product category (3743)" | Low | **Fixed** | A bare chart id in brackets is dropped from replies | Found live in the FEAT-5 run; unit test |
 
 ## Patterns
 1. **Substitution instead of "I can't"** (BUG-14, 18, 42, 43, 47, 50, 15, 26): when the exact request is not
@@ -2122,6 +2126,23 @@ Speed: 2 to 41 seconds per answer (most under 15).
 - BUG-80 (agent.py `HISTORY_ECHO`): a copied history line is never an answer.
 - Live (523, every preview rejected): 18 runs of the six (3 each), then BUG-73 and the copies again after the extra
   fixes (3 + 3 + 4). Full test suite passes. **Status: Verified.**
+
+### FEAT-5, BUG-81 to BUG-83: plain words for a business user (2026-12-18)
+The user knows no SQL, query builder or technical terms. When the query builder cannot make a chart, the app makes it
+another way without asking; the user only hears what the chart shows. All of it works from Metabase's own metadata
+(display names, column types), so it holds for any schema, not the demo data.
+- `app/ai/plain.py` `say` / `proposal_texts`: replies (`done()` in agent.py) and preview texts (`public()`) in business
+  words; the stored proposal keeps its exact texts (approval compares them). Front end: no SQL box, no SQL diff.
+- contexts.py: never ask "shall I use SQL?"; never mention SQL, the query builder, joins, tables or code names.
+- tools/build.py: `offer_charts` takes `sql` items, checked by the same `_sql_checked` as `propose_new_sql_chart`; a
+  yes builds each one the way it was offered. `check_data` (BUG-81). `_twin_in_use` uses the chart's columns (BUG-82).
+- agent.py: one plain-words check (`sql_jargon` + `_TECH_WORDS`) replaces the SQL-only check; `says_no_data` sends
+  the AI to `check_data` once; `NO_SQL_HERE` and the other refusals no longer name SQL; `scrub_reply` drops bare ids.
+- Live (523, every preview rejected), 6 questions x 3: late orders (offered in plain words; "yes, add it" built Late
+  Orders), days from purchase to delivery (built; run 2 called the purchase date missing -> date-type fix, then found),
+  profit (said plainly there is no cost data), delivery information (dates listed in plain words), freight value by
+  category (preview "Average of Freight Value by Product Category Name, ... using Products").
+  Run 3 stopped at the Gemini usage limit after question 1; BUG-83 (chart id in a reply) found in run 2, fixed after.
 
 ## Limitations (not bugs, but users will hit them)
 - **LIM-01**: cannot answer questions about the numbers on the charts ("which city has the most customers?"),

@@ -250,7 +250,7 @@ V2_TOOL_NAMES = (
 V2_DESCRIPTIONS = {
     "propose_change": "Propose a new chart type (display), title (name) or description for one chart.",
     "propose_filter": "Propose a new default value for one filter. new_value 'all' clears it. " + DATE_HELP,
-    "propose_layout": "Propose one layout step for ONE chart: move, resize, or remove from this dashboard.",
+    "propose_layout": "Propose one layout step for ONE chart: move (to the top, beside another chart, to row N of charts), resize, or remove.",
     "propose_move_to_tab": "Propose moving charts (chart_ids, or all of from_tab) onto a tab that already exists, or with keep_original showing them there too.",
     "propose_remove_tab": "Propose removing a tab; its charts move to move_to (default the first other tab).",
     "propose_arrange": "Propose laying out EVERY chart at once (or those on some tabs): same size, per_row side by side.",

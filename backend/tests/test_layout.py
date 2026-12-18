@@ -88,7 +88,8 @@ def test_grid_math_keeps_every_action_on_the_grid_without_overlaps(mb):
     up = layout.apply_layout(cards, 3, "move_up")  # swaps with what was above
     assert next(c for c in up if c["id"] == 3)["row"] == 0 and next(c for c in up if c["id"] == 1)["row"] > 0
     for act in layout.LAYOUT_ACTIONS:
-        out = layout.apply_layout(cards, 3, act)
+        out = layout.apply_layout(cards, 3, act, anchor=2 if act == "place_beside" else None,
+                                  row_number=1 if act == "move_to_row" else None)  # fmt: skip
         assert no_overlap(out), act
         assert all(0 <= c["col"] and c["col"] + c["size_x"] <= 24 for c in out), act
 
@@ -408,3 +409,55 @@ def test_full_width_charts_moved_to_the_top_together_share_the_row():
     assert (out[3]["row"], out[3]["col"], out[3]["size_x"]) == (0, 0, 12)
     assert (out[2]["row"], out[2]["col"], out[2]["size_x"]) == (0, 12, 12)
     assert out[1]["row"] >= 6 and out[1]["size_x"] == 24
+
+
+
+# ---------------------------------------------------------------- beside a chart / into row N (live, 18 Dec)
+def place(out, i):
+    c = next(c for c in out if c["id"] == i)
+    return c["row"], c["col"], c["size_x"], c["size_y"]
+
+
+def test_beside_a_chart_keeps_that_chart_where_it_is(mb):
+    """Live: "add the pie beside Order Count by Status" moved both charts to the top."""
+    cards = shapes.clean_dashcards(mb.dashboards[4]["dashcards"])
+    out = layout.apply_layout(cards, 1, "place_beside", anchor=4)  # row 4 is full: they share By City's width
+    assert place(out, 4) == (4, 12, 6, 6) and place(out, 1) == (4, 18, 6, 6)
+    assert place(out, 3) == (4, 0, 12, 6) and place(out, 2) == (0, 6, 18, 4) and no_overlap(out)
+    room = [dict(c, size_x=6) if c["id"] == 4 else c for c in cards]  # free columns to its right
+    out = layout.apply_layout(room, 1, "place_beside", anchor=4)
+    assert place(out, 4) == (4, 12, 6, 6) and place(out, 1) == (4, 18, 6, 6) and no_overlap(out)
+
+
+def test_into_the_second_row_of_charts(mb):
+    """Live: "on second row" went to row 1."""
+    cards = shapes.clean_dashcards(mb.dashboards[4]["dashcards"])
+    out = layout.apply_layout(cards, 2, "move_to_row", row_number=2)  # Trend leaves row 1; row 2 is full
+    assert place(out, 2) == (4, 0, 18, 4) and place(out, 3)[0] == place(out, 4)[0] == 8  # its own row 2
+    assert [c["id"] for c in layout.chart_rows(out)[1]] == [2] and no_overlap(out)
+    room = [dict(c, size_x=6) if c["id"] == 4 else c for c in cards]
+    out = layout.apply_layout(room, 1, "move_to_row", row_number=2)  # a free place in row 2: it goes there
+    assert place(out, 1) == (4, 18, 6, 4) and place(out, 4) == (4, 12, 6, 6) and no_overlap(out)
+
+
+@pytest.mark.parametrize("said, want", [
+    ("can you add recently added pie chart beside By City chart ?", ("place_beside", 43)),
+    ("put Revenue next to By Mode", ("place_beside", 42)),
+    ("move it to the second row", ("move_to_row", 2)),
+    ("put Revenue on row 3", ("move_to_row", 3)),
+    ("move Revenue to the top", None),
+])  # fmt: skip
+def test_the_users_words_decide_the_place(mb, said, want):
+    from app.ai.tools.layout import placement_asked
+
+    assert placement_asked(m.get_dashboard(4), said, 40) == want
+
+
+def test_beside_is_kept_even_when_the_model_sends_it_to_the_top(svc, store, mb, alice):
+    res, _ = run_agent(svc, store, alice, 4, [call("propose_layout", chart_id=40, action="move_to_top",
+                                                   together_with=[43]), Turn(text="ok")],
+                       "can you put Revenue beside By City chart ?")  # fmt: skip
+    p = res["proposal"]
+    assert p["layout_action"] == "place_beside" and 'Beside "By City", which stays where it is' in p["new"]
+    svc.approve(alice, p["id"])
+    assert mb.place(4, 43)[:2] == (4, 12) and mb.place(4, 40)[0] == 4 and no_overlap(mb.dashboards[4]["dashcards"])

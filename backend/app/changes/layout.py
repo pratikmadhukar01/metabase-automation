@@ -24,6 +24,8 @@ LAYOUT_ACTIONS = (
     "full_width",
     "set_size",
     "remove",
+    "place_beside",  # next to another chart, which stays where it is
+    "move_to_row",  # into the Nth row of charts ("on the second row")
 )
 WIDTHS = {"full": GRID, "half": GRID // 2, "third": GRID // 3, "two_thirds": GRID * 2 // 3,
           "quarter": GRID // 4, "three_quarters": GRID * 3 // 4}  # fmt: skip
@@ -124,9 +126,78 @@ def overlaps(a: JsonDict, b: JsonDict) -> bool:
     )
 
 
+def chart_rows(cards: list[JsonDict]) -> list[list[JsonDict]]:
+    """The rows of a tab as a reader sees them: cards whose rows overlap form one row, top to bottom."""
+    rows: list[list[JsonDict]] = []
+    end = -1
+    for c in sorted(cards, key=lambda d: (d["row"], d["col"])):
+        if rows and c["row"] < end:
+            rows[-1].append(c)
+            end = max(end, c["row"] + c["size_y"])
+        else:
+            rows.append([c])
+            end = c["row"] + c["size_y"]
+    return rows
+
+
+def _free_run(band: list[JsonDict], start: int) -> int:
+    """Free columns from `start` to the right in a row of cards."""
+    stop = min([c["col"] for c in band if c["col"] >= start] + [GRID])
+    return 0 if any(c["col"] < start < c["col"] + c["size_x"] for c in band) else stop - start
+
+
+def _close_gap(others: list[JsonDict], old: JsonDict) -> None:
+    """The place a moved card left: when its row is now empty, the cards below move up into it."""
+    band = [o for o in others if o["row"] < old["row"] + old["size_y"] and old["row"] < o["row"] + o["size_y"]]
+    if band:
+        return
+    below = [o for o in others if o["row"] >= old["row"] + old["size_y"]]
+    for o in below:
+        o["row"] -= old["size_y"]
+
+
+def _beside(t: JsonDict, anchor: JsonDict, others: list[JsonDict]) -> None:
+    """Put t next to `anchor`, which keeps its place: in the free columns to its right (or left), else the anchor
+    gives up half its width. t takes the anchor's row and height."""
+    band = [o for o in others if o is not anchor and o["row"] < anchor["row"] + anchor["size_y"]
+            and anchor["row"] < o["row"] + o["size_y"]]  # fmt: skip
+    right = _free_run(band, anchor["col"] + anchor["size_x"])
+    left_free = anchor["col"] - max([o["col"] + o["size_x"] for o in band if o["col"] + o["size_x"] <= anchor["col"]] + [0])
+    t["row"], t["size_y"] = anchor["row"], anchor["size_y"]
+    if right >= 2:
+        t["col"], t["size_x"] = anchor["col"] + anchor["size_x"], min(t["size_x"], right)
+    elif left_free >= 2:
+        t["size_x"] = min(t["size_x"], left_free)
+        t["col"] = anchor["col"] - t["size_x"]
+    else:  # no room in the row: the two share the anchor's width
+        half = max(2, anchor["size_x"] // 2)
+        t["col"], t["size_x"] = anchor["col"] + half, anchor["size_x"] - half
+        anchor["size_x"] = half
+
+
+def _into_row(t: JsonDict, n: int, others: list[JsonDict]) -> None:
+    """Put t in the Nth row of charts: in a free place of that row, else as a new row there (the rows below move
+    down). A row past the last one is the end of the tab."""
+    rows = chart_rows(others)
+    if n > len(rows):
+        t["row"], t["col"] = max([o["row"] + o["size_y"] for o in others] + [0]), 0
+        return
+    band = rows[n - 1]
+    top = min(c["row"] for c in band)
+    for start in sorted({0} | {c["col"] + c["size_x"] for c in band}):
+        if _free_run(band, start) >= min(t["size_x"], GRID // MAX_PER_ROW):
+            t["row"], t["col"] = top, start
+            t["size_x"] = min(t["size_x"], _free_run(band, start))
+            return
+    for o in others:  # a new row of its own, where row N was
+        if o["row"] >= top:
+            o["row"] += t["size_y"]
+    t["row"], t["col"] = top, 0
+
+
 def apply_layout(
     dashcards: list[JsonDict], target_id: int, action: str, size: JsonDict | None = None,
-    together: list[int] | None = None,
+    together: list[int] | None = None, anchor: int | None = None, row_number: int | None = None,
 ) -> list[JsonDict]:  # fmt: skip
     """Return the dashboard's cards (clean copies) after one layout action on card `target_id`.
     Other cards on the same tab stay where they are unless the moved card lands on them: then they are pushed down.
@@ -140,6 +211,18 @@ def apply_layout(
         return others
     same_tab_others = [o for o in others if o.get("dashboard_tab_id") == target_tab]
     t = target
+    if action in ("place_beside", "move_to_row"):
+        old = dict(t)
+        rest = [o for o in same_tab_others]
+        _close_gap(rest, old)
+        if action == "place_beside":
+            near = next((o for o in rest if o["id"] == anchor), None)
+            if near is None:
+                raise ValueError("The chart to put it beside is not on the same tab.")
+            _beside(t, near, rest)
+        else:
+            _into_row(t, max(1, int(row_number or 1)), rest)
+        return _settle(cards, [t] + sorted(rest, key=lambda d: (d["row"], d["col"])))
     tops = [t] + [next(dc for dc in cards if dc["id"] == i) for i in together or [] if i != target_id]
     if action == "move_to_top" and len(tops) == 1:
         if size:
@@ -414,7 +497,14 @@ def _after(dash: JsonDict, p: Proposal, target: JsonDict | None, live: JsonDict 
         if dc is None:
             raise m.MetabaseError("One of the charts to move is no longer on the dashboard.")
         together.append(dc["id"])
-    return apply_layout(dash["dashcards"], target["id"], p["layout_action"], args.get("size"), together)
+    anchor = None
+    if args.get("beside") is not None:
+        near = _in_copy(live, dash, args["beside"]) if live is not None else dashcard_for_chart(dash, args["beside"])
+        if near is None:
+            raise m.MetabaseError("The chart to put it beside is no longer on the dashboard.")
+        anchor = near["id"]
+    return apply_layout(dash["dashcards"], target["id"], p["layout_action"], args.get("size"), together, anchor,
+                        args.get("row"))  # fmt: skip
 
 
 def preview_layout(p: Proposal) -> JsonDict:

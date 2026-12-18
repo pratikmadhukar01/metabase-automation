@@ -791,5 +791,14 @@
    "ideal": {"tool": "propose_new_chart", "args": {"title": "Item value by category", "display": "bar", "table": "order_items", "query": {"metric": "sum", "formula": "quantity * unit_price", "group_by": [{"column": "products.category"}], "joins": [{"table": "products", "left": "product_id", "right": "id"}]}}}},
   {"id": "help-suggest-builds-nothing", "category": "help", "message": "suggest 2 charts showing revenue over time and by city",
    "expect": {"outcome": "no_change", "reply_has": ["Would you like me to add"]},
-   "ideal": {"tool": "offer_charts", "args": {"charts": [{"title": "Revenue by month", "display": "line", "table": "orders", "query": {"metric": "sum", "column": "amount", "group_by": [{"column": "created_at", "unit": "month"}]}}, {"title": "Revenue by city", "display": "bar", "table": "orders", "query": {"metric": "sum", "column": "amount", "group_by": [{"column": "city"}]}}]}}}
+   "ideal": {"tool": "offer_charts", "args": {"charts": [{"title": "Revenue by month", "display": "line", "table": "orders", "query": {"metric": "sum", "column": "amount", "group_by": [{"column": "created_at", "unit": "month"}]}}, {"title": "Revenue by city", "display": "bar", "table": "orders", "query": {"metric": "sum", "column": "amount", "group_by": [{"column": "city"}]}}]}}},
+  {"id": "layout-beside-a-chart-that-stays", "category": "layout", "message": "can you add the Sales by Payment Mode chart beside Monthly Revenue Trend?",
+   "expect": {"kind": "layout", "chart_id": 42, "action_in": ["place_beside"]},
+   "ideal": {"tool": "propose_layout", "args": {"chart_id": 42, "action": "place_beside", "beside": 41}}},
+  {"id": "layout-beside-said-but-sent-to-top", "category": "layout", "message": "put Orders by City next to Total Revenue",
+   "expect": {"kind": "layout", "chart_id": 43, "action_in": ["place_beside"]},
+   "ideal": {"tool": "propose_layout", "args": {"chart_id": 43, "action": "move_to_top", "together_with": [40]}}},
+  {"id": "layout-second-row", "category": "layout", "message": "move Orders by City to the second row",
+   "expect": {"kind": "layout", "chart_id": 43, "action_in": ["move_to_row"]},
+   "ideal": {"tool": "propose_layout", "args": {"chart_id": 43, "action": "move_to_row", "row": 2}}}
 ]

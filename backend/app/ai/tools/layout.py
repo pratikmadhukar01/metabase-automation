@@ -73,13 +73,41 @@ def _size(dc: JsonDict, width: Any, height: Any, times: Any) -> JsonDict | str:
     return out
 
 
+_BESIDE = re.compile(r"\b(beside|next to|alongside|(to the )?(right|left) of|same row as)\b", re.I)
+_ORDINAL_ROW = {"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4,
+                "fifth": 5, "5th": 5, "last": 99}  # fmt: skip
+_ROW_N = re.compile(r"\b(?:(" + "|".join(_ORDINAL_ROW) + r")\s+row|row\s+(\d{1,2}))\b", re.I)
+
+
+def placement_asked(dash: JsonDict, said: str, chart_id: int) -> tuple[str, Any] | None:
+    """Where the user's words put the chart: ("place_beside", chart id) for "beside Order Count by Status" (that
+    chart stays put), ("move_to_row", n) for "on the second row". None when they say neither. Live: "beside X"
+    moved both charts to the top; "on second row" went to row 1."""
+    said = said or ""
+    hit = _BESIDE.search(said)
+    if hit:
+        after = [c for c, _ in charts_named(dash, said[hit.end():]) if c != chart_id]
+        if after:
+            return "place_beside", after[0]
+    row = _ROW_N.search(said)
+    if row:
+        n = _ORDINAL_ROW[row.group(1).lower()] if row.group(1) else int(row.group(2))
+        return "move_to_row", n
+    return None
+
+
 def propose_layout(
     ctx: Context, chart_id: int, action: str, width: Any = None, height: Any = None, times: Any = None,
-    together_with: list[Any] | None = None,
+    together_with: list[Any] | None = None, beside: Any = None, row: Any = None,
 ) -> ToolResult:  # fmt: skip
     dashboard_id = ctx.dashboard_of(chart_id)
     if dashboard_id is None:
         return {"error": "That chart is not on one of the user's dashboards."}
+    asked = placement_asked(ctx.dashboard(dashboard_id), ctx.said, chart_id) if action != "remove" else None
+    if asked and action in ("move_to_top", "move_up", "move_down", "move_left", "move_right", "place_beside",
+                            "move_to_row"):  # fmt: skip
+        action, together_with = asked[0], None  # the user's own words decide where it goes
+        beside, row = (asked[1], None) if asked[0] == "place_beside" else (None, asked[1])
     if any(v not in (None, "") for v in (width, height, times)) and action not in ("move_to_top",):
         action = "set_size"
     if action not in LAYOUT_ACTIONS:
@@ -92,6 +120,18 @@ def propose_layout(
     if dc is None:
         return {"error": "That chart is not on the dashboard any more."}
     args: JsonDict = {}
+    anchor_dc = None
+    if action == "place_beside":
+        anchor_dc = dashcard_for_chart(dash, int(beside)) if str(beside or "").isdigit() else None
+        if anchor_dc is None or int(beside) == chart_id:
+            return {"error": "place_beside needs beside: the id of another chart on this dashboard."}
+        if anchor_dc.get("dashboard_tab_id") != dc.get("dashboard_tab_id"):
+            return {"error": "The two charts are on different tabs: move it to that tab first (propose_move_to_tab)."}
+        args["beside"] = int(beside)
+    if action == "move_to_row":
+        if not str(row or "").isdigit() or int(row) < 1:
+            return {"error": "move_to_row needs row: 1 for the first row of charts, 2 for the second ..."}
+        args["row"] = int(row)
     if action in ("set_size", "move_to_top") and any(v not in (None, "") for v in (width, height, times)):
         size = _size(dc, width, height, times)
         if isinstance(size, str):
@@ -124,7 +164,8 @@ def propose_layout(
             names.append((other.get("card") or {}).get("name") or f"chart {cid}")
     if together:
         args["together"] = [int(c) for c in together_with or [] if str(c).isdigit() and int(c) != chart_id]
-    after = apply_layout(dash["dashcards"], dc["id"], action, args.get("size"), together)
+    after = apply_layout(dash["dashcards"], dc["id"], action, args.get("size"), together,
+                         anchor_dc["id"] if anchor_dc else None, args.get("row"))  # fmt: skip
     try:
         build_dashboard_layout_payload(dash, after)
     except LayoutValidationError as e:
@@ -135,6 +176,10 @@ def propose_layout(
         widths = sorted({x["size_x"] for x in after if x["id"] in [dc["id"], *together]})
         new_txt = (f"At the top, side by side in this order: {(dc.get('card') or {}).get('name')}, " + ", ".join(names)
                    + f" ({' / '.join(map(str, widths))} of {GRID} columns wide)")  # fmt: skip
+    if anchor_dc is not None:
+        new_txt = f'Beside "{(anchor_dc.get("card") or {}).get("name")}", which stays where it is: {new_txt}'
+    elif action == "move_to_row":
+        new_txt = f"In row {args['row']} of charts: {new_txt}"
     if old_txt == new_txt and signature(after) == signature(dash["dashcards"]):
         return {"error": "That would not change anything (the chart is already there, or at its limit)."}
     pid = uuid.uuid4().hex[:8]
@@ -262,6 +307,9 @@ DECLARATIONS = [  # what Gemini is told about these tools
                 "height": {"type": "integer", "description": "Exact height in rows (set_size)."},
                 "times": {"type": "number", "description": "Height as a multiple of the current one: twice as "
                           "tall = 2, half as tall = 0.5 (set_size)."},
+                "beside": {"type": "integer", "description": "place_beside: the chart id to put it next to (that "
+                           "chart stays where it is)."},
+                "row": {"type": "integer", "description": "move_to_row: 1 = first row of charts, 2 = second ..."},
                 "together_with": {"type": "array", "items": {"type": "integer"},
                                   "description": "move_to_top only: more chart ids that go to the top with this "
                                   "one, side by side in this order (one call, never one per chart)."},

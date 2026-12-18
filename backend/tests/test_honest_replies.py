@@ -253,3 +253,31 @@ def test_asked_for_suggestions_nothing_is_built(svc, store, mb, alice):  # noqa:
     out, model = run_agent(svc, store, alice, 4, script, "suggest 2 charts about revenue", "v3")
     assert out["proposal"] is None and "not a change" in str(model.results[-1])
     assert "1. **Revenue by city**" in out["reply"]
+
+
+SQL_OFFER = ("The order_items table stores order ids as numbers while the reviews use text ids, so they cannot be "
+             "joined in the query builder. Would you like me to build this chart using a SQL query instead?")  # fmt: skip
+
+
+def test_sql_is_never_offered_where_no_sql_chart_can_be_made(svc, store, mb, alice):  # noqa: F811
+    """Live (dashboard 320): SQL was offered; the "yes" ended in "cannot be done" (no SQL chart to start from)."""
+    mb.dashboards[4]["dashcards"] = [dc for dc in mb.dashboards[4]["dashcards"] if dc.get("card_id") == 50]
+    out, _ = run_agent(svc, store, alice, 4, [Turn(text=SQL_OFFER)], "average review score by category", "v3")
+    assert "SQL query instead?" not in out["reply"] and out["reply"].endswith(A.NO_SQL_HERE)
+
+
+def test_sql_is_still_offered_where_it_can_be_made(svc, store, mb, alice):  # noqa: F811
+    out, _ = run_agent(svc, store, alice, 4, [Turn(text=SQL_OFFER)], "average review score by category", "v3")
+    assert "SQL query instead?" in out["reply"]
+
+
+def test_ids_of_different_kinds_are_called_unlinkable_even_with_sql():
+    from app.integrations import mbql
+
+    fields = [{"id": 1, "name": "order_id", "base_type": "type/Integer"}, {"id": 2, "name": "x", "base_type": "type/Integer"}]
+    other = {"name": "reviews", "table_id": 9, "fields": [{"id": 3, "name": "order_id", "base_type": "type/Text"},
+             {"id": 4, "name": "score", "base_type": "type/Integer"}]}  # fmt: skip
+    with pytest.raises(mbql.QueryError, match="with SQL either"):
+        mbql.check({"metric": "avg", "column": "reviews.score", "group_by": ["x"],
+                    "joins": [{"table": "reviews", "left": "order_id", "right": "order_id"}]},
+                   fields, lambda name: other if "review" in str(name) else None, "items")  # fmt: skip

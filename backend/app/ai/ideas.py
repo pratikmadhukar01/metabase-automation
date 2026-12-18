@@ -25,6 +25,7 @@ from app.integrations.shapes import database_of, native_sql
 
 log = logging.getLogger("dashboard.ideas")
 
+IDEAS_VERSION = "2"  # part of the saved ideas' fingerprint: ideas made under older rules (unchecked) are made again
 MAX_TIPS = 4
 MAX_IDEAS = 6
 MAX_SUGGESTIONS = 6  # chips shown at once
@@ -306,7 +307,10 @@ def checked_ideas(found: list[JsonDict], dash: JsonDict, dropped: list[JsonDict]
     for idea in found:
         chart = idea.pop("chart", None)
         if chart is None:
-            out.append(idea)
+            if _NEW_CHART.search(f"{idea.get('title', '')} {idea.get('prompt', '')}"):
+                dropped.append({"title": idea["title"], "chart": None, "why": "a new chart with no query to check"})
+            else:
+                out.append(idea)  # a filter, tab, layout or rename: nothing to build from the tables
             continue
         try:
             display = str(chart.get("display") or "bar").lower()
@@ -318,6 +322,9 @@ def checked_ideas(found: list[JsonDict], dash: JsonDict, dropped: list[JsonDict]
                 spec = mbql.check(query, t["fields"], table_rules.lookup(None, db, t["table_id"]), t["name"])
                 if display in SPLIT_DISPLAYS and not spec["group_by"]:
                     raise mbql.QueryError("a split chart needs a group_by")
+                # the chip asks for exactly the chart that was checked (live: the prompt named three tables of two
+                # unrelated data sets; the checked chart was something else)
+                idea["prompt"] = chart_prompt(str(idea["title"]), display, spec)
                 out.append(idea)
                 break
             else:
@@ -325,6 +332,16 @@ def checked_ideas(found: list[JsonDict], dash: JsonDict, dropped: list[JsonDict]
         except (mbql.QueryError, m.MetabaseError, AttributeError, TypeError) as e:
             dropped.append({"title": idea["title"], "chart": chart, "why": str(e)[:300]})
     return out
+
+
+_NEW_CHART = re.compile(r"\b(chart|graph|pie|bar|line|area|scalar|kpi|trend|breakdown|distribution|share)\b", re.I)
+
+
+def chart_prompt(title: str, display: str, spec: JsonDict) -> str:
+    from app.ai.tools.build import plain_words
+    from app.integrations import mbql
+
+    return f'Add a {display} chart "{title}": {plain_words(mbql.describe(spec))[:1].lower()}{plain_words(mbql.describe(spec))[1:]}'
 
 
 def table_of_idea(chart: JsonDict) -> Any:
@@ -399,7 +416,7 @@ def snapshot(dashboard_id: int) -> tuple[str, str, JsonDict, dict[str, list[tupl
         if sql:
             sqls.append((database_of(card), sql))
     tables, _ = contexts._tables(sqls, set())  # ideas come from the tables the dashboard already reads
-    return text, hashlib.sha256(text.encode()).hexdigest(), dash, tables
+    return text, hashlib.sha256((IDEAS_VERSION + text).encode()).hexdigest(), dash, tables
 
 
 def ask_gemini(

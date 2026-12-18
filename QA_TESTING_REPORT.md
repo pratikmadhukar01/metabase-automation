@@ -167,6 +167,7 @@ re-tested in the app the way it was found).
 | FEAT-1 | Suggestions moved to chips above the message box, fresh for every dashboard state | — | **Verified** | Top "Ideas" box removed; up to 6 chips (AI next steps first, our tips fill); one small AI call per new dashboard state (~$0.0018), reused while unchanged, 30 a day per user; a suggested chart is checked against the real tables before it shows; a chat answer to "suggest charts" stays in chat and points to the chips | 7 tests, 1 eval case; live: approve → new chips, undo → new chips, unchanged → no call, chat note shown |
 | BUG-62 | "yes, please" to three chat suggestions swapped one: "Monthly New Customers" (line over time) became "Customers by State" | Medium | **Verified** | A numbered list of charts the assistant offered ("Would you like me to add any of these?") is now a plan when the user says yes: only the ones picked ("1 and 3", "the first two", "the payment one", or all), each built as offered or named in the reply with the reason (a column in another table is named, not called missing); another chart in its place is refused. Also: the same change sent twice is in the preview once; query parts written beside the query (joins, limit) are moved into it | 15 tests, 2 eval cases; live 4 runs on dashboard 302 (previews rejected) |
 | BUG-63 | Chat suggestions were free text: charts the data cannot show were offered ("Monthly New Customers" with no sign-up date), a "yes" was re-checked against "yes, please" only (a quantity × unit price formula refused, plain price of another table built instead), and an offer could say one thing and be another ("Total quantity" for quantity × unit price) | Medium | **Verified** | New offer_charts tool: each suggested chart gets the same checks as building it; the app writes the numbered list from the checked queries (words from the query, not the model); a "yes" builds the saved checked charts with no AI call; a list written in words is sent back once to be checked; a "yes" may use the formula of the message it answers; the latest reply is read whole from the database; a request for suggestions never builds (`only_suggestions`) | 18 tests, 4 eval cases; live: suggestions 3/3, formula via yes 3/3, "suggest" builds nothing 3/3 |
+| BUG-64 | A chip asked for "average review score by product category using products, order_items, and order_reviews" (two unrelated data sets); the AI then offered SQL, and "yes" ended in "cannot be done" | Medium | **Verified** | Saved ideas carry a rules version (ideas made before the checks are made again); a new-chart idea without a checkable query is dropped; a chip asks for exactly the checked chart ("Add a bar chart \"X\": sum of amount by status"); ids of different kinds are called unlinkable with SQL either; a SQL offer is removed when no SQL chart can be made on the dashboard (`sql_base`), and the reply says so | 8 tests (no eval: the fake data has no ids of different kinds); live 3/3 on dashboard 320 |
 
 ## Patterns
 1. **Substitution instead of "I can't"** (BUG-14, 18, 42, 43, 47, 50, 15, 26): when the exact request is not
@@ -1922,6 +1923,21 @@ the asked-for result cannot be reached or needs several retries; **Low** = cosme
   model checked its suggestions, then proposed one). `only_suggestions` (agent.py): a message that asks for ideas and
   does not ask to add or build refuses every change tool. Live 3/3: three suggestion requests, lists only.
   **Status: Verified.**
+
+### BUG-64: an unbuildable chip, then a false SQL offer
+- Reported by the user (dashboard 320): chip "Customer Satisfaction by Product Category" →
+  "order_items stores order IDs as numbers while the reviews use text IDs ... using a SQL query instead?" → "yes" →
+  "Sorry, I could not prepare that ... A bar chart needs something to split by".
+- Causes: (1) the chip was saved at 12:58 on 17 Dec, before ideas were checked, and stayed while the dashboard did not
+  change; it had no query, and its prompt mixed public products/order_items with kaggle.order_reviews (no shared
+  orders). (2) SQL cannot link them either, and the dashboard has no SQL chart a new SQL chart could start from.
+- Fix: `IDEAS_VERSION` in the ideas fingerprint; `checked_ideas` drops a new-chart idea without a query and writes
+  the chip's prompt from the checked query (`chart_prompt`); the join error says the tables do not share ids and
+  SQL cannot link them; `offers_sql` / `without_sql_offer` (agent.py) remove an SQL offer where `sql_base` finds no
+  way to make one.
+- Live (320, previews rejected): chips made again, each asking for its checked chart; a chip click → that exact
+  chart; the same review request → built from the Kaggle data's own tables; the impossible mix forced → "cannot be
+  joined", no SQL offer. **Status: Verified.**
 
 ## Limitations (not bugs, but users will hit them)
 - **LIM-01**: cannot answer questions about the numbers on the charts ("which city has the most customers?"),

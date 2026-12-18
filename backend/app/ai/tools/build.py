@@ -373,15 +373,22 @@ def _q(spec: JsonDict, column: str) -> str:
     return f"{measured.split('.')[0]}.{column}" if "." in measured else column
 
 
+def sql_base(ctx: Context, dashboard_id: int, database_id: int | None = None) -> JsonDict | None:
+    """The SQL chart on this dashboard a new SQL chart can start from (of that database, when given), if the user
+    may write SQL there; None when no SQL chart can be made here."""
+    for cid, c in ctx.charts_on(dashboard_id).items():
+        card = m.get_card(cid)
+        db = database_of(card)
+        if native_sql(card) and (database_id is None or db == database_id) and _tables.can_write_sql(ctx, db):
+            return c
+    return None
+
+
 def _calculated_way(ctx: Context, dashboard_id: int, table: JsonDict, formula: str) -> str:
     """What to do with a measure only SQL can calculate, for this user: build it in SQL when they may, else say so.
     Never a different measure quietly built in its place (live re-test: "revenue" became "quantity sold")."""
-    sql_chart = next(
-        (c for cid, c in ctx.charts_on(dashboard_id).items()  # a new SQL chart starts from one on this dashboard
-         if native_sql(m.get_card(cid)) and database_of(m.get_card(cid)) == table["database_id"]),
-        None,
-    )  # fmt: skip
-    if sql_chart is not None and _tables.can_write_sql(ctx, table["database_id"]):
+    sql_chart = sql_base(ctx, dashboard_id, table["database_id"])
+    if sql_chart is not None:
         return (
             f'Build it as a new SQL chart instead: propose_duplicate_chart from "{sql_chart.get("name")}" with '
             f"is_new_chart and new_sql using {formula}."

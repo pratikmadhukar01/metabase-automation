@@ -653,7 +653,9 @@ def _check_join(
     if kind_of(left) != kind_of(right):
         raise QueryError(
             f"'{left['name']}' ({kind_of(left)}) cannot be joined to '{right['name']}' ({kind_of(right)}): "
-            "join columns must hold the same kind of value (usually an id)."
+            "join columns must hold the same kind of value (usually an id). An id that is a number in one table and "
+            "text in the other means the tables do not share these ids (often two separate data sets): they cannot "
+            "be linked, with SQL either. Tell the user that plainly; do not offer SQL for it."
         )
     if _is_key(left) and _is_key(right) and not _linked(left, right):  # orders.id = products.id: unrelated numbers
         points = [g["name"] for g in t["fields"] if g.get("fk_target_field_id")]

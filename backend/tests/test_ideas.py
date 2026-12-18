@@ -122,7 +122,9 @@ IDEA = {
     "title": "Top cities by revenue",
     "why": "Shows where sales come from",
     "prompt": "Add a bar chart of revenue by city",
+    "chart": {"table": "orders", "display": "bar", "metric": "sum", "column": "amount", "group_by": "city"},
 }
+CHECKED_PROMPT = 'Add a bar chart "Top cities by revenue": sum of amount by city'  # from the checked query
 
 
 def gives(*lists):
@@ -382,3 +384,25 @@ def test_suggested_charts_in_the_flat_shape_are_checked_too(svc, store, mb, alic
                                                            "group_by": [{"column": "payment_mode"}]}})  # fmt: skip
     out = svc.make_ideas(alice, 4, gives([flat, no_column, table_inside]))
     assert [i["title"] for i in out["ideas"]] == [IDEA["title"], "Orders by mode"]
+
+
+def test_a_chip_asks_for_the_chart_that_was_checked_not_the_models_words(svc, store, mb, alice):
+    """Live (dashboard 320): the chip said "using products, order_items, and order_reviews tables" (two unrelated
+    data sets that cannot be linked); clicking it ended in "cannot be done"."""
+    out = svc.make_ideas(alice, 4, gives([dict(IDEA, prompt="Create a bar chart using orders and reviews tables")]))
+    assert out["ideas"][0]["prompt"] == CHECKED_PROMPT
+
+
+def test_a_new_chart_idea_without_a_query_is_never_shown(svc, store, mb, alice):
+    bare = {"title": "Customer Satisfaction by Product Category", "why": "Quality",
+            "prompt": "Create a bar chart showing average review score by product category"}  # fmt: skip
+    plain = {"title": "Add a City filter", "why": "Filter by city", "prompt": "Add a City filter to all charts"}
+    out = svc.make_ideas(alice, 4, gives([bare, plain]))
+    assert [i["title"] for i in out["ideas"]] == ["Add a City filter"]
+
+
+def test_ideas_made_under_older_rules_are_made_again(svc, store, mb, alice, monkeypatch):
+    svc.make_ideas(alice, 4, gives([IDEA]))
+    assert svc.suggestions(alice, 4)["ideas_fresh"]
+    monkeypatch.setattr(ideas, "IDEAS_VERSION", "old")
+    assert not svc.suggestions(alice, 4)["ideas_fresh"]  # saved before the checks: not shown, asked again

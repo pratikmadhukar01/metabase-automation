@@ -158,6 +158,30 @@ def last_reply_in_full(service: Any, user_id: int, dashboard_id: int) -> str:
     return next((str(r["content"]) for r in reversed(rows) if r.get("role") == "assistant"), "")
 
 
+_SQL_OFFER = re.compile(r"[^.!?\n]*\bSQL\b[^.!?\n]*\?", re.I)
+NO_SQL_HERE = "A SQL chart cannot be made on this dashboard either, so this chart cannot be built here."
+
+
+def offers_sql(text: str) -> bool:
+    """The reply asks whether to do it in SQL ("Would you like me to build this chart using a SQL query instead?")."""
+    return bool(_SQL_OFFER.search(text or ""))
+
+
+def can_make_sql(ctx: Any, dashboard_id: int) -> bool:
+    from app.ai.tools.build import sql_base
+
+    try:
+        return sql_base(ctx, dashboard_id) is not None
+    except m.MetabaseError:
+        return False
+
+
+def without_sql_offer(text: str) -> str:
+    """The reply without its offer of a SQL chart the app cannot make here, and saying so instead."""
+    rest = _SQL_OFFER.sub("", text or "").strip()
+    return f"{rest} {NO_SQL_HERE}".strip()
+
+
 def picked_specs(plan: list[str], specs: list[JsonDict]) -> list[JsonDict]:
     """The saved specs of the offered charts the user picked; [] unless every picked one has its spec."""
     found = [next((sp for sp in specs if str(sp.get("title", "")).lower() == t.lower()), None) for t in plan]
@@ -1054,6 +1078,8 @@ class Agent:
                     turn = ask(partial(session.say, OFFER_NOTE), OFFER_NOTE if traced else None)
                     continue
                 text = no_false_yes(text)
+                if offers_sql(text) and not can_make_sql(ctx, dashboard_id):  # live: offered, then "cannot be done"
+                    text = without_sql_offer(text)
                 if ctx.offered:  # the app lists only the suggested charts that can really be built
                     text = offer_reply(ctx.offered)
                     service.remember_offer(user_id, dashboard_id, ctx.offered)  # a yes builds exactly these

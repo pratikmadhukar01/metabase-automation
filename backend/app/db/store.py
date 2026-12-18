@@ -26,6 +26,7 @@ from app.db.tables import (
     change_proposals,
     chat_messages,
     dashboard_ideas,
+    preferences,
     rate_events,
     users,
 )
@@ -68,12 +69,21 @@ PROPOSAL_FIELDS = (
     "args",
     "fingerprint",
     "ops",  # a chart's look: each setting it sets or removes (app/changes/format.py)
+    "look",  # a new chart's size and colour: the dashboard's rules, its own pattern, the user's habits
     "tiles",  # the same look on visualizer tiles of that chart (their own settings win over the chart's)
 )
 
 
 def _dt(seconds: float | None = None) -> datetime:
     return datetime.fromtimestamp(time.time() if seconds is None else seconds, tz=timezone.utc)
+
+
+def _bare(taught_by: str) -> str:
+    return taught_by.removeprefix("said:")
+
+
+def _said(taught_by: str) -> bool:
+    return taught_by == "chat" or taught_by.startswith("said:")
 
 
 def _secs(value: datetime | None) -> float | None:
@@ -477,6 +487,64 @@ class Store:
                     c.execute(insert(dashboard_ideas).values(metabase_dashboard_id=dashboard_id, **values))
         except IntegrityError:  # two requests made ideas for the same dashboard at once: the other one saved them
             pass
+
+    # ---- memory: a dashboard's rules and a user's habits (app/services/memory.py decides what they mean) ----
+    def preferences(self, scope: str, target: int) -> list[JsonDict]:
+        rows = self._all(select(preferences).where(preferences.c.scope == scope, preferences.c.target == target)
+                         .order_by(preferences.c.id))  # fmt: skip
+        return [dict(r._mapping, updated_at=_secs(r.updated_at), changes=list(r.changes or [])) for r in rows]
+
+    def preference(self, pref_id: int) -> JsonDict | None:
+        row = self._one(select(preferences).where(preferences.c.id == pref_id))
+        return dict(row._mapping, changes=list(row.changes or [])) if row else None
+
+    def remember(self, scope: str, target: int, dashboard_id: int | None, user_id: int, key: str, value: Any,
+                 source: str, taught_by: str) -> JsonDict:  # fmt: skip
+        """Upsert one rule. The same value again: seen once more (taught_by added); a new value replaces the old
+        one and starts again. `taught_by`: the approved change's id ("said:<id>" when its request said "always"), or
+        "chat" for a rule the user said in chat. A rule is "said" while something that said it still teaches it."""
+        where = (preferences.c.scope == scope, preferences.c.target == target, preferences.c.key == key)
+        for _ in range(2):  # a second request saving the same rule at once: read it again and add to it
+            with self.engine.begin() as c:
+                row = c.execute(select(preferences).where(*where)).first()
+                if row is not None and row.value == value:
+                    taught = [t for t in (row.changes or []) if _bare(t) != _bare(taught_by)] + [taught_by]
+                    src = "said" if any(_said(t) for t in taught) else "repeated"
+                else:
+                    taught, src = [taught_by], "said" if _said(taught_by) else source
+                values = {"value": value, "source": src, "seen": len(taught), "changes": taught,
+                          "from_change": None if taught_by == "chat" else _bare(taught_by), "user_id": user_id,
+                          "metabase_dashboard_id": dashboard_id, "updated_at": _dt()}  # fmt: skip
+                try:
+                    if row is None:
+                        c.execute(insert(preferences).values(scope=scope, target=target, key=key, **values))
+                    else:
+                        c.execute(update(preferences).where(preferences.c.id == row.id).values(**values))
+                    break
+                except IntegrityError:
+                    continue
+        return next(r for r in self.preferences(scope, target) if r["key"] == key)
+
+    def forget_change(self, proposal_id: str, places: list[tuple[str, int]]) -> int:
+        """Undo: what this change taught is taken away. A rule no change or chat still teaches is removed."""
+        gone = 0
+        for scope, target in places:
+            for r in self.preferences(scope, target):
+                if proposal_id not in [_bare(t) for t in r["changes"]]:
+                    continue
+                left = [t for t in r["changes"] if _bare(t) != proposal_id]
+                if not left:
+                    self._write(delete(preferences).where(preferences.c.id == r["id"]))
+                    gone += 1
+                else:
+                    self._write(update(preferences).where(preferences.c.id == r["id"]).values(
+                        changes=left, seen=len(left), from_change=next((_bare(t) for t in reversed(left) if t != "chat"),
+                                                                       None),
+                        source="said" if any(_said(t) for t in left) else "repeated"))  # fmt: skip
+        return gone
+
+    def forget_preference(self, pref_id: int) -> None:
+        self._write(delete(preferences).where(preferences.c.id == pref_id))
 
     def dismissed_ideas(self, user_id: int, dashboard_id: int, within_seconds: float) -> set[str]:
         rows = self._all(

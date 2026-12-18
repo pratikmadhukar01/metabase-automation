@@ -161,3 +161,24 @@ dashboard_ideas = Table(
     Column("ideas", Json, nullable=False),
     _now(),
 )
+
+# what the assistant remembers: a dashboard's rules (for everyone on it) and a user's habits (on every dashboard).
+# One row per scope + owner + key. Learned in code on Approve (and removed on Undo), or saved at once when the user
+# says "always" / "from now on". A rule is in force when the user said it, or after it was seen twice.
+preferences = Table(
+    "preferences",
+    metadata,
+    Column("id", Id, primary_key=True, autoincrement=True),
+    Column("scope", String(10), nullable=False),  # dashboard or user
+    Column("target", Id, nullable=False),  # the Metabase dashboard id, or the user id
+    Column("metabase_dashboard_id", Integer),  # the dashboard it was learned on
+    Column("user_id", Id, ForeignKey("users.id"), nullable=False),  # who taught it (owner, for a habit)
+    Column("key", String(80), nullable=False),  # per_row, chart_width, chart_height, color.bar, note.<words> ...
+    Column("value", Json, nullable=False),
+    Column("source", String(12), nullable=False),  # said or repeated
+    Column("seen", Integer, nullable=False, server_default="1"),
+    Column("from_change", String(32)),  # the last approved change it was learned from
+    Column("changes", Json),  # every approved change that taught it (Undo takes one away)
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Index("ux_preferences_scope_target_key", "scope", "target", "key", unique=True),
+)

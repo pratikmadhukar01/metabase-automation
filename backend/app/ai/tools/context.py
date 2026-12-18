@@ -25,6 +25,14 @@ class Context:
         self.pending_new: list[str] = []  # titles of new charts waiting in an open preview (BUG-12)
         self.offered: list[JsonDict] = []  # charts checked with offer_charts this turn: the app lists them
         self.refused_measure = ""  # a measure refused this turn ("revenue"): nothing else may stand in for it
+        self.load_rules: Any = lambda dashboard_id: {}  # what the app remembers (set by the service: memory.rules)
+        self._rules: dict[int | None, JsonDict] = {}
+
+    def rules(self, dashboard_id: int | None) -> JsonDict:
+        """The dashboard's rules and the user's habits in force there (app/services/memory.py), read once."""
+        if dashboard_id not in self._rules:
+            self._rules[dashboard_id] = self.load_rules(dashboard_id) or {}
+        return self._rules[dashboard_id]
 
     def heard(self) -> str:
         """What the user asked for: now, earlier in the request, and what a "yes" agrees to (their message before).

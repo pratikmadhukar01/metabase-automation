@@ -59,7 +59,7 @@ EXPECT_KEYS = {
     "charts_min", "dash_filter_on", "query", "dash_charts", "sql_has", "sql_lacks", "reply_has", "reply_lacks",
     "items", "items_count", "chart_tab", "next_steps_min", "dash_filters_count", "removes_filters", "arrange", "to_tab",
     "odd_one_joins", "edits_text", "removes_text", "filter_name", "filter_type", "multi_select", "sets", "hides", "tiles",
-    "rule",
+    "rule", "look", "position",
 }  # fmt: skip
 ITEM_EXPECT_KEYS = EXPECT_KEYS - {"outcome", "items", "items_count", "reply_has", "reply_lacks"}
 
@@ -202,6 +202,9 @@ def proposal_problems(exp, full):
             lambda: (full.get("layout_action"), full.get("chart_id"), full.get("arrange")),
         ),
         ("display", lambda v: full.get("new_display") == v, lambda: full.get("new_display")),
+        ("position", lambda v: full.get("position") == v, lambda: full.get("position")),  # a new chart: top / bottom
+        # a new chart's size and colour from what is remembered: {"size_x": 8, "color": "#88BF4D"}
+        ("look", lambda v: all((full.get("look") or {}).get(k) == x for k, x in v.items()), lambda: full.get("look")),
         (
             "title_contains",
             lambda v: v.lower() in str(full.get("new_title", "")).lower(),
@@ -332,6 +335,8 @@ def _run_case(model, case, context_version):
     bob = store.sign_in_user(102, "bob@example.test")["id"]
     svc.access.grant(alice, 4, "Sales Overview", "read" if (case.get("patch") or {}).get("view_only") else "write")
     svc.access.grant(bob, 6, "Marketing Overview")
+    for scope, key, value in case.get("prefs", []):  # remembered rules: ["dashboard" | "user", key, value]
+        store.remember(scope, 4 if scope == "dashboard" else alice, 4, alice, key, value, "said", "chat")
     for role, text in case.get("history", []):
         store.add_message(alice, 4, role, text)
     store.add_message(alice, 4, "user", case["message"])

@@ -38,6 +38,7 @@ from app.integrations import mbql
 from app.integrations import metabase as m
 from app.integrations.shapes import dashcard_for_chart, database_of, native_sql
 from app.safety import sqlcheck
+from app.services import memory
 
 MAX_NEW_CHARTS = 6
 MAX_TEXT = 500
@@ -1270,16 +1271,25 @@ def propose_new_chart(
         return {"error": spec}
     tab = str(tab or "").strip()[:100] or None  # may be a tab added earlier in the same message: checked on preview
     where = f' on the "{tab}" tab' if tab else ""
-    said_top = bool(_AT_TOP.search(ctx.said or "")) and not re.search(r"\btop\s+\d", ctx.said or "")
-    position = str(position or "").lower() if str(position or "").lower() in ("top", "bottom") else (
-        "top" if said_top else "bottom")  # fmt: skip
+    heard = ctx.heard()
+    said_top = bool(_AT_TOP.search(heard)) and not re.search(r"\btop\s+\d", heard)
+    noted_top = any(_AT_TOP.search(str(r["value"])) or re.search(r"\btop\b", str(r["value"]), re.I)
+                    for k, r in ctx.rules(dashboard_id).items() if k.startswith("note."))  # fmt: skip
+    asked = str(position or "").lower()
+    # the top only when the user (or a remembered rule) said so: live, a new chart went to the top unasked
+    position = "top" if said_top or (asked == "top" and (noted_top or not ctx.said)) else "bottom"
     where += " at the top" if position == "top" else ""
+    tabs = dash.get("tabs") or []
+    tab_id = next((t["id"] for t in tabs if str(t.get("name", "")).lower() == (tab or "").lower()),
+                  tabs[0]["id"] if tabs else None)  # fmt: skip
+    look = memory.new_chart_look(ctx.rules(dashboard_id), dash, tab_id, spec["display"])
+    remembered = f' ({"; ".join(look["why"])})' if look["why"] else ""
     return _save(
         ctx, dashboard_id, kind="new_chart", field="new_chart", chart_name=spec["title"], new_title=spec["title"],
         new_display=spec["display"], new_query=spec["query"], database_id=spec["database_id"], table_id=spec["table_id"],
         old_sig=signature(dash["dashcards"]), explain=(explain or "").strip()[:300], old="Does not exist yet",
-        new=f'A new {spec["display"]} chart "{spec["title"]}"{where}: {spec["words"]}', tab_name=tab,
-        position=position,
+        new=f'A new {spec["display"]} chart "{spec["title"]}"{where}: {spec["words"]}{remembered}', tab_name=tab,
+        position=position, look={k: v for k, v in look.items() if k != "why"},
     )  # fmt: skip
 
 
@@ -1350,6 +1360,7 @@ def propose_new_dashboard(
         ctx, dashboard_id, kind="new_dashboard", field="new_dashboard", chart_name="New dashboard", new_title=name,
         new_charts=[{k: s.get(k) for k in ("title", "display", "database_id", "table_id", "query", "tab")} for s in specs],
         new_tabs=tab_names or None, new_filters=new_filters, heading=(heading or "").strip()[:200] or None, old="Does not exist yet", new=new,
+        look=memory.new_dashboard_look(ctx.rules(None)) or None,  # None: the user's habits only
     )  # fmt: skip
 
 

@@ -25,6 +25,7 @@ from app.ai.tools.context import Context
 from app.ai.tools.format import as_drawn, look_words
 from app.ai.tools import tables as table_rules
 from app.ai.tools.sql import engine_of
+from app.services import memory
 from app.changes.charts import column_kind
 from app.changes.dashboard import picks_several, text_boxes, type_name
 from app.changes.filters import DATE_HELP, default_text, is_date, is_number
@@ -657,4 +658,7 @@ def build(version: str, service: Service, user_id: int, dashboard_id: int, ctx: 
     built = VERSIONS[version](service, user_id, dashboard_id, ctx)
     limit = V1_HISTORY if version == "v1" else V2_HISTORY
     built.history = _long_chat_note(service, user_id, dashboard_id, built.history, limit)
+    remembered = memory.ai_line(ctx.rules(dashboard_id))  # one short line, after the cached rules
+    if remembered:
+        built.system += "\n\n" + remembered
     return built

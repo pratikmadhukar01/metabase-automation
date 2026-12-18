@@ -235,3 +235,17 @@ def test_a_refusal_reaches_people_without_the_words_for_the_ai():
             "A Metabase admin can give access. Say so plainly. Charts built without SQL (propose_new_chart) still work.")
     out = asyncio.run(on_service_error(None, ServiceError(400, text))).body.decode()
     assert "admin can give access" in out and "propose_" not in out and "Say so" not in out
+
+
+def test_the_preferences_list_and_remove_through_the_web(web):
+    """Memory: the Preferences panel's two calls, signed in as the user."""
+    client, main, *_ = web
+    client.post("/api/auth/login", json={"email": "alice@example.test", "password": "alice-pw"})
+    uid = main.store.sign_in_user(101, "alice@example.test")["id"]
+    main.store.remember("dashboard", 4, 4, uid, "per_row", 3, "said", "chat")
+    r = client.get("/api/dashboards/4/preferences")
+    assert r.status_code == 200 and r.json()["dashboard"][0]["text"] == "3 charts per row"
+    rid = r.json()["dashboard"][0]["id"]
+    assert client.delete(f"/api/dashboards/4/preferences/{rid}").status_code == 200
+    assert client.get("/api/dashboards/4/preferences").json()["dashboard"] == []
+    assert client.get("/api/dashboards/6/preferences").status_code == 403

@@ -28,7 +28,7 @@ from app.db.store import Store
 from app.integrations import mbql
 from app.integrations import metabase as m
 from app.integrations import shapes
-from app.services import metrics
+from app.services import memory, metrics
 from app.services.access import Access, MetabaseAccess, NotSignedIn
 
 log = logging.getLogger(__name__)
@@ -430,7 +430,9 @@ class Service:
 
     def context(self, user_id: int, dashboard_ids: Iterable[int] | None = None) -> tools.Context:
         ids = dashboard_ids if dashboard_ids is not None else [d["id"] for d in self.dashboards(user_id)]
-        return tools.Context(user_id, ids)
+        ctx = tools.Context(user_id, ids)
+        ctx.load_rules = lambda dashboard_id: memory.rules(self.store, user_id, dashboard_id)
+        return ctx
 
     def proposal(self, user_id: int, proposal_id: str) -> Proposal:
         """One of the user's proposals as it is now (a reopened preview checks it is still waiting: BUG-29)."""
@@ -848,6 +850,7 @@ class Service:
             self.store.audit("idea_applied", user_id, p["dashboard_id"], p["id"], {"key": p["idea_key"]})
         self.store.audit("approved", user_id, p["dashboard_id"], p["id"], {"backup_id": out.get("backup_id")})
         self._score_outcome(p, "approved")
+        self._learn(user_id, p)
         log.info(
             "approved proposal=%s user=%s dashboard=%s backup=%s",
             p["id"],
@@ -867,7 +870,78 @@ class Service:
         except Exception:
             self.store.claim(p["id"], UNDOING, "applied")  # not undone: Undo stays possible
             raise
+        try:  # what the change taught is taken back with it
+            memory.forget(self.store, user_id, p["dashboard_id"], p["id"])
+        except Exception:
+            log.exception("could not take back what proposal=%s taught", p["id"])
         return p
+
+    def preferences(self, user_id: int, dashboard_id: int) -> JsonDict:
+        """The Preferences list: this dashboard's rules (everyone on it) and the user's own habits. A rule is in
+        force when said, or seen twice; seen once it is still being learned."""
+        level = self.require_dashboard(user_id, dashboard_id)
+        board = self.store.preferences("dashboard", dashboard_id)
+        mine = self.store.preferences("user", user_id)
+        names = {uid: (self.store.get_user(uid) or {}).get("username") for uid in {r["user_id"] for r in board}}
+
+        def shown(r: JsonDict, can_remove: bool) -> JsonDict:
+            return {
+                "id": r["id"],
+                "text": memory.describe(r["key"], r["value"]),
+                "how": "you said it" if r["source"] == "said" and r["user_id"] == user_id else
+                       f"said by {names.get(r['user_id'], 'a colleague')}" if r["source"] == "said" else
+                       f"seen in {r['seen']} approved changes" if memory.in_force(r) else
+                       "seen once: becomes a rule if you do it again",
+                "active": memory.in_force(r),
+                "can_remove": can_remove,
+            }  # fmt: skip
+
+        return {
+            "dashboard": [shown(r, level == "write") for r in board],
+            "mine": [shown(r, True) for r in mine],
+        }
+
+    def forget_preference(self, user_id: int, dashboard_id: int, pref_id: int) -> JsonDict:
+        """Remove one rule: a dashboard's rule by someone who may change that dashboard, a habit by its owner."""
+        r = self.store.preference(pref_id)
+        ok = r is not None and (
+            (r["scope"] == "user" and r["target"] == user_id)
+            or (r["scope"] == "dashboard" and r["target"] == dashboard_id)
+        )
+        if not ok:
+            raise ServiceError(404, "That preference is not here any more.")
+        if r["scope"] == "dashboard":
+            self.require_dashboard(user_id, dashboard_id, write=True)
+        self.store.forget_preference(pref_id)
+        self.store.audit("preference_removed", user_id, dashboard_id, None,
+                         {"key": r["key"], "scope": r["scope"]})  # fmt: skip
+        return {"ok": True}
+
+    def _learn(self, user_id: int, p: Proposal) -> None:
+        """An approved change teaches the dashboard's rules and the user's habits (app/services/memory.py). A
+        failure here never undoes the approve."""
+        if p.get("kind") in NEW_DASHBOARD_KINDS:
+            return
+        try:
+            kinds = [i.get("kind") for i in p.get("items") or []] + [p.get("kind")]
+            dash = m.get_dashboard(p["dashboard_id"]) if "format" in kinds else None  # a colour: which chart type
+            memory.learn(self.store, user_id, p, dash)
+        except Exception:
+            log.exception("could not learn from proposal=%s", p["id"])
+
+    def _save_said(self, user_id: int, dashboard_id: int, message: str, level: str) -> str:
+        """'From now on ...': the rule is saved at once (the dashboard's when the user may change it, else theirs).
+        Returns the line added to the reply."""
+        try:
+            rows = memory.save_said(self.store, user_id, dashboard_id, message, level == "write")
+        except Exception:
+            log.exception("could not save a said preference")
+            return ""
+        if not rows:
+            return ""
+        where = "for this dashboard" if rows[0]["scope"] == "dashboard" else "as your habit (all your dashboards)"
+        what = "; ".join(memory.describe(r["key"], r["value"]) for r in rows)
+        return f"Remembered {where}: {what}. You can remove it under Preferences."
 
     def _undo(self, user_id: int, p: Proposal) -> None:
         try:
@@ -986,7 +1060,7 @@ class Service:
     ) -> JsonDict:
         """One chat message. idea: the suggestion the user is trying ("Try it"); a change made for it carries its
         key, so the suggestion goes away once the change is approved."""
-        self.require_dashboard(user_id, dashboard_id)
+        level = self.require_dashboard(user_id, dashboard_id)
         message = (message or "").strip()
         if not message:
             raise ServiceError(400, "Please type a message.")
@@ -997,12 +1071,15 @@ class Service:
         self.check_budget(user_id)
         self.store.rate_add("chat", user_id)
         self.store.add_message(user_id, dashboard_id, "user", message)
+        remembered = self._save_said(user_id, dashboard_id, message, level)  # before the AI: it sees the rule
         started = time.time()
         with tracing.span("chat", tracing.AGENT, {"input.value": message}) as root:
             result = agent.handle(self, user_id, dashboard_id, message)
             p = result.get("proposal")
             if p and idea and re.fullmatch(r"(idea|next|tip):[\w:,.-]{1,110}", idea):
                 self._link_idea(user_id, p, idea)
+            if remembered and not result.get("error"):
+                result["reply"] = f"{result['reply'].rstrip()}\n\n{remembered}"
             outcome = "error" if result.get("error") else "proposal" if p else "answer"
             if tracing.enabled():
                 self._trace_chat(root, user_id, dashboard_id, result, outcome)

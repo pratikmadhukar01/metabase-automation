@@ -1044,7 +1044,8 @@ def test_new_charts_asked_at_the_top_go_to_the_top_side_by_side(svc, mb, alice):
     new = {dc["card_id"]: (dc["row"], dc["col"]) for dc in cards if dc["card_id"] in (p["new_card_id"], q["new_card_id"])}
     assert new[p["new_card_id"]] == (0, 0) and new[q["new_card_id"]] == (0, 12)  # side by side, in order
     others = [dc for dc in cards if dc["card_id"] not in new]
-    assert min(dc["row"] for dc in others) >= 6  # the old charts moved down, none overlaps
+    tall = next(dc["size_y"] for dc in cards if dc["card_id"] == p["new_card_id"])
+    assert tall == 4 and min(dc["row"] for dc in others) >= 4  # as tall as the dashboard's charts; the old ones moved down
     from app.changes.layout import overlaps
     assert not any(overlaps(a, b) for i, a in enumerate(cards) for b in cards[i + 1:])
 

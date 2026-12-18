@@ -220,6 +220,16 @@ def suggestion_feedback(dashboard_id: int, body: FeedbackBody, user: JsonDict = 
     return {"ok": True}
 
 
+@app.get("/api/dashboards/{dashboard_id}/preferences")
+def preferences(dashboard_id: int, user: JsonDict = Depends(current_user)) -> JsonDict:
+    return service.preferences(user["id"], dashboard_id)
+
+
+@app.delete("/api/dashboards/{dashboard_id}/preferences/{pref_id}")
+def forget_preference(dashboard_id: int, pref_id: int, user: JsonDict = Depends(current_user)) -> JsonDict:
+    return service.forget_preference(user["id"], dashboard_id, pref_id)
+
+
 @app.post("/api/traces/{trace_id}/feedback")
 def thumbs(trace_id: int, body: ThumbsBody, user: JsonDict = Depends(current_user)) -> JsonDict:
     service.feedback(user["id"], trace_id, body.value, body.note)

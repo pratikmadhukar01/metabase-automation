@@ -235,6 +235,11 @@ def propose_arrange(
     guard = size_not_asked(ctx, dash, ids, per_row, height)
     if guard:
         return {"error": guard}
+    rules = {k: r for k, r in ctx.rules(dashboard_id).items() if r["scope"] == "dashboard"}  # its own rule first
+    if per_row is None and "per_row" in rules:
+        per_row = max(1, min(MAX_PER_ROW, int(rules["per_row"]["value"])))
+    if height is None and "chart_height" in rules:
+        height = max(2, min(20, int(rules["chart_height"]["value"])))
     after = arrange(dash["dashcards"], ids, per_row, height)
     try:
         build_dashboard_layout_payload(dash, after)

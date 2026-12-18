@@ -154,6 +154,7 @@
   .item { border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; }
   .item .meta { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--faint); margin-bottom: 4px; }
   .item .what { overflow-wrap: anywhere; }
+  .pref-head { font-size: 13px; margin: 14px 0 6px; } .item.learning { opacity: .7; }
   .item .actions { margin-top: 8px; display: flex; gap: 6px; }
   .status { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; color: var(--muted); text-transform: capitalize; }
   .status.applied { color: var(--ok); } .status.pending { color: var(--warn); }
@@ -322,6 +323,7 @@
         <div class="tabs" role="tablist">
           <button class="btn quiet small on" data-tab="chat" role="tab">Assistant</button>
           <button class="btn quiet small" data-tab="history" role="tab">History</button>
+          <button class="btn quiet small" data-tab="prefs" role="tab" title="What the assistant remembers">Preferences</button>
           <button class="btn quiet small" data-tab="guide" role="tab">Help</button>
         </div>
         <button class="btn quiet small" id="drawerClose" title="Close (Esc)" aria-label="Close panel"><svg class="icon"><use href="#i-x"/></svg></button>
@@ -340,6 +342,7 @@
       </div>
 
       <div class="tab" id="historyTab" hidden><div class="list" id="history"></div></div>
+      <div class="tab" id="prefsTab" hidden><div class="list" id="prefs"></div></div>
       <div class="tab" id="guideTab" hidden><div class="list help" id="guide"></div></div>
 
       <details class="dev" id="devBox" hidden>
@@ -482,8 +485,10 @@ $('banner').addEventListener('mouseleave', () => bannerLater(8000));
 function showTab(name) {
   document.querySelectorAll('.panel-head [data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === name));
   $('chatTab').hidden = name !== 'chat'; $('guideTab').hidden = name !== 'guide'; $('historyTab').hidden = name !== 'history';
+  $('prefsTab').hidden = name !== 'prefs';
   markTopButtons(state.panel ? name : null);
   if (name === 'history') loadHistory();
+  if (name === 'prefs') loadPreferences();
   if (name === 'chat') setTimeout(() => $('msg').focus(), 50);
 }
 function openPanel(tab) { state.panel = true; $('drawer').hidden = false; showTab(tab || 'chat'); }
@@ -1008,6 +1013,36 @@ async function loadHistory() {
   const pending = rows.find(r => r.status === 'pending');
   if ($('reviewPane').hidden) state.pending = pending || null;
   updatePending();
+}
+
+/* ---------------------------------------------------------------- what the assistant remembers */
+/* this dashboard's rules (everyone on it) and the user's own habits (all their dashboards), each with a remove button */
+async function loadPreferences() {
+  const id = state.current; if (!id) return;
+  let data;
+  try { data = await api('GET', `/api/dashboards/${id}/preferences`); } catch (e) { return; }
+  if (id !== state.current) return;
+  const box = $('prefs'); box.innerHTML = '';
+  box.appendChild(el('div', 'empty', 'Say "from now on ..." or "always ..." in the chat to set a rule. Changes you approve twice the same way become one too. What you ask in a message always comes first.'));
+  [['This dashboard', data.dashboard, 'No rules for this dashboard yet. New charts follow how its charts already look.'],
+   ['My habits', data.mine, 'No habits yet. They apply on dashboards that have no rule of their own.']].forEach(([title, rows, none]) => {
+    box.appendChild(el('h3', 'pref-head', title));
+    if (!rows.length) box.appendChild(el('div', 'empty', none));
+    rows.forEach(r => {
+      const d = el('div', 'item' + (r.active ? '' : ' learning')), meta = el('div', 'meta');
+      meta.append(el('span', 'tag', r.active ? 'in use' : 'learning'), el('span', '', r.how));
+      d.append(el('div', 'what', r.text), meta);
+      if (r.can_remove) {
+        const acts = el('div', 'actions');
+        acts.appendChild(btn('small', 'Remove', async () => {
+          try { await api('DELETE', `/api/dashboards/${id}/preferences/${r.id}`); } catch (e) { return; }
+          loadPreferences();
+        }));
+        d.appendChild(acts);
+      }
+      box.appendChild(d);
+    });
+  });
 }
 
 /* ---------------------------------------------------------------- dashboards */

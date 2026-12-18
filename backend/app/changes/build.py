@@ -29,8 +29,9 @@ def table_fields(database_id: int, table_id: int) -> list[JsonDict]:
     return table.get("fields") or []
 
 
-def viz_for(display: str, spec: JsonDict) -> JsonDict:
-    """Axis / slice settings so the chart draws the right columns."""
+def viz_for(display: str, spec: JsonDict, color: str | None = None) -> JsonDict:
+    """Axis / slice settings so the chart draws the right columns. color: one colour for a one-series chart (a
+    remembered preference)."""
     dims, metrics = mbql.result_columns(spec)
     if not (dims and metrics):
         return {}
@@ -41,6 +42,8 @@ def viz_for(display: str, spec: JsonDict) -> JsonDict:
         shapes = mbql.series_shapes(spec)
         if shapes and display == "combo":  # each measure drawn as asked (bars + a line)
             out["series_settings"] = {n: {"display": d} for n, d in shapes.items()}
+        if color and len(dims) == 1 and len(metrics) == 1 and display != "waterfall":  # one series: one colour
+            out.setdefault("series_settings", {}).setdefault(metrics[0], {})["color"] = color
         if spec.get("stacked") and display in ("bar", "area", "row", "combo"):
             out["stackable.stack_type"] = spec["stacked"]
         return out
@@ -58,7 +61,7 @@ def make_card(spec_item: JsonDict, collection_id: int | None) -> tuple[JsonDict,
         "display": spec_item["display"],
         "type": "question",
         "dataset_query": mbql.build(spec, spec_item["table_id"], spec_item["database_id"], fields, lookup),
-        "visualization_settings": viz_for(spec_item["display"], spec),
+        "visualization_settings": viz_for(spec_item["display"], spec, spec_item.get("color")),
         "collection_id": collection_id,
     }
     card = m.mb("POST", "/api/card", json=body)
@@ -102,8 +105,8 @@ def _like(dash: JsonDict, card: JsonDict, p: Proposal) -> JsonDict:
     fields = table_fields(p["database_id"], p["table_id"])
     return {
         "dashboard_tab_id": tab_id,
-        "size_x": CHART_W,
-        "size_y": CHART_H,
+        "size_x": int((p.get("look") or {}).get("size_x") or CHART_W),  # remembered size, or the dashboard's own
+        "size_y": int((p.get("look") or {}).get("size_y") or CHART_H),
         "parameter_mappings": _mappings_for(dash, card, fields, p["table_id"]),
         "at_top": p.get("position") == "top",
     }
@@ -114,7 +117,8 @@ def prepare_new_chart(p: Proposal, live: JsonDict) -> JsonDict:
     """Make the new chart and test-run it. Sets p["new_card_id"]; the caller deletes it if anything later fails."""
     card, p["warnings"] = make_card(
         {k: p[k] for k in ("database_id", "table_id")}
-        | {"title": p["new_title"], "display": p["new_display"], "query": p["new_query"]},
+        | {"title": p["new_title"], "display": p["new_display"], "query": p["new_query"],
+           "color": (p.get("look") or {}).get("color")},
         live.get("collection_id"),
     )
     p["new_card_id"] = card["id"]
@@ -184,15 +188,19 @@ def preview_new_dashboard(p: Proposal) -> JsonDict:
             if p.get("heading") and (tab_id is None or tab_id == tabs[0]["id"]):
                 dashcards.append(dict(_heading(p["heading"], -100), **({"dashboard_tab_id": tab_id} if tabs else {})))
                 row = 1
+            look = p.get("look") or {}  # the user's habits (a new dashboard has no rules or pattern of its own)
+            per_row, tall = int(look.get("per_row") or 2), int(look.get("size_y") or CHART_H)
             for i, item in enumerate(items):
-                card, w = make_card(item, collection_id)
+                card, w = make_card(dict(item, color=(look.get("colors") or {}).get(item.get("display"))), collection_id)
                 made.append(card["id"])
                 warnings += w
-                width = GRID if len(items) == 1 or (i == len(items) - 1 and i % 2 == 0) else CHART_W
+                in_row = min(per_row, len(items) - (i // per_row) * per_row)  # the last row shares the full width
+                width = GRID // in_row
                 n += 1
                 dc_id = -n
-                dc = {"id": dc_id, "card_id": card["id"], "row": row + (i // 2) * CHART_H, "col": (i % 2) * CHART_W,
-                      "size_x": width, "size_y": CHART_H, "parameter_mappings": [], "visualization_settings": {}}  # fmt: skip
+                dc = {"id": dc_id, "card_id": card["id"], "row": row + (i // per_row) * tall,
+                      "col": (i % per_row) * width, "size_x": width, "size_y": tall, "parameter_mappings": [],
+                      "visualization_settings": {}}  # fmt: skip
                 if tabs:
                     dc["dashboard_tab_id"] = tab_id
                 dashcards.append(dc)

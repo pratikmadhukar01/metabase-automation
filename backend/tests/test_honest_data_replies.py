@@ -14,7 +14,7 @@ def test_no_numbers_is_not_a_claim_that_data_is_missing():
     assert not agent.says_no_data("Your data access does not allow this calculation.")
 
 
-def test_a_copied_history_line_is_sent_back_once_then_never_shown(svc, store, alice):
+def test_a_copied_history_line_is_sent_back_once_then_never_shown(svc, store, mb, alice):
     # live: the reply was "[proposed: A new chart ...]" copied from the chat history, and nothing was made
     from app.ai.agent import Turn
     from tests.helpers import run_agent

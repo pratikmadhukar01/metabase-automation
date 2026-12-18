@@ -15,7 +15,7 @@ from app.ai import agent as agent_module  # noqa: E402
 from app.ai import contexts  # noqa: E402
 from app.ai import llm  # noqa: E402
 from app.ai.tools import tables  # noqa: E402
-from app.core import config  # noqa: E402,F401  loads .env now, so each test's clean-up below always comes after it
+from app.core import config  # noqa: E402  loads .env now, so each test's clean-up below always comes after it
 from app.db.store import Store  # noqa: E402
 from app.integrations import metabase  # noqa: E402
 from app.services.access import GrantsAccess  # noqa: E402
@@ -29,8 +29,18 @@ def pytest_addoption(parser):
 
 
 @pytest.fixture(autouse=True)
-def _clean_state(monkeypatch):
+def _clean_state(monkeypatch, tmp_path):
     """Things the app keeps in memory between calls are reset for every test."""
+    # never the real app database: the app (app.main) opens a throwaway SQLite file if a test starts it. CI has no
+    # real database, so a test that reached .env's one passed on a developer's PC and failed in CI.
+    monkeypatch.setattr(config, "DATABASE_URL", str(tmp_path / "app.db"))
+    # never the real Metabase: a test that forgot the fake (mb, sales ...) passed on a PC with Metabase running
+
+    def no_real_metabase(*args, **kwargs):
+        raise AssertionError("a test tried to reach the real Metabase; give it a fake (the mb fixture or fakes.use)")
+
+    for name in ("request", "get", "post", "put", "delete"):
+        monkeypatch.setattr(metabase.requests, name, no_real_metabase)
     contexts._cache.clear()
     tables._cache.clear()  # Metabase's answers about databases, tables and permissions
     monkeypatch.setattr(metabase, "_published_dashboards", {})

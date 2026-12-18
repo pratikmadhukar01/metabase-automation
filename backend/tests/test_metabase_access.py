@@ -224,12 +224,14 @@ def test_view_only_with_no_collection_of_their_own_gets_a_clear_refusal(svc, sal
     assert not sales.writes
 
 
-def test_a_refusal_reaches_people_without_the_words_for_the_ai():
+def test_a_refusal_reaches_people_without_the_words_for_the_ai(web):
     """BUG-44: developer tools showed a tool's instructions to the AI ("propose_query still work") in the toast."""
     import asyncio
 
-    from app.main import on_service_error
     from app.services.service import ServiceError
+
+    _, main, *_ = web  # the app on a test database (CI has no real one)
+    on_service_error = main.on_service_error
 
     text = (
         "Metabase does not let this user write SQL on Sales, so no SQL can be written or changed there. "

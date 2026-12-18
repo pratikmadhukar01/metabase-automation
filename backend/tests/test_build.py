@@ -913,7 +913,7 @@ def test_two_measures_asked_in_one_chart_are_both_built(svc, store, mb, alice):
     ], T98)  # fmt: skip
     assert "builds only one measure" in model.results[0][0]["response"]["error"]
     p = res["proposal"]
-    assert "Count of rows (as bar) and Sum of amount (as line) by created_at (month)" in p["new"]
+    assert "Number of orders (as bar) and Sum of amount (as line) by created_at (month)" in p["new"]
     draft = mb.cards[p["draft_id"]] if p.get("draft_id") in mb.cards else None
     made = draft or next(c for c in mb.cards.values() if c.get("name") == "Monthly Orders and Revenue")
     assert [a[0] for a in made["dataset_query"]["stages"][0]["aggregation"]] == ["count", "sum"]

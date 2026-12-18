@@ -85,12 +85,34 @@ ECHO_NOTE = (
     "the app's record of EARLIER previews; writing one makes nothing. Do what the user's latest message asks: call "
     "the propose tool for it now, or ask one short question if it is unclear."
 )
+_NOT_ASKING = "".join(
+    rf"(?<!\b{w} )"
+    for w in (
+        "shall",
+        "should",
+        "can",
+        "could",
+        "may",
+        "will",
+        "would",
+        "if",
+        "when",
+        "once",
+        "do",
+        "must",
+        "might",
+        "and",
+        "or",
+        "that",
+    )
+)
 _CLAIMS_CHANGE = re.compile(
     r"(^\s*\[proposed:|\bI(?:'ve|’ve| have) prepared\b|\bprepared (a|an|the|your)\b|"
     r"\b(look at|check|see|review|open) the preview\b|"
     r"\bthe preview (is|shows|has)\b|preview (is )?ready|approve or reject|compare before and after|"
     # v3 live: "I've built the new dashboard ... I've included an order count instead" when nothing was prepared
-    rf"\bI(?:'ve|’ve| have)?(?: (?:just|now|already|also|gone ahead and))? {_DONE}\b|"
+    # not a question or an offer: "Shall I set up these tabs?" (live: answered "nothing was prepared")
+    rf"{_NOT_ASKING}\bI(?:'ve|’ve| have)?(?: (?:just|now|already|also|gone ahead and))? {_DONE}\b|"
     rf"\b(has|have|is|are) (?:now )?been {_DONE}\b|\b(is|are) now (live|ready|on (the|your) dashboard)\b)",
     re.I,
 )
@@ -185,11 +207,13 @@ OFFER_NOTE = (
 )
 
 
-def unchecked_offer(text: str, steps: list[JsonDict]) -> bool:
-    """A reply that lists charts to add (two or more, ending with an offer to build) without offer_charts."""
+def unchecked_offer(text: str, steps: list[JsonDict], names: list[str] | None = None) -> bool:
+    """A reply that lists NEW charts to add (two or more, ending with an offer to build) without offer_charts. A list
+    of the dashboard's own charts (tabs or groups of them) is no such offer: live, "group these charts into 2 or 3
+    tabs" was sent back as an unchecked offer, the AI made up new charts, and the tab plan was lost."""
     if PLAN_START in (text or ""):  # a plan for a new dashboard: its yes builds it (checked then)
         return False
-    return len(offered_items(text or "")) >= 2 and not any(s.get("tool") == "offer_charts" for s in steps)
+    return len(offered_items(text or "", names)) >= 2 and not any(s.get("tool") == "offer_charts" for s in steps)
 
 
 def last_reply_in_full(service: Any, user_id: int, dashboard_id: int) -> str:
@@ -239,6 +263,31 @@ def offer_reply(offered: list[JsonDict]) -> str:
     head = "Here is a chart you could add:" if n == 1 else f"Here are {n} charts you could add:"
     ask = "Would you like me to add it?" if n == 1 else "Would you like me to add any of these?"
     return "\n".join([head, "", *lines, "", ask])
+
+
+_OFFER_INTRO = re.compile(r"^[^\n]*\b(here (is|are)|i (can|could) (add|suggest))\b[^\n]*\bcharts?\b[^\n]*:?\s*$",
+                          re.I | re.M)  # fmt: skip
+
+
+_ASKS_ABOUT_CHARTS = re.compile(r"[^.!?\n]*\b(charts?|offer|add (it|them|these|this))\b[^.!?\n]*\?", re.I)
+
+
+def with_offer(text: str, offered: list[JsonDict], steps: list[JsonDict], names: list[str] | None = None) -> str:
+    """The app's list of the checked charts, after what else the reply says (an answer, a tab plan). The charts the
+    model sent to offer_charts (built or not), its "here are ..." line and its offer question are left out: the
+    app's list replaces them."""
+    rest = text or ""
+    sent = {str(c.get("title") or "").strip().lower() for s in steps if s.get("tool") == "offer_charts"
+            for c in (s.get("args") or {}).get("charts") or [] if isinstance(c, dict)}  # fmt: skip
+    sent |= {str(o["title"]).lower() for o in offered} | {t.lower() for t in offered_items(rest, names)}
+    for block, title in zip(_item_blocks(rest), _list_titles(rest)):
+        if title.lower() in sent:
+            rest = rest.replace(block, "")
+    rest = _ASKS_ABOUT_CHARTS.sub("", _OFFER_ASK.sub("", rest))
+    rest = _OFFER_INTRO.sub("", rest)
+    rest = re.sub(r"\n{3,}", "\n\n", rest).strip()
+    listed = offer_reply(offered)
+    return f"{rest}\n\n{listed}" if len(re.sub(r"\W", "", rest)) >= 30 else listed
 
 
 def with_chips_note(reply: str, said: str) -> str:
@@ -364,14 +413,49 @@ def picked(items: list[str], said: str) -> list[str]:
 _REGROUPS = re.compile(r"\b(tabs?|group(s|ed|ing)?|move|moving|organi[sz]e|rearrange|sections?|layout)\b", re.I)
 
 
-def offered_items(last_reply: str) -> list[str]:
+def offered_items(last_reply: str, names: list[str] | None = None) -> list[str]:
     """The numbered charts a reply offered to build ([] when it did not end by offering them). A plan that puts the
     dashboard's own charts into tabs or groups is no offer of new charts (live: "Shall I create these 3 tabs and
-    move the charts onto them?" was sent back to be checked as charts, and the plan was lost)."""
+    move the charts onto them?" was sent back to be checked as charts, and the plan was lost). With the dashboard's
+    chart names, an item that lists them ("Customers: Count by City, ...") is a group of them, not a new chart (one
+    named like an existing chart may still be a new one: a copy for a new tab)."""
     ask = _OFFER_ASK.search(last_reply or "")
     if not ask or _REGROUPS.search(ask.group(0)):
         return []
-    return _list_titles(last_reply)
+    titles = _list_titles(last_reply)
+    if not names:
+        return titles
+    blocks = _item_blocks(last_reply)
+    own = {_entry(n) for n in names if n}
+    new = [t for t, block in zip(titles, blocks) if not own & _entries(block)]  # a group lists the charts it holds
+    return new if len(blocks) == len(titles) else titles
+
+
+def _entry(text: str) -> str:
+    """A list entry as a bare name: no markdown, ids, notes in brackets or numbering."""
+    text = re.sub(r"\*+|`|\([^)]*\)|^\s*(\d+[.)]|[-•])\s*", "", str(text))
+    return " ".join(text.split()).strip(" .:").lower()
+
+
+def _entries(block: str) -> set[str]:
+    """The names a numbered item lists: after its colon, and its bullets ("Customers: Count by City, Customers by
+    Segment" or "Customers" then "- Count by City" lines)."""
+    head, _, body = block.partition("\n")
+    body = (head.partition(":")[2] + "\n" + body) if ":" in head else body
+    return {_entry(e) for e in re.split(r",|;|\n|\band\b", body) if _entry(e)}
+
+
+def _item_blocks(text: str) -> list[str]:
+    """Each numbered item with the lines under it (its bullets), up to the next numbered item or a blank line
+    followed by text that is not part of the list."""
+    starts = [mt.start() for mt in _PLAN_LINE.finditer(text)]
+    blocks = []
+    for i, at in enumerate(starts):
+        end = starts[i + 1] if i + 1 < len(starts) else len(text)
+        block = text[at:end]
+        tail = re.search(r"\n\s*\n(?!\s*[-*•]|\s{2,})", block)  # the closing question after the list
+        blocks.append(block[: tail.start()] if tail else block)
+    return blocks
 
 
 def _list_titles(text: str) -> list[str]:
@@ -389,12 +473,13 @@ def _list_titles(text: str) -> list[str]:
     return out
 
 
-def plan_items(last_reply: str, said: str) -> list[str]:
+def plan_items(last_reply: str, said: str, names: list[str] | None = None) -> list[str]:
     """Titles of the plan (or the offered charts) the user is agreeing to now; [] when they are not saying yes to
-    one. Only the ones they picked, when they pick ("yes, 1 and 3")."""
+    one. Only the ones they picked, when they pick ("yes, 1 and 3"). A list of the dashboard's own charts (names)
+    is no list of new charts to build."""
     last_reply = last_reply or ""
     if not last_reply.startswith(PLAN_START):
-        offered = offered_items(last_reply)
+        offered = offered_items(last_reply, names)
         if not offered or not (agrees(said) or (_TAKES.search(said) and _PICKS.search(said))):
             return []
         return picked(offered, said)
@@ -1108,7 +1193,8 @@ class Agent:
         session = self.model.start(built.system, built.history, built.declarations)
         traced = tracing.enabled()  # the whole context is only put together for the trace when someone reads it
         steps: list[JsonDict] = []  # every tool call, for evals and traces
-        plan = plan_items(ctx.last_reply, message)  # the plan the user just said yes to (else [])
+        names = [contexts.clean(c["name"]) for c in charts]
+        plan = plan_items(ctx.last_reply, message, names)  # the plan the user just said yes to (else [])
         listed = [] if plan else listed_items(message)  # charts the request itself lists (BUG-18)
         if not listed and not plan and agrees(message):  # a "yes" agrees to the charts the user listed just before
             earlier = [t for role, t in reversed(built.history[:-1]) if role == "user"][:2]
@@ -1261,7 +1347,7 @@ class Agent:
                     turn = ask(partial(session.say, PLAIN_NOTE), PLAIN_NOTE if traced else None)
                     continue
                 if (not offer_asked and not ctx.offered and step < MAX_STEPS - 1 and hasattr(session, "say")
-                        and unchecked_offer(text, steps)):  # fmt: skip
+                        and unchecked_offer(text, steps, names)):  # fmt: skip
                     offer_asked = True  # charts suggested in words only: checked against the tables first
                     listed_reply = text  # kept if the model then drops its list without checking it
                     steps.append({"tool": "check_offer", "args": {}, "error": None})
@@ -1270,8 +1356,8 @@ class Agent:
                 if offer_asked and not ctx.offered and listed_reply and len(_list_titles(text)) < 2:
                     text = listed_reply  # the list the user needs to answer, never a bare "Shall I ...?"
                 text = no_false_yes(text)
-                if ctx.offered:  # the app lists only the suggested charts that can really be built
-                    text = offer_reply(ctx.offered)
+                if ctx.offered:  # the app lists only the suggested charts that can really be built, and keeps the
+                    text = with_offer(text, ctx.offered, steps, names)  # rest of the answer (never a lost tab plan)
                     service.remember_offer(user_id, dashboard_id, ctx.offered)  # a yes builds exactly these
                 reply = (honest_reply(text, steps) or stopped_reason(steps)
                          or "Sorry, I did not catch that. Could you say it another way?")  # fmt: skip

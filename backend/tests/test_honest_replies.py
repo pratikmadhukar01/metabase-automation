@@ -197,7 +197,7 @@ def test_suggested_charts_are_listed_by_the_app_only_when_they_can_be_built(svc,
     reply = out["reply"]
     assert out["proposal"] is None and "Monthly New Customers" not in reply and "Here you go" not in reply
     assert "1. **Revenue by city**: Sum of amount by city (bar chart)." in reply  # from the query, not the model
-    assert "2. **Orders by payment mode**: Count of rows by payment mode (pie chart)." in reply
+    assert "2. **Orders by payment mode**: Number of orders by Payment Mode (pie chart)." in reply
     assert reply.endswith(A.CHIPS_NOTE)
     assert plan_items(reply.replace(A.CHIPS_NOTE, ""), "yes") == ["Revenue by city", "Orders by payment mode"]
 

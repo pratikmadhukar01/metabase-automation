@@ -124,6 +124,29 @@ def _twin_in_use(ctx: Context, dashboard_id: int, t: JsonDict, uses: str = "") -
 _SALES_WORDS = re.compile(r"\b(revenue|sales?|sold|selling|turnover|gmv|income|earnings|takings|bikri|kamai)\b", re.I)
 
 
+_PART_NAMED = [  # words in a title that name one part of a date, and the unit that groups by it
+    (re.compile(r"\b(week ?days?|days? of (the )?week|day names?)\b", re.I), "day-of-week"),
+    (re.compile(r"\b(hours? of (the )?day|time of (the )?day|hourly pattern)\b", re.I), "hour-of-day"),
+    (re.compile(r"\b(months? of (the )?year|month names?)\b", re.I), "month-of-year"),
+    (re.compile(r"\b(days? of (the )?month)\b", re.I), "day-of-month"),
+    (re.compile(r"\b(weeks? of (the )?year)\b", re.I), "week-of-year"),
+    (re.compile(r"\b(quarters? of (the )?year)\b", re.I), "quarter-of-year"),
+]
+
+
+def date_part_error(title: str, spec: JsonDict) -> str | None:
+    """A title that names a part of a date ("Orders by Day of Week") over a chart grouped by something else of that
+    date (per day): the title would not describe the data under it (live: weekday asked, a line per day offered)."""
+    dated = [g for g in spec.get("group_by") or [] if isinstance(g, dict) and g.get("unit")]
+    for rx, unit in _PART_NAMED:
+        if rx.search(title or "") and dated and all(g["unit"] != unit for g in dated):
+            g = dated[0]
+            return (f'the title names the {mbql.UNIT_WORDS[unit]}, but the chart groups {g["column"]} by '
+                    f'{mbql.UNIT_WORDS.get(g["unit"], g["unit"])}. Use "unit": "{unit}" (or a title that says what '
+                    "it shows).")  # fmt: skip
+    return None
+
+
 def chart_period_error(ctx: Context, spec: JsonDict) -> str | None:
     """BUG-20: "only show 2017" became "this year". When the user names one period, the chart's date filter must be
     exactly that period (and must be there)."""
@@ -1286,12 +1309,21 @@ def _tidy_chart(item: JsonDict) -> JsonDict:
     return item
 
 
-def plain_words(words: str) -> str:
+def _counted(words: str, table: JsonDict | None) -> str:
+    """ "Count of rows" said as what is counted: the table's records ("Number of orders"), any schema."""
+    things = str((table or {}).get("display_name") or (_tables.plain_name(table) if table else "")).strip().lower()
+    return re.sub(r"\bCount of rows\b", f"Number of {things}" if things else "Number of records", words)
+
+
+def plain_words(words: str, table: JsonDict | None = None) -> str:
     """A checked query's description for a business reader: what it really computes, not what the model said it
-    does (live: a quantity × unit price chart offered as "Total quantity by product category")."""
+    does (live: a quantity × unit price chart offered as "Total quantity by product category"). Columns by their
+    Metabase display names; "Count of rows" is the number of the table's records ("Number of orders")."""
+    from app.ai import plain
+
     text = re.sub(r"\b[a-z][a-z0-9_]*\.(?=[a-z])", "", str(words or ""))  # products.category -> category
     text = re.sub(r",?\s*(joining|sorted by)\b.*?(?=,\s*top\b|$)", "", text)  # how, not what
-    text = text.replace("_", " ").strip(" ,")
+    text = plain.say(_counted(text, table)).strip(" ,")
     return text[:1].upper() + text[1:200]
 
 
@@ -1343,7 +1375,7 @@ def offer_charts(ctx: Context, dashboard_id: int | None = None, charts: list[Any
                 {
                     "title": title,
                     "display": display,
-                    "explain": plain_words(spec["words"]),
+                    "explain": plain_words(spec["words"], spec.get("table")),
                     "spec": {k: item[k] for k in ("title", "display", "table", "query") if k in item},
                 }
             )
@@ -1400,6 +1432,7 @@ def _chart_spec(ctx: Context, dashboard_id: int, item: Any) -> JsonDict | str:
         or unasked_formula(ctx.heard(), spec)
         or every_measure_sum(ctx, dashboard_id, t, spec, title)
         or chart_period_error(ctx, spec)
+        or date_part_error(title, spec)
     )
     if wrong:
         return f'"{title}": {wrong}'
@@ -1409,7 +1442,7 @@ def _chart_spec(ctx: Context, dashboard_id: int, item: Any) -> JsonDict | str:
             '[{"column": "status"}]), or use display "scalar" for a single number.'
         )
     return {"title": title, "display": display, "database_id": t["database_id"], "table_id": t["table_id"],
-            "query": spec, "words": mbql.describe(spec)}  # fmt: skip
+            "query": spec, "words": _counted(mbql.describe(spec), t), "table": t}  # fmt: skip
 
 
 _REGROUP = re.compile(r"\b(group(s|ed|ing)?|move|moving|moved|organi[sz]e|rearrange|reorgani[sz]e)\b", re.I)

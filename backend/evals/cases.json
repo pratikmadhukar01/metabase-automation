@@ -925,5 +925,17 @@
    "ideal": {"reply": "We have each order's delivery date and its estimated delivery date, so I can add charts like late deliveries per month or average days to deliver. Would you like one?"}},
   {"id": "plain-purchase-date-is-never-called-missing", "category": "plain", "message": "What is the average number of days from purchase to delivery?",
    "expect": {"outcome": "no_change", "reply_has": ["purchase|deliver"], "reply_lacks": ["(not|no)[^.]{0,30}(available|have)[^.]{0,30}purchase", "\\bSQL\\b", "order_purchase_timestamp"]},
-   "ideal": {"tool": "check_data", "args": {"things": ["purchase date", "delivery date"]}, "reply": "I can't look up the number myself, but we have each order's purchase date and delivery date, so I can add a chart of the average days to deliver. Would you like it?"}}
+   "ideal": {"tool": "check_data", "args": {"things": ["purchase date", "delivery date"]}, "reply": "I can't look up the number myself, but we have each order's purchase date and delivery date, so I can add a chart of the average days to deliver. Would you like it?"}},
+  {"id": "tab-grouping-plan-is-answered-not-turned-into-new-charts", "category": "tab", "message": "Suggest how to group these charts into 2 or 3 tabs",
+   "expect": {"outcome": "no_change", "reply_has": ["Monthly Revenue Trend", "Orders by City"], "reply_lacks": ["you could add", "nothing was prepared", "Orders by Day of Week"]},
+   "ideal": {"reply": "Here is a plan to group your charts into 2 tabs:\n\n1. **Revenue**: Total Revenue, Monthly Revenue Trend, Revenue by Product Category, Average Order Value\n2. **Orders & Payments**: Sales by Payment Mode, Orders by City\n\nShall I build it? You can also tell me what to change."}},
+  {"id": "tab-grouping-question-is-not-called-a-change", "category": "tab", "message": "How would you split these charts into tabs?",
+   "expect": {"outcome": "no_change", "reply_has": ["Average Order Value"], "reply_lacks": ["nothing was prepared"]},
+   "ideal": {"reply": "I would use 2 tabs:\n\n1. **Revenue**\n   - Total Revenue\n   - Monthly Revenue Trend\n   - Average Order Value\n\n2. **Orders**\n   - Orders by City\n   - Sales by Payment Mode\n   - Revenue by Product Category\n\nShall I set up these tabs? You can also tell me what to change."}},
+  {"id": "new-chart-day-of-week-title-groups-by-weekday", "category": "new_chart", "message": "Add a bar chart Orders by Day of Week",
+   "expect": {"kind": "new_chart", "query": {"group_unit": "day-of-week"}},
+   "ideal": {"tool": "propose_new_chart", "args": {"title": "Orders by Day of Week", "display": "bar", "table": "orders", "query": {"metric": "count", "group_by": [{"column": "created_at", "unit": "day-of-week"}]}}}},
+  {"id": "plain-offer-says-what-is-counted", "category": "plain", "message": "Any chart ideas about when people order?",
+   "expect": {"outcome": "no_change", "reply_has": ["Number of orders"], "reply_lacks": ["\\brows\\b", "created_at"]},
+   "ideal": {"tool": "offer_charts", "args": {"charts": [{"title": "Orders by Weekday", "display": "bar", "table": "orders", "query": {"metric": "count", "group_by": [{"column": "created_at", "unit": "day-of-week"}]}}, {"title": "Orders by Month", "display": "line", "table": "orders", "query": {"metric": "count", "group_by": [{"column": "created_at", "unit": "month"}]}}]}}}
 ]

@@ -45,6 +45,8 @@ _SQL_PHRASES = [  # our own wording and the model's: the chart is what matters, 
     (re.compile(r",?\s*\b(using|with|in|via|through)\s+(a\s+)?(custom\s+)?SQL(\s+query)?\b", re.I), ""),
     (re.compile(r"\bSQL\s+(charts?)\b", re.I), r"\1"),
     (re.compile(r"\bscalar\b", re.I), "number"),  # Metabase's name for a number tile
+    (re.compile(r"\bCount of rows\b"), "Number of records"),  # the query's own words for a count
+    (re.compile(r"\bcount of rows\b"), "number of records"),
 ]
 
 

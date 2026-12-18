@@ -191,6 +191,13 @@ re-tested in the app the way it was found).
 | BUG-81 | "That data is not available" was decided from English phrases in the reply (BUG-76/77), so it worked only for some wordings and some schemas | Medium | **Fixed** | New tool `check_data`: the AI must check the raw data it needs against every table the user may use (code names, display names and column types: "purchase date" finds order_purchase_timestamp, "order date" finds the orders table's date) before saying it is missing; found / close / missing come from code. The old phrase-based guards are removed | Unit tests; eval cases; live: profit 3/3 "no cost data", purchase date found 3/3 after the date-type fix |
 | BUG-82 | A new chart on the second "orders" table was refused unless the user typed its schema name ("kaggle"), which a business user never does | Medium | **Fixed** | The other table is allowed when the chart needs a column only that table has (BUG-47 still holds otherwise) | Unit + eval case (days from purchase to delivery, no schema named) |
 | BUG-83 | A reply named a chart by its id: "revenue by product category (3743)" | Low | **Fixed** | A bare chart id in brackets is dropped from replies | Found live in the FEAT-5 run; unit test |
+| BUG-84 | "Suggest how to group these charts into 2 or 3 tabs" (dashboard 282) was answered with a chart offer: the tab plan was taken for an unchecked offer of new charts, the AI made up 3 charts, and the plan was lost | Medium | **Verified** | A numbered item that lists the dashboard's own charts is a group of them, not a new chart (`offered_items` with the chart names, `_entries`); a yes to a tab plan never builds its tab names as charts. A new chart named like an existing one (a copy for a tab) is still an offer | tests/test_tab_plans.py; eval case; live 3/3 (6 tab plans kept whole) |
+| BUG-85 | An offer replaced the whole reply (anything else the AI said was lost) | Medium | **Verified** | `with_offer`: only the charts sent to offer_charts, the "here are" line and the offer question are replaced by the app's checked list; the rest of the answer stays before it | Unit tests |
+| BUG-86 | "Shall I set up these tabs?" was read as "I set up" (a claim of a change), so the reply became "nothing was prepared yet" | Medium | **Verified** | The claim check skips "I ..." after shall, should, can, could, will, would, if, once, ...; "I set up the tabs." is still a claim | Unit tests; eval case; live 3/3 ("How would you split these charts into tabs?") |
+| BUG-87 | "Orders by Day of Week" was offered over a chart grouped per DAY | Low | **Verified** | `date_part_error`: a title naming a part of a date (weekday, hour of the day, month of the year ...) needs that grouping | Unit tests; eval case; live 3/3 (weekday) |
+| BUG-88 | Offers and previews said "Count of rows by created at" | Low | **Verified** | "Count of rows" is said as what is counted ("Number of orders", the table's display name; "Number of records" otherwise); columns by their display names | Unit tests; eval case; live 3/3 ("Number of orders by Created At (weekday)") |
+| BUG-89 | Tab plans listed a REJECTED preview's chart ("Orders by Day of Week") and once said "25 charts" (24 are there): the chat history shows past previews as "[proposed: ...]" without saying they were rejected | Medium | **Open** | To do: the history line says what became of each preview (approved, rejected, waiting) | Found in the BUG-84 live run |
+| BUG-90 | The reply called the user "the analyst" ("The analyst recently rejected adding this chart ...") | Low | **Open** | To do: the remembered-rejection wording speaks to the user ("you") | Found in the BUG-88 live check |
 
 ## Patterns
 1. **Substitution instead of "I can't"** (BUG-14, 18, 42, 43, 47, 50, 15, 26): when the exact request is not
@@ -2143,6 +2150,12 @@ another way without asking; the user only hears what the chart shows. All of it 
   profit (said plainly there is no cost data), delivery information (dates listed in plain words), freight value by
   category (preview "Average of Freight Value by Product Category Name, ... using Products").
   Run 3 stopped at the Gemini usage limit after question 1; BUG-83 (chart id in a reply) found in run 2, fixed after.
+
+### BUG-84 to BUG-88: tab-grouping questions (2026-12-18, found on dashboard 282)
+The AI's tab plans were right all three times; the app's own checks replaced them. Fixed in agent.py
+(`offered_items`, `_item_blocks`, `_entries`, `with_offer`, `_NOT_ASKING`) and tools/build.py (`date_part_error`,
+`_counted`, `plain_words`). Live on 523, 3 runs of 4 questions (previews rejected): 6/6 tab plans kept whole, 3/3
+chart ideas in plain words, 3/3 "Orders by Day of Week" by weekday. Two new issues found: BUG-89, BUG-90 (open).
 
 ## Limitations (not bugs, but users will hit them)
 - **LIM-01**: cannot answer questions about the numbers on the charts ("which city has the most customers?"),

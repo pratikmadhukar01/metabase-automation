@@ -176,6 +176,8 @@ re-tested in the app the way it was found).
 | FEAT-4 | Preview shows only the changed charts when few (with 20 charts the change had to be found by scrolling) | — | **Verified** | `set_focus`: a new or copied chart, or up to 4 charts changed together, preview on their own (Now / After); the whole dashboard for changes to the dashboard itself (layout, tabs, filters, headings), more than 4 charts, or when a chart alone would look different (a filter default on it, settings on its dashboard tile); "Whole dashboard" button to switch; the review bar wraps instead of cutting off Approve | 7 tests (no AI: no eval); live 3/3 on 523 (new chart alone; two charts green side by side; 11 charts -> whole dashboard) |
 | BUG-68 | A question ("How many orders were placed each month in 2017?") rewrote and renamed an existing chart ("Revenue by Month") that only shared the word "month" | High | **Verified** | `unasked_chart`: a shared word points at a chart only outside a question or a request for something new; the whole name, "the/those bars", "all charts" or "it" after it was discussed still do; an unasked rename is refused the same way; the AI is told to build a NEW chart instead | 3 tests + 2 evals; live 3/3 on 651 (the AI tried the same rewrite, was refused, built a new chart; "revenue per month for 2018" and "payment value by method" left their charts alone) |
 | BUG-69 | SQL offered, then refused ("this dashboard uses query-builder charts"); a warned-about wrong average built anyway | High | **Verified** | `propose_new_sql_chart`: a new chart from its own SQL (read-only, checked, test-run), on any dashboard where Metabase lets the user write SQL, no SQL chart needed; offered only then; plain one-table charts stay in the query builder (they follow the dashboard's filters) | 11 tests + 2 evals; live 3/3 on 651 (late orders 7,827; review score by category; delivery days by state) + plain chart sent back to the query builder |
+| BUG-70 | "Change the chart type to another chart type" picked a type itself (pie, then row) instead of asking | Medium | **Verified** | `type_unnamed` (app/ai/tools/charts.py): a type change nobody named is refused and the AI asks with 2 or 3 other types that suit the chart (never its current type); a named type ("donut", "horizontal bars", "big number") or a pick from the offer ("the second one", "the row one") goes ahead | 4 tests + 2 evals; live 3/3 on 523 (asked twice, current pie not offered after the fix; "the row one" -> row) |
+| BUG-71 | "Changed charts only" preview cut charts off (each had a fixed 380px box; the bars and axes did not fit) | Medium | **Verified** | Each changed chart now fills the whole visible preview (you scroll to the next one); Now and After scroll together so they show the same chart | Front end only (no AI: no eval); live 3/3 on 523 at a narrow window and at 1912x873 (2 charts, 3 charts, 1 new chart: all shown whole) |
 
 ## Patterns
 1. **Substitution instead of "I can't"** (BUG-14, 18, 42, 43, 47, 50, 15, 26): when the exact request is not
@@ -2031,6 +2033,19 @@ the asked-for result cannot be reached or needs several retries; **Low** = cosme
   each one step and correct; "total payment value by payment method" went back to the query builder.
 - Note: Gemini was slow during the test (30 to 110 s a reply; 4 timeouts with no step run).
   **Status: Verified.**
+
+### BUG-70: an unnamed chart type was picked, not asked
+- Reported by the user (651): "can you change the chrt type to another chart type of following chart: payment
+  methods" gave a pie, then a row chart.
+- Fix: enforced in propose_change; the AI is told the current type so it never offers it back.
+- Live (523, preview rejected): the vague request got a question with options; first try offered pie for a pie
+  chart, fixed; "the row one" made the row preview. **Status: Verified.**
+
+### BUG-71: changed charts cut off in the preview
+- Reported by the user with a screenshot: with 2 changed charts, each was cut off.
+- Fix: frontend/index.html, `.focus-item` takes the full height of the preview; Now and After scroll together.
+- Live (523, previews rejected): 2 charts and 3 charts changed together, and a new chart, each shown whole (axes and
+  labels) at a narrow window and at the user's 1912x873. **Status: Verified.**
 
 ## Limitations (not bugs, but users will hit them)
 - **LIM-01**: cannot answer questions about the numbers on the charts ("which city has the most customers?"),

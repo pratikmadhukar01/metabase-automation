@@ -247,8 +247,10 @@
   .compare.flip { display: block; position: relative; }
   .compare .slot > .focus-list { position: absolute; inset: 0; overflow: auto; display: flex; flex-direction: column; gap: 14px; padding: 10px; }
   .focus-list.one { padding: 0; } .focus-list.one .focus-item, .focus-list.one .focus-slot { flex: 1; height: auto; }
-  .focus-item { display: flex; flex-direction: column; flex: 0 0 auto; }
-  .focus-slot { position: relative; height: 380px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  /* each changed chart gets the whole visible preview (scroll for the next one); live: in a fixed 380px box the
+     chart's title bar left too little room and the bars were cut off */
+  .focus-item { display: flex; flex-direction: column; flex: 0 0 100%; min-height: 460px; }
+  .focus-slot { position: relative; flex: 1; min-height: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
   .focus-list.one .focus-slot { border: 0; border-radius: 0; }
   .focus-slot > metabase-question { position: absolute; inset: 0; display: block; }
   .focus-slot > .empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--faint); }
@@ -936,6 +938,10 @@ function showCompare(p) {
       });
       holder.replaceChildren(list);
     }
+    const lists = [$('beforeHolder'), $('afterHolder')].map(h => h.firstElementChild);   // Now and After stay on
+    lists.forEach((l, i) => l.addEventListener('scroll', () => {                         // the same chart
+      const other = lists[1 - i]; if (Math.abs(other.scrollTop - l.scrollTop) > 1) other.scrollTop = l.scrollTop;
+    }));
   } else if (isDash) {
     mount($('beforeHolder'), 'metabase-dashboard', 'dashboard-id', p.dashboard_id, false);
     mount($('afterHolder'), 'metabase-dashboard', 'dashboard-id', p.draft_id, false);

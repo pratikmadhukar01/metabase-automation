@@ -37,6 +37,31 @@ def get_chart(ctx: Context, chart_id: int) -> ToolResult:
     return out
 
 
+# the words a user names each chart type with
+TYPE_WORDS = {
+    "bar": r"bars?|column|vertical", "line": r"lines?|trend\s*line", "area": r"area", "pie": r"pie|donut|doughnut",
+    "row": r"rows?|horizontal", "table": r"table|grid", "scalar": r"number|scalar|kpi|single\s+value|big\s+number",
+    "scatter": r"scatter|dots?", "combo": r"combo|combined|bars?\s+and\s+(a\s+)?line", "funnel": r"funnel",
+    "waterfall": r"waterfall",
+}
+_ANY_TYPE = re.compile(r"\b(" + "|".join(TYPE_WORDS.values()) + r")\b", re.I)
+_PICK = re.compile(r"\b(first|second|third|1st|2nd|3rd|that one|this one|option\s*\d|number\s*\d)\b|^\s*\d\s*$", re.I)
+
+
+def type_unnamed(ctx: Context, display: str) -> bool:
+    """The user asked for a new chart type without naming one ("change it to another chart type"): ask, never pick.
+    Live: "change the chart type ... of payment methods" became a pie, then a row chart, unasked. A type the user
+    named, or one in the assistant's last reply they said yes to or picked ("the first one"), is fine."""
+    if not ctx.said:
+        return False  # not from the chat (the developer panel, an approved plan rebuilt by the app)
+    if re.search(rf"\b({TYPE_WORDS.get(display, re.escape(display))})\b", ctx.heard(), re.I):
+        return False
+    from app.ai.tools.context import agrees
+
+    picked = agrees(ctx.said) or bool(_PICK.search(ctx.said))
+    return not (picked and re.search(rf"\b({TYPE_WORDS.get(display, re.escape(display))})\b", ctx.last_reply or "", re.I))
+
+
 def propose_change(ctx: Context, chart_id: int, field: str, new_value: str | None) -> ToolResult:
     if not ctx.owns_chart(chart_id):
         return {"error": "That chart is not on one of the user's dashboards."}
@@ -49,6 +74,13 @@ def propose_change(ctx: Context, chart_id: int, field: str, new_value: str | Non
             return {
                 "error": f"'{new_value}' is not a known chart type. Use one of: {', '.join(sorted(ALLOWED_DISPLAY))}."
             }
+        if type_unnamed(ctx, new_value):
+            now = m.get_card(chart_id).get("display")
+            return {"error": "The user did not say which chart type they want. Change nothing and do not pick one: ask "
+                             f'ONE short question offering 2 or 3 OTHER types (it is a "{now}" chart now: never offer '
+                             "that one, a donut is a pie too) that suit this chart's data, each with a few "
+                             "words on what it shows best (for example: pie for each part's share, horizontal bar to "
+                             "compare values, table for exact numbers; line only for a trend over time)."}
     if field == "name" and not new_value:
         return {"error": "A chart title cannot be empty."}
     if field == "name" and new_value not in ctx.said:  # a title put back is the exact old one, not a re-cased copy

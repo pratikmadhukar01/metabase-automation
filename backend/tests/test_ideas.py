@@ -332,7 +332,7 @@ def test_next_steps_tried_and_approved_go_too_and_odd_keys_are_ignored(svc, stor
     svc.approve(alice, p["id"])
     assert step["key"] not in keys(svc.suggestions(alice, 4)["ideas"])
     area = Turn(calls=[{"name": "propose_change", "args": {"chart_id": 41, "field": "display", "new_value": "area"}}])
-    odd = try_idea(svc, alice, [area], "<script>")["proposal"]
+    odd = try_idea(svc, alice, [area], "<script>", message="Make Revenue an area chart")["proposal"]
     assert odd["idea_key"] is None
 
 

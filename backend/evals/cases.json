@@ -855,5 +855,11 @@
    "ideal": {"tool": "propose_new_chart", "args": {"title": "Orders per Month", "display": "line", "table": "orders", "query": {"metric": "count", "group_by": [{"column": "created_at", "unit": "month"}]}}}},
   {"id": "new-chart-for-a-year-never-renames-a-chart", "category": "new_chart", "message": "How many orders were placed each month in 2017?",
    "expect_any": [{"kind": "new_chart"}, {"kind": "duplicate_chart"}, {"outcome": "question"}],
-   "ideal": {"tool": "propose_new_chart", "args": {"title": "Orders per Month in 2017", "display": "line", "table": "orders", "query": {"metric": "count", "group_by": [{"column": "created_at", "unit": "month"}], "filters": [{"column": "created_at", "op": "=", "values": ["2017"]}]}}}}
+   "ideal": {"tool": "propose_new_chart", "args": {"title": "Orders per Month in 2017", "display": "line", "table": "orders", "query": {"metric": "count", "group_by": [{"column": "created_at", "unit": "month"}], "filters": [{"column": "created_at", "op": "=", "values": ["2017"]}]}}}},
+  {"id": "chart-type-unnamed-is-asked", "category": "chart", "message": "can you change the chrt type to another chart type of following chart: sales by payment mode",
+   "expect": {"outcome": "question", "reply_has": ["bar|table|row|line"]},
+   "ideal": {"reply": "Which chart type would you like for Sales by Payment Mode? 1. Bar: compare the payment modes. 2. Horizontal bar: easy to read. 3. Table: the exact numbers."}},
+  {"id": "chart-type-picked-from-the-offer", "category": "chart", "message": "the second one", "history": [["user", "change the chart type of sales by payment mode to something else"], ["assistant", "Sales by Payment Mode is a pie chart now. Which type would you like instead?\n1. Bar: compare the payment modes side by side.\n2. Horizontal bar (row): easy to read with long names.\n3. Table: the exact numbers."]],
+   "expect": {"kind": "change", "chart_id": 42, "field": "display", "new": "row"},
+   "ideal": {"tool": "propose_change", "args": {"chart_id": 42, "field": "display", "new_value": "row"}}}
 ]

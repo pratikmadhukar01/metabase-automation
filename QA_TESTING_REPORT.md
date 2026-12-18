@@ -2045,7 +2045,13 @@ the asked-for result cannot be reached or needs several retries; **Low** = cosme
 - Reported by the user with a screenshot: with 2 changed charts, each was cut off.
 - Fix: frontend/index.html, `.focus-item` takes the full height of the preview; Now and After scroll together.
 - Live (523, previews rejected): 2 charts and 3 charts changed together, and a new chart, each shown whole (axes and
-  labels) at a narrow window and at the user's 1912x873. **Status: Verified.**
+  labels) at a narrow window and at the user's 1912x873.
+- Re-opened by the user (two new charts): the first was still cut. Cause: a chart embed draws at its own smallest size
+  (about 605 to 740px with its title and toolbar) and was clipped when its box was smaller. Fix: `fitFocus` measures
+  what each chart needs and makes its box at least that tall (growing only by real amounts: the embed fills its box
+  and would otherwise ask for a few pixels more forever, seen live). Live: two new charts at a narrow window, at
+  1912x873 and at 1600x650 (box 613px in a 533px view: scrolls, nothing cut); two changed charts Now and After at
+  1912x873. **Status: Verified.**
 
 ## Limitations (not bugs, but users will hit them)
 - **LIM-01**: cannot answer questions about the numbers on the charts ("which city has the most customers?"),

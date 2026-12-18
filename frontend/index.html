@@ -913,6 +913,20 @@ function openReview(p) {
   $('approveBtn').disabled = $('rejectBtn').disabled = false; $('approveBtn').title = ''; $('approveBtn').focus();
   if (p.id) api('GET', `/api/proposals/${p.id}`).then(q => { if (state.pending === p && q.status !== 'pending') outOfDate(p, q.status); }).catch(() => {});
 }
+/* a chart embed draws at its own smallest size (live: ~605px with its title and toolbar) and was clipped in a smaller
+   box: the box grows to what the chart needs, and the list scrolls instead */
+function fitFocus(slot) {
+  const q = slot.firstElementChild;
+  const check = () => {   // grows only by real amounts: the chart then fills its box and asks for a few pixels more
+    const need = q.scrollHeight;
+    if (need > slot.clientHeight + 20) {
+      slot.style.flex = '0 0 auto'; slot.style.height = (need + 8) + 'px'; slot.parentElement.style.flexBasis = 'auto';
+    }
+  };
+  new MutationObserver(check).observe(q, { childList: true, subtree: true });
+  new ResizeObserver(check).observe(q);
+  [800, 2500, 6000].forEach(ms => setTimeout(check, ms));
+}
 /* few changed charts: only they are shown (asked: with 20 charts the change had to be found); the whole dashboard
    one click away. Changes to the dashboard itself, or many charts: the whole dashboard. */
 function showCompare(p) {
@@ -932,7 +946,7 @@ function showCompare(p) {
       focus.forEach(c => {
         const item = el('div', 'focus-item');
         const slot = el('div', 'focus-slot');
-        if (c[side]) mount(slot, 'metabase-question', 'question-id', c[side], true);
+        if (c[side]) { mount(slot, 'metabase-question', 'question-id', c[side], true); fitFocus(slot); }
         else slot.appendChild(el('div', 'empty', 'Not on the dashboard yet'));
         item.appendChild(slot); list.appendChild(item);
       });

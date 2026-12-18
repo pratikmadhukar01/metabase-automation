@@ -1185,3 +1185,53 @@ def test_query_parts_written_beside_the_query_are_moved_into_it(svc, mb, alice):
     assert "error" not in out, out
     assert tools.build.lift_query_keys({"query": {"limit": 5}, "limit": 3})["query"]["limit"] == 5  # inside wins
     assert tools.build.lift_query_keys({"title": "x", "query": {}}) == {"title": "x", "query": {}}
+
+
+# ---------------------------------------------------------------- a yes to checked offers builds exactly those (BUG-63)
+CALC = {"title": "Item value by category", "display": "bar", "table": "order_items", "explain": "Value per category.",
+        "query": {"metric": "sum", "formula": "quantity * unit_price", "group_by": ["products.category"],
+                  "joins": [{"table": "products", "left": "product_id", "right": "id"}]}}  # fmt: skip
+CITY = {"title": "Orders by city", "display": "bar", "table": "orders",
+        "query": {"metric": "count", "group_by": ["city"]}}  # fmt: skip
+
+
+def _offer(svc, store, alice, said, charts):
+    res, _ = run_agent(svc, store, alice, 4, [Turn(calls=[{"name": "offer_charts", "args": {"charts": charts}}]),
+                                              Turn(text="ok")], said)  # fmt: skip
+    store.add_message(alice, 4, "assistant", res["reply"])  # as the chat route saves it
+    return res["reply"]
+
+
+def test_a_yes_builds_the_offered_charts_exactly_without_the_model(svc, store, shop, alice):
+    """Live (First Sales): "suggest 2 charts about sales value (quantity times unit price)", then "yes, please":
+    the formula was refused as not asked for, and plain price of another table was built instead."""
+    reply = _offer(svc, store, alice, "suggest 2 charts about our sales", [CALC, CITY])
+    assert "1. **Item value by category**" in reply and "2. **Orders by city**" in reply
+    res, model = run_agent(svc, store, alice, 4, [], "yes, please")  # no model turn at all
+    assert res["proposal"]["kind"] == "bundle" and len(res["proposal"]["items"]) == 2
+    assert "quantity × unit_price" in res["proposal"]["items"][0]["new"]
+    assert res["usage"]["model_calls"] == 0  # never asked
+
+
+def test_only_the_picked_offer_is_built(svc, store, shop, alice):
+    _offer(svc, store, alice, "suggest 2 charts about our sales", [CALC, CITY])
+    res, _ = run_agent(svc, store, alice, 4, [], "add 2")
+    assert res["proposal"]["kind"] == "new_chart" and "Orders by city" in str(res["proposal"])
+
+
+def test_a_formula_from_the_message_a_yes_answers_is_asked_for(svc, store, shop, alice):
+    store.add_message(alice, 4, "user", "a chart of quantity times unit price by category?")
+    store.add_message(alice, 4, "assistant", "Shall I add Item value by category, quantity × unit price per category?")
+    res, model = run_agent(svc, store, alice, 4, [Turn(calls=[{"name": "propose_new_chart", "args": CALC}]),
+                                                  Turn(text="ok")], "yes, please")  # fmt: skip
+    assert res["proposal"] and not res["steps"][0]["error"] and "quantity × unit_price" in res["proposal"]["new"]
+
+
+def test_an_offer_gets_the_same_checks_as_building_it(svc, store, shop, alice):
+    """Live (First Sales): asked for "quantity times unit price by product category", the offer "Sales Value by
+    Product Category" was a sum of quantity alone."""
+    ctx = svc.context(alice, [4])
+    ctx.said = "any ideas for charts using quantity times unit price by product category?"
+    half = dict(CALC, title="Sales Value by Product Category", query=dict(CALC["query"], formula=None, column="quantity"))
+    out = tools.run_tool(ctx, "offer_charts", {"dashboard_id": 4, "charts": [half, CALC]})
+    assert out["can_build"] == ["Item value by category"] and out["cannot_build"][0]["title"].startswith("Sales Value")

@@ -50,6 +50,7 @@ TOOLS: dict[str, Callable[..., ToolResult]] = {
     "propose_highlight": format.propose_highlight,
     "propose_duplicate_chart": duplicate.propose_duplicate_chart,
     "propose_duplicate_dashboard": duplicate.propose_duplicate_dashboard,
+    "offer_charts": build.offer_charts,
 }
 
 _BY_NAME = {
@@ -90,6 +91,7 @@ TOOL_DECLARATIONS = [
         "propose_chart_format",
         "propose_table_columns",
         "propose_highlight",
+        "offer_charts",
     )
 ]
 

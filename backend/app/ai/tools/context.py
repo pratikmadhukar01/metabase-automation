@@ -23,7 +23,14 @@ class Context:
         self.last_ask = ""  # the user's previous message ("rename the tabs" -> "the first two")
         self.last_reply = ""  # the assistant's previous message (what a "yes" agrees to)
         self.pending_new: list[str] = []  # titles of new charts waiting in an open preview (BUG-12)
+        self.offered: list[JsonDict] = []  # charts checked with offer_charts this turn: the app lists them
         self.refused_measure = ""  # a measure refused this turn ("revenue"): nothing else may stand in for it
+
+    def heard(self) -> str:
+        """What the user asked for: now, earlier in the request, and what a "yes" agrees to (their message before).
+        Live: "suggest charts about sales value (quantity times unit price)", then "yes, please": the formula was
+        refused as not asked for."""
+        return f"{self.said} {self.thread} {self.last_ask if agrees(self.said) else ''}".strip()  # '' outside a chat
 
     def dashboard(self, dashboard_id: int) -> JsonDict:
         if dashboard_id not in self._dash:

@@ -88,7 +88,7 @@ def propose_query(ctx: Context, chart_id: int, query: dict | None, explain: str 
         or (every_measure_sum(ctx, dashboard_id, base, new, name) if base else None)
         or (unpicked_condition(ctx, dashboard_id, base, new, explain or "") if base else None)
         or dropped_part(ctx.said, new, query_fields(lookup, fields, new))
-        or unasked_formula(f"{ctx.said} {ctx.thread}", new)
+        or unasked_formula(ctx.heard(), new)
         or chart_period_error(ctx, new)
     )
     if wrong:

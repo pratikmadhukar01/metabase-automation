@@ -127,7 +127,7 @@ re-tested in the app the way it was found).
 | BUG-22 | The undo for "new dashboard" is not on that dashboard's History | Low | **Verified** | A new dashboard's History also lists the change that made it, so it can be undone there | test; live 3/3 |
 | BUG-23 | On a phone the dashboard name is cut to one letter | Low | **Verified** | On a phone (600 px and less) the brand, Usage and the button texts give their room to the dashboard name | live (375 px) |
 | BUG-24 | A new dashboard can contain the same chart twice | Medium | **Verified** | A new dashboard refuses the same chart twice (QA T35) | tests; live 3/3 new dashboards (3 different charts each), no duplicates |
-| BUG-25 | "The AI took too long to answer" | Medium | **Fixed** | When time runs out after changes were prepared, the preview is shown instead of an error | 2 tests (a timeout on the final answer, with and without prepared changes); not forced live: a real timeout cannot be made on demand |
+| BUG-25 | "The AI took too long to answer" | Medium | **Verified** | When time runs out after changes were prepared, the preview is shown instead of an error | 2 tests (a timeout on the final answer, with and without prepared changes); not forced live: a real timeout cannot be made on demand; live: seen once for real (17 Dec, a "yes, please" timed out after 2 charts were prepared: the preview was shown, trace 810) |
 | BUG-26 | Self-contradicting answer ("Yes, I can!" … then it cannot) | Low–Medium | **Verified** | In code: an opening "Yes, I can!" is dropped when the rest says it cannot; a reply with SQL (CASE WHEN, GROUP BY …) to a user who did not write SQL is sent back once to be said in plain words | test + eval; live 3/3 |
 | BUG-27 | "As percentages of total" just adds a % sign to the counts | Medium | **Verified** | A % style is refused when the user asks for a share of the total, or when the numbers are above 100 (they are counts, not percentages) | tests + eval; live 3/3: refused for a share of counts (offers a pie); a share of revenue and a share of customers → a pie |
 | BUG-28 | Help says joins and other tables are not possible, but they work | Medium | **Verified** | Help text rewritten: joins and other tables of the database work; "Not possible yet" lists the real limits | live: Help → "Change what a chart shows …", "joining tables where needed"; the old text is gone |
@@ -163,9 +163,10 @@ re-tested in the app the way it was found).
 | BUG-58 | A plan's filter on a joined table ("Customer state") was refused: "Unknown column" | Medium | **Verified** | A new dashboard's filter searches the charts' joined tables too | 1 test; live 3/3 plans with joined-table filters built |
 | BUG-59 | False notes: "Not in this preview from what you asked: together in one chart" and "... from the plan: Filter" | Low | **Verified** | "together / combined / both in one chart" is how to draw it; plan lines for name, filter, tabs are not charts; "Chart 1: X" and lines without a colon give the chart title | 4 tests, 2 eval cases; live 3/3 each |
 | BUG-60 | A chart copy was summed up under its source's name ("Monthly orders and revenue: A new chart …", OBS-16) | Low | **Verified** | The summary starts with the new chart and says the source stays as it is | 1 test |
-| BUG-61 | "Revenue by category" refused as needing SQL: the query builder could not calculate quantity × price | Medium | **Fixed** (live 3/3 on formulas; "yes" to suggestions not yet live) | Calculated measures: "formula" (+ - * / and brackets, `[col]` too) inside sum/avg/min/max, stored as a Metabase custom expression; a formula may use only parts the user named; a named part no column holds is said, never skipped; "yes" to suggested charts is not blocked as a stand-in | 25 tests, 3 eval cases; live: price + freight, quantity × unit_price (run in Metabase), revenue by category |
+| BUG-61 | "Revenue by category" refused as needing SQL: the query builder could not calculate quantity × price | Medium | **Verified** (live 3/3 on formulas; "yes" to suggestions live 3/3, see BUG-63) | Calculated measures: "formula" (+ - * / and brackets, `[col]` too) inside sum/avg/min/max, stored as a Metabase custom expression; a formula may use only parts the user named; a named part no column holds is said, never skipped; "yes" to suggested charts is not blocked as a stand-in | 25 tests, 3 eval cases; live: price + freight, quantity × unit_price (run in Metabase), revenue by category |
 | FEAT-1 | Suggestions moved to chips above the message box, fresh for every dashboard state | — | **Verified** | Top "Ideas" box removed; up to 6 chips (AI next steps first, our tips fill); one small AI call per new dashboard state (~$0.0018), reused while unchanged, 30 a day per user; a suggested chart is checked against the real tables before it shows; a chat answer to "suggest charts" stays in chat and points to the chips | 7 tests, 1 eval case; live: approve → new chips, undo → new chips, unchanged → no call, chat note shown |
 | BUG-62 | "yes, please" to three chat suggestions swapped one: "Monthly New Customers" (line over time) became "Customers by State" | Medium | **Verified** | A numbered list of charts the assistant offered ("Would you like me to add any of these?") is now a plan when the user says yes: only the ones picked ("1 and 3", "the first two", "the payment one", or all), each built as offered or named in the reply with the reason (a column in another table is named, not called missing); another chart in its place is refused. Also: the same change sent twice is in the preview once; query parts written beside the query (joins, limit) are moved into it | 15 tests, 2 eval cases; live 4 runs on dashboard 302 (previews rejected) |
+| BUG-63 | Chat suggestions were free text: charts the data cannot show were offered ("Monthly New Customers" with no sign-up date), a "yes" was re-checked against "yes, please" only (a quantity × unit price formula refused, plain price of another table built instead), and an offer could say one thing and be another ("Total quantity" for quantity × unit price) | Medium | **Verified** | New offer_charts tool: each suggested chart gets the same checks as building it; the app writes the numbered list from the checked queries (words from the query, not the model); a "yes" builds the saved checked charts with no AI call; a list written in words is sent back once to be checked; a "yes" may use the formula of the message it answers; the latest reply is read whole from the database; a request for suggestions never builds (`only_suggestions`) | 18 tests, 4 eval cases; live: suggestions 3/3, formula via yes 3/3, "suggest" builds nothing 3/3 |
 
 ## Patterns
 1. **Substitution instead of "I can't"** (BUG-14, 18, 42, 43, 47, 50, 15, 26): when the exact request is not
@@ -1902,6 +1903,24 @@ the asked-for result cannot be reached or needs several retries; **Low** = cosme
   tables can show.
 - Live (302, user 4, all previews rejected): (1) "yes, please" → no swap, honest reply; (2) "add 1 and 3" → exactly
   those two; (3) "yes, please" → 2 built, 1 named with its reason; (4) "yes, please" → all 3 built, one with joins.
+  **Status: Verified.**
+
+### BUG-63: chat suggestions not checked; a yes did not build what was offered
+- Seen live while checking BUG-61 and BUG-62: suggestions named charts the data cannot show; "yes, please" to
+  "sales value (quantity times unit price)" built plain price of another table; an offer described as "Total quantity"
+  was a quantity × unit price chart (and once the reverse: offered as sales value, a sum of quantity alone).
+- Fix: `offer_charts` (build.py) runs `_chart_spec` on each suggested chart; `offer_reply` (agent.py) lists the ones
+  that pass, described by `plain_words` of the checked query; `Service.remember_offer` keeps them an hour and a yes
+  builds exactly the picked ones (`picked_specs`) without a model call; `unchecked_offer` sends a list written in
+  words back once; `Context.heard` adds the message a yes answers; a one-chart offer is a plan too; offer_charts is
+  refused during a yes (live: the same offer came back).
+- Live (user 4, previews rejected): 302 "suggest" → app-written list; words-only list → sent back, checked, fixed;
+  "add the second one" → exactly it. 282: "yes, please" → both built from the saved checks, 0 tokens, with the
+  formula; "yes" to one → quantity × unit price by category; third run after a server restart → same, from the
+  saved check.
+- Found on the third run: "suggest 2 charts showing order line value ..." came back as a preview of one chart (the
+  model checked its suggestions, then proposed one). `only_suggestions` (agent.py): a message that asks for ideas and
+  does not ask to add or build refuses every change tool. Live 3/3: three suggestion requests, lists only.
   **Status: Verified.**
 
 ## Limitations (not bugs, but users will hit them)

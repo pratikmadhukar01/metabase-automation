@@ -123,6 +123,55 @@ _ASKS_IDEAS = re.compile(
     re.I,
 )
 CHIPS_NOTE = "You can also try the suggestions just above the message box."
+_BUILD_TOO = re.compile(
+    r"^\s*(please\s+|yes\W+|ok\W+)?(add|build|create|make|put|draw)\b|"
+    r"\b(and|then)\s+(add|build|create|make)\b",
+    re.I,
+)
+
+
+def only_suggestions(said: str) -> bool:
+    """Asks for ideas and not for a change ("suggest 2 charts ..."; not "add the charts you suggest", "suggest and
+    add two charts")."""
+    return bool(_ASKS_IDEAS.search(said or "")) and not _BUILD_TOO.search(said or "")
+
+
+OFFER_NOTE = (
+    "NOTE FROM THE APP (not the user): you suggested charts in words. Give them to offer_charts (title, display, "
+    "table, query, explain) so each is checked against the tables; the app then lists the ones that can be built."
+)
+
+
+def unchecked_offer(text: str, steps: list[JsonDict]) -> bool:
+    """A reply that lists charts to add (two or more, ending with an offer to build) without offer_charts."""
+    if PLAN_START in (text or ""):  # a plan for a new dashboard: its yes builds it (checked then)
+        return False
+    return len(offered_items(text or "")) >= 2 and not any(s.get("tool") == "offer_charts" for s in steps)
+
+
+def last_reply_in_full(service: Any, user_id: int, dashboard_id: int) -> str:
+    """The assistant's latest message on this dashboard, as saved (not shortened)."""
+    try:
+        rows = service.store.messages(user_id, dashboard_id, 4)
+    except Exception:  # noqa: BLE001  (a fake store in a test, or the database busy: the history copy is used)
+        return ""
+    return next((str(r["content"]) for r in reversed(rows) if r.get("role") == "assistant"), "")
+
+
+def picked_specs(plan: list[str], specs: list[JsonDict]) -> list[JsonDict]:
+    """The saved specs of the offered charts the user picked; [] unless every picked one has its spec."""
+    found = [next((sp for sp in specs if str(sp.get("title", "")).lower() == t.lower()), None) for t in plan]
+    return [f for f in found if f] if found and all(found) else []
+
+
+def offer_reply(offered: list[JsonDict]) -> str:
+    """The suggested charts that passed the check, as the numbered list a "yes" builds (plan_items reads it)."""
+    n = len(offered)
+    lines = [f"{i}. **{o['title']}**: {o['explain'].rstrip('.')} ({o['display']} chart)." if o["explain"]
+             else f"{i}. **{o['title']}** ({o['display']} chart)." for i, o in enumerate(offered, 1)]  # fmt: skip
+    head = "Here is a chart you could add:" if n == 1 else f"Here are {n} charts you could add:"
+    ask = "Would you like me to add it?" if n == 1 else "Would you like me to add any of these?"
+    return "\n".join([head, "", *lines, "", ask])
 
 
 def with_chips_note(reply: str, said: str) -> str:
@@ -267,7 +316,7 @@ def plan_items(last_reply: str, said: str) -> list[str]:
     last_reply = last_reply or ""
     if not last_reply.startswith(PLAN_START):
         offered = offered_items(last_reply)
-        if len(offered) < 2 or not (agrees(said) or (_TAKES.search(said) and _PICKS.search(said))):
+        if not offered or not (agrees(said) or (_TAKES.search(said) and _PICKS.search(said))):
             return []
         return picked(offered, said)
     if not agrees(said):
@@ -805,7 +854,9 @@ class Agent:
         # the user's previous message only: the assistant's own replies ("12 of 24 columns wide", "the City filter")
         # must not switch the guards on or off
         ctx.last_ask = next((text for role, text in reversed(built.history[:-1]) if role == "user"), "")
-        ctx.last_reply = next((text for role, text in reversed(built.history[:-1]) if role == "model"), "")
+        ctx.last_reply = last_reply_in_full(service, user_id, dashboard_id) or next(
+            (text for role, text in reversed(built.history[:-1]) if role == "model"), ""
+        )  # whole: the history the model gets is cut short in some context versions (a long offer lost its items)
         recent = contexts.recent_changes(service, user_id, dashboard_id)  # in code for every context version
         ctx.earlier = " ".join(text for _, text in built.history[:-1]) + " " + recent
         ctx.thread = request_thread(built.history[:-1])
@@ -854,7 +905,6 @@ class Agent:
 
         session = self.model.start(built.system, built.history, built.declarations)
         traced = tracing.enabled()  # the whole context is only put together for the trace when someone reads it
-        turn = ask(session.first, {"system": built.system, "history": built.history} if traced else None)
         steps: list[JsonDict] = []  # every tool call, for evals and traces
         plan = plan_items(ctx.last_reply, message)  # the plan the user just said yes to (else [])
         listed = [] if plan else listed_items(message)  # charts the request itself lists (BUG-18)
@@ -935,6 +985,27 @@ class Agent:
         undo_parts = undo_part_note(message, recent)  # BUG-48: told once
         undo_asked = False
         plain_asked = False
+        offer_asked = False  # sent back once to check a list of suggested charts with offer_charts
+
+        saved = picked_specs(plan, service.offered_specs(user_id, dashboard_id)) if plan else []
+        if saved:  # a yes to charts the app checked and offered: exactly those are built, without asking the model
+            for spec in saved:
+                args = dict(spec, dashboard_id=dashboard_id)
+                response = tools.run_tool(ctx, "propose_new_chart", args)
+                steps.append({"tool": "propose_new_chart", "args": args, "error": response.get("error"), "saved": True})
+                if response.get("error"):
+                    break
+                item = ctx.proposals[response["proposal_id"]]
+                item.update(tool="propose_new_chart", args=args)
+                prepared.append(item)
+            if len(prepared) == len(saved):
+                try:
+                    return preview(None)
+                except ServiceError as e:
+                    log.info("saved offer not previewed: %s", e.message)
+                    steps.append({"tool": "preview", "args": {}, "error": e.message})
+            prepared.clear()  # not all of them went through: the model builds them, told why
+        turn = ask(session.first, {"system": built.system, "history": built.history} if traced else None)
 
         for step in range(MAX_STEPS):
             if not turn.calls and not prepared and not rechecked and step < MAX_STEPS - 1 and hasattr(session, "say"):
@@ -976,7 +1047,16 @@ class Agent:
                     steps.append({"tool": "plain_words", "args": {}, "error": None})
                     turn = ask(partial(session.say, PLAIN_NOTE), PLAIN_NOTE if traced else None)
                     continue
+                if (not offer_asked and not ctx.offered and step < MAX_STEPS - 1 and hasattr(session, "say")
+                        and unchecked_offer(text, steps)):  # fmt: skip
+                    offer_asked = True  # charts suggested in words only: checked against the tables first
+                    steps.append({"tool": "check_offer", "args": {}, "error": None})
+                    turn = ask(partial(session.say, OFFER_NOTE), OFFER_NOTE if traced else None)
+                    continue
                 text = no_false_yes(text)
+                if ctx.offered:  # the app lists only the suggested charts that can really be built
+                    text = offer_reply(ctx.offered)
+                    service.remember_offer(user_id, dashboard_id, ctx.offered)  # a yes builds exactly these
                 reply = (honest_reply(text, steps) or stopped_reason(steps)
                          or "Sorry, I did not catch that. Could you say it another way?")  # fmt: skip
                 return done(reply=with_chips_note(reply, message), proposal=None)
@@ -992,6 +1072,12 @@ class Agent:
                            or (tools.wrong_kind(ctx, dashboard_id, args)
                                if call["name"] in ("propose_change", "propose_layout") else None)
                            ) if call["name"] in PROPOSERS and "chart_id" in args else None  # fmt: skip
+                if call["name"] in PROPOSERS and only_suggestions(message):  # live: "suggest 2 charts" built one
+                    unclear = ("The user asked for suggestions, not a change: offer them with offer_charts and build "
+                               "only after they say which.")  # fmt: skip
+                if call["name"] == "offer_charts" and plan:  # live: "yes, please" got the same offer again
+                    unclear = (f"The user said yes to: {'; '.join(plan)}. Build them now with propose_new_chart "
+                               "(nothing to offer again).")  # fmt: skip
                 unclear = unclear or off_plan(call["name"], args, plan, message) or off_list(
                     call["name"], args, listed
                 ) or off_intent(

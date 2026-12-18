@@ -3,6 +3,7 @@ both, not only the rules given to Gemini. Also: a colour the user agreed to or c
 
 import pytest
 
+from app.ai import agent as A
 from app.ai.agent import Turn, honest_reply, in_plan, plan_items
 from tests.helpers import run_agent
 from tests.test_build import mb  # noqa: F401  (the same fake Sales dashboard 4)
@@ -108,7 +109,7 @@ def test_a_yes_to_offered_charts_is_a_plan_of_the_ones_picked(said, picked):
 
 def test_an_offer_is_only_a_list_that_asks_to_build():
     assert plan_items("Your top cities are:\n1. Mumbai\n2. Delhi\n", "yes") == []
-    assert plan_items("Shall I add one of these?\n1. Revenue by city", "yes") == []  # one item: nothing to keep apart
+    assert plan_items("Shall I add it?\n1. **Revenue by city** (bar chart).", "yes") == ["Revenue by city"]  # one
 
 
 def test_same_chart_other_words_is_in_the_offer_another_chart_is_not():
@@ -163,3 +164,92 @@ def test_a_column_in_another_table_is_named_not_called_missing(svc, mb, alice): 
     assert why_not_built("Revenue by mode", steps, lambda c: table_with(ctx, 4, c)) == (
         "payment mode is in the orders table; ask me to add it from there"
     )
+
+
+# ---------------------------------------------------------------- suggested charts are checked before they are offered
+GOOD = {"title": "Revenue by city", "display": "bar", "table": "orders", "explain": "Total sales per city.",
+        "query": {"metric": "sum", "column": "amount", "group_by": [{"column": "city"}]}}  # fmt: skip
+NO_COLUMN = {"title": "Monthly New Customers", "display": "line", "table": "orders",
+             "query": {"metric": "count", "group_by": [{"column": "signup_date", "unit": "month"}]}}  # fmt: skip
+PIE_OF_ONE = {"title": "Total revenue share", "display": "pie", "table": "orders",
+              "query": {"metric": "sum", "column": "amount"}}  # fmt: skip
+MODES = {"title": "Orders by payment mode", "display": "pie", "table": "orders",
+         "query": {"metric": "count", "group_by": [{"column": "payment_mode"}]}}  # fmt: skip
+
+
+def test_offer_charts_keeps_only_what_can_be_built(svc, mb, alice):  # noqa: F811
+    from app.ai import tools
+
+    ctx = svc.context(alice, [4])
+    out = tools.run_tool(ctx, "offer_charts", {"dashboard_id": 4, "charts": [GOOD, NO_COLUMN, PIE_OF_ONE, GOOD, MODES]})
+    assert out["can_build"] == ["Revenue by city", "Orders by payment mode"]  # the repeat once
+    assert [c["title"] for c in out["cannot_build"]] == ["Monthly New Customers", "Total revenue share"]
+    assert "signup_date" in out["cannot_build"][0]["why"]
+    assert mb.cards == mb.cards and not ctx.proposals  # nothing built
+    assert tools.run_tool(ctx, "offer_charts", {"dashboard_id": 4, "charts": []}).get("error")
+
+
+def test_suggested_charts_are_listed_by_the_app_only_when_they_can_be_built(svc, store, mb, alice):  # noqa: F811
+    out, _ = run_agent(svc, store, alice, 4, [calls(("offer_charts", {"charts": [GOOD, NO_COLUMN, MODES]})),
+                                              Turn(text="Here you go.")],
+                       "can you suggest me few more charts?", "v3")  # fmt: skip
+    reply = out["reply"]
+    assert out["proposal"] is None and "Monthly New Customers" not in reply and "Here you go" not in reply
+    assert "1. **Revenue by city**: Sum of amount by city (bar chart)." in reply  # from the query, not the model
+    assert "2. **Orders by payment mode**: Count of rows by payment mode (pie chart)." in reply
+    assert reply.endswith(A.CHIPS_NOTE)
+    assert plan_items(reply.replace(A.CHIPS_NOTE, ""), "yes") == ["Revenue by city", "Orders by payment mode"]
+
+
+WORDS_ONLY = ("Here are 2 charts you could add:\n1. **Monthly New Customers**: sign-ups per month\n"
+              "2. **Revenue by city**: sales per city\nWould you like me to add any of these?")  # fmt: skip
+
+
+def test_charts_suggested_in_words_only_are_sent_back_to_be_checked(svc, store, mb, alice):  # noqa: F811
+    out, model = run_agent(svc, store, alice, 4, [Turn(text=WORDS_ONLY), calls(("offer_charts", {"charts": [GOOD]})),
+                                                  Turn(text="ok")], "any ideas for more charts?", "v3")  # fmt: skip
+    assert "offer_charts" in str(model.history) or any("offer_charts" in str(r) for r in model.results)
+    assert "Monthly New Customers" not in out["reply"] and "Here is a chart you could add:" in out["reply"]
+    assert "Would you like me to add it?" in out["reply"]
+
+
+def test_sent_back_once_only(svc, store, mb, alice):  # noqa: F811
+    out, _ = run_agent(svc, store, alice, 4, [Turn(text=WORDS_ONLY), Turn(text=WORDS_ONLY)], "any ideas?", "v3")
+    assert "Revenue by city" in out["reply"]  # not checked, but the user still gets an answer
+
+
+def test_a_yes_to_an_offer_builds_it_and_is_never_offered_again(svc, store, mb, alice):  # noqa: F811
+    """Live: "yes, please" to one offered chart got the same offer back instead of a preview."""
+    store.add_message(alice, 4, "user", "suggest a chart about revenue")
+    store.add_message(alice, 4, "assistant", A.offer_reply([{"title": "Revenue by city", "display": "bar",
+                                                             "explain": "Total sales per city."}]))  # fmt: skip
+    again = calls(("offer_charts", {"charts": [GOOD]}))
+    build = calls(("propose_new_chart", GOOD))
+    out, model = run_agent(svc, store, alice, 4, [again, build, Turn(text="ok")], "yes, please", "v3")
+    assert "Build them now" in str(model.results[0]) and out["proposal"]["kind"] == "new_chart"
+
+
+def test_a_plan_reply_is_not_sent_back_as_an_unchecked_offer():
+    assert not A.unchecked_offer(A.PLAN_START + "\n1. Revenue per month\n2. Orders by city\nShall I build it?", [])
+    assert A.unchecked_offer(WORDS_ONLY, [])
+
+
+@pytest.mark.parametrize("said, only", [
+    ("suggest 2 charts showing order line value (quantity × unit price) over time", True),
+    ("what else could I add to this dashboard?", True),
+    ("any ideas?", True),
+    ("add the charts you suggested", False),
+    ("suggest and add two charts", False),
+    ("yes, add the suggested ones", False),
+    ("make the pie a bar", False),
+])  # fmt: skip
+def test_a_request_for_suggestions_is_not_a_request_to_build(said, only):
+    assert A.only_suggestions(said) is only
+
+
+def test_asked_for_suggestions_nothing_is_built(svc, store, mb, alice):  # noqa: F811
+    """Live (First Sales): "suggest 2 charts showing order line value ..." came back as a preview of one chart."""
+    script = [calls(("offer_charts", {"charts": [GOOD]})), calls(("propose_new_chart", GOOD)), Turn(text="ok")]
+    out, model = run_agent(svc, store, alice, 4, script, "suggest 2 charts about revenue", "v3")
+    assert out["proposal"] is None and "not a change" in str(model.results[-1])
+    assert "1. **Revenue by city**" in out["reply"]

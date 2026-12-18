@@ -1141,10 +1141,7 @@ def lift_query_keys(args: JsonDict, keep: tuple[str, ...] = ()) -> JsonDict:
     return {**rest, "query": {**loose, **query}}
 
 
-def _chart_spec(ctx: Context, dashboard_id: int, item: Any) -> JsonDict | str:
-    """A checked {title, display, database_id, table_id, query} or an error text."""
-    if not isinstance(item, dict):
-        return "Each chart must be an object with title, display, table and query."
+def _tidy_chart(item: JsonDict) -> JsonDict:
     item = lift_query_keys(item)  # live (BUG-62 run): "joins" and "limit" next to the query, not in it
     query = item.get("query")
     if isinstance(query, dict):  # live: the model put "table" inside the query; it belongs to the chart
@@ -1152,6 +1149,62 @@ def _chart_spec(ctx: Context, dashboard_id: int, item: Any) -> JsonDict | str:
         for k in ("table", "title", "display"):
             if item.get(k) in (None, "") and query.get(k) not in (None, ""):
                 item[k] = query[k]
+    return item
+
+
+def plain_words(words: str) -> str:
+    """A checked query's description for a business reader: what it really computes, not what the model said it
+    does (live: a quantity × unit price chart offered as "Total quantity by product category")."""
+    text = re.sub(r"\b[a-z][a-z0-9_]*\.(?=[a-z])", "", str(words or ""))  # products.category -> category
+    text = re.sub(r",?\s*(joining|sorted by)\b.*?(?=,\s*top\b|$)", "", text)  # how, not what
+    text = text.replace("_", " ").strip(" ,")
+    return text[:1].upper() + text[1:200]
+
+
+def offer_charts(ctx: Context, dashboard_id: int | None = None, charts: list[Any] | None = None) -> ToolResult:
+    """Charts the assistant wants to SUGGEST, checked against the real tables before the user sees them (live:
+    "Monthly New Customers" was offered while no table has a sign-up date). Nothing is built. The app shows the
+    ones that can be built as a numbered list; a "yes" then builds exactly those."""
+    if _owned(ctx, dashboard_id) is None or dashboard_id is None:
+        return {"error": "The user does not have access to that dashboard."}
+    if not isinstance(charts, list) or not charts:
+        return {"error": "Give charts: a list of {title, display, table, query, explain}."}
+    can, cannot = [], []
+    for raw in charts[:6]:
+        if not isinstance(raw, dict):
+            continue
+        item = _tidy_chart(raw)
+        title = str(item.get("title") or "").strip()[:100]
+        if not title:
+            continue
+        display = str(item.get("display") or "bar").lower()
+        # the same checks as building it (data, and meaning: a calculation the user named is kept whole): what is
+        # offered is what a "yes" builds (live: "Sales Value by Product Category" offered as a sum of quantity)
+        spec = _chart_spec(ctx, dashboard_id, item)
+        why = spec if isinstance(spec, str) else None
+        if why:
+            cannot.append({"title": title, "why": why})
+        elif all(o["title"].lower() != title.lower() for o in ctx.offered):
+            ctx.offered.append({"title": title, "display": display, "explain": plain_words(spec["words"]),
+                                "spec": {k: item[k] for k in ("title", "display", "table", "query") if k in item}})
+            can.append(title)
+    return {
+        "can_build": can,
+        "cannot_build": cannot,
+        "note": "The app lists the can_build charts for the user as a numbered list and asks which to add: do not "
+        "list them again."
+        + (" Fix each cannot_build chart now with ONE more offer_charts call (the why says what is missing: the "
+           "column to sum or average, a column of another table through joins, a group_by); drop one the data "
+           "cannot show." if cannot else ""),
+    }
+
+
+def _chart_spec(ctx: Context, dashboard_id: int, item: Any) -> JsonDict | str:
+    """A checked {title, display, database_id, table_id, query} or an error text."""
+    if not isinstance(item, dict):
+        return "Each chart must be an object with title, display, table and query."
+    item = _tidy_chart(item)
+    query = item.get("query")
     t = _find_table(ctx, dashboard_id, item.get("table"))
     if isinstance(t, str):
         return t
@@ -1178,7 +1231,7 @@ def _chart_spec(ctx: Context, dashboard_id: int, item: Any) -> JsonDict | str:
         or missing_measure(ctx, spec, title, [str(c.get("name")) for c in ctx.charts_on(dashboard_id).values()])
         or unpicked_condition(ctx, dashboard_id, t, spec, f"{title} {item.get('explain') or ''}")
         or dropped_part(ctx.said, spec, query_fields(lookup, t["fields"], spec))
-        or unasked_formula(f"{ctx.said} {ctx.thread}", spec)
+        or unasked_formula(ctx.heard(), spec)
         or every_measure_sum(ctx, dashboard_id, t, spec, title)
         or chart_period_error(ctx, spec)
     )
@@ -1363,6 +1416,26 @@ _QUERY = {
 _DASH = {"type": "integer", "description": "The dashboard (always the open one)."}
 
 DECLARATIONS = [
+    {
+        "name": "offer_charts",
+        "description": "Check charts you want to SUGGEST (nothing is built): each is checked against the tables, and "
+        "the app shows the user the ones that can be built. Use it whenever you suggest new charts.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "dashboard_id": _DASH,
+                "charts": {
+                    "type": "array",
+                    "description": "Up to 6 charts, each {title, display, table, query (as for propose_new_chart), "
+                    "explain: one short sentence on what it shows}.",
+                    "items": {"type": "object", "properties": {
+                        "title": {"type": "string"}, "display": {"type": "string"}, "table": {"type": "string"},
+                        "query": _QUERY, "explain": {"type": "string"}}},  # fmt: skip
+                },
+            },
+            "required": ["dashboard_id", "charts"],
+        },
+    },
     {
         "name": "get_tables",
         "description": "List every table the user may see in Metabase, with column names and kinds (text, number, "

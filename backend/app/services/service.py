@@ -196,6 +196,18 @@ class Service:
     def __init__(self, store: Store, access: Access | None = None) -> None:
         self.store = store  # login failures and chat counts live in the database, so limits survive restarts
         self.access: Access = access or MetabaseAccess()  # who may see and change what: Metabase decides
+        self._offers: dict[tuple[int, int], tuple[float, list[JsonDict]]] = {}  # charts last offered in the chat
+
+    # ---------- charts offered in the chat (checked), so a "yes" builds exactly those ----------
+    OFFER_TTL = 3600  # an hour: an older "yes" goes through the AI again
+
+    def remember_offer(self, user_id: int, dashboard_id: int, offered: list[JsonDict]) -> None:
+        self._offers[(user_id, dashboard_id)] = (time.time(), [o["spec"] for o in offered if o.get("spec")])
+
+    def offered_specs(self, user_id: int, dashboard_id: int) -> list[JsonDict]:
+        """The checked charts of the last offer on this dashboard ([] when none, or older than an hour)."""
+        at, specs = self._offers.get((user_id, dashboard_id), (0.0, []))
+        return specs if time.time() - at < self.OFFER_TTL else []
 
     # ---------- signing in: with the person's Metabase account ----------
     def login(self, email: str, password: str) -> tuple[JsonDict, str]:

@@ -178,6 +178,7 @@ re-tested in the app the way it was found).
 | BUG-69 | SQL offered, then refused ("this dashboard uses query-builder charts"); a warned-about wrong average built anyway | High | **Verified** | `propose_new_sql_chart`: a new chart from its own SQL (read-only, checked, test-run), on any dashboard where Metabase lets the user write SQL, no SQL chart needed; offered only then; plain one-table charts stay in the query builder (they follow the dashboard's filters) | 11 tests + 2 evals; live 3/3 on 651 (late orders 7,827; review score by category; delivery days by state) + plain chart sent back to the query builder |
 | BUG-70 | "Change the chart type to another chart type" picked a type itself (pie, then row) instead of asking | Medium | **Verified** | `type_unnamed` (app/ai/tools/charts.py): a type change nobody named is refused and the AI asks with 2 or 3 other types that suit the chart (never its current type); a named type ("donut", "horizontal bars", "big number") or a pick from the offer ("the second one", "the row one") goes ahead | 4 tests + 2 evals; live 3/3 on 523 (asked twice, current pie not offered after the fix; "the row one" -> row) |
 | BUG-71 | "Changed charts only" preview cut charts off (each had a fixed 380px box; the bars and axes did not fit) | Medium | **Verified** | Each changed chart now fills the whole visible preview (you scroll to the next one); Now and After scroll together so they show the same chart | Front end only (no AI: no eval); live 3/3 on 523 at a narrow window and at 1912x873 (2 charts, 3 charts, 1 new chart: all shown whole) |
+| BUG-72 | "How many bar charts" said 13 for 10, and a tab-wise list showed a chart twice (New Dashboard, 651) | Medium | **Verified** | The dashboard summary the AI gets now carries the counts worked out in code (all charts and per tab, by type), each chart's tab, and whole names; it says unapproved previews add nothing | Unit tests (v1/v2/v3, with and without tabs); 4 eval cases; live 3/3 on 523 (14 bar, 24 charts by type, 6 line + 3 number tiles) and once more after the preview fix |
 
 ## Patterns
 1. **Substitution instead of "I can't"** (BUG-14, 18, 42, 43, 47, 50, 15, 26): when the exact request is not
@@ -2052,6 +2053,18 @@ the asked-for result cannot be reached or needs several retries; **Low** = cosme
   and would otherwise ask for a few pixels more forever, seen live). Live: two new charts at a narrow window, at
   1912x873 and at 1600x650 (box 613px in a 533px view: scrolls, nothing cut); two changed charts Now and After at
   1912x873. **Status: Verified.**
+
+### BUG-72: wrong chart counts and a chart listed twice
+- Reported on dashboard 651: "how many bar charts" gave 13 (there are 10); "tab wise" put "Average Freight Value by
+  Product Category" twice on Financial Summary (it is once there and once on Customer Insights).
+- Cause: the AI counted a 22-chart list itself; the chart list did not say each chart's tab, and the tab list cut
+  names at 40 letters, so two charts of the same name on two tabs were mixed up.
+- Fix (app/ai/contexts.py): `count_text` (charts in all, by type) and `tab_text` (per tab: how many, by type, whole
+  names) are worked out in code; each chart row has `tab: "..."`; the count line says a rejected or unapproved preview
+  adds nothing (live, the first run added "the 2 new ones you just asked to add" from a rejected preview).
+- Live (523, one tab, no changes made): 14 bar charts; 24 charts by type; 6 line and 3 number tiles; again 14 after
+  the preview wording. Several tabs checked against 651's real data in the summary only (651 is the user's own).
+  **Status: Verified.**
 
 ## Limitations (not bugs, but users will hit them)
 - **LIM-01**: cannot answer questions about the numbers on the charts ("which city has the most customers?"),

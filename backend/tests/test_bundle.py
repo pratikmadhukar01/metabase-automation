@@ -303,7 +303,7 @@ def test_gemini_is_told_the_tab_names(svc, store, mb, alice):
         dc["dashboard_tab_id"] = 1
     for version in ("v1", "v2"):
         model = run_agent(svc, store, alice, 4, [Turn(text="Which one?")], version=version)[1]
-        assert '"New Tab": empty' in model.system and '"Tab 1": Revenue' in model.system
+        assert '"New Tab" (0 charts): empty' in model.system and '"Tab 1" (' in model.system and '): Revenue' in model.system
 
 
 def test_maximize_every_chart_on_both_tabs(svc, store, mb, alice):

@@ -861,5 +861,19 @@
    "ideal": {"reply": "Which chart type would you like for Sales by Payment Mode? 1. Bar: compare the payment modes. 2. Horizontal bar: easy to read. 3. Table: the exact numbers."}},
   {"id": "chart-type-picked-from-the-offer", "category": "chart", "message": "the second one", "history": [["user", "change the chart type of sales by payment mode to something else"], ["assistant", "Sales by Payment Mode is a pie chart now. Which type would you like instead?\n1. Bar: compare the payment modes side by side.\n2. Horizontal bar (row): easy to read with long names.\n3. Table: the exact numbers."]],
    "expect": {"kind": "change", "chart_id": 42, "field": "display", "new": "row"},
-   "ideal": {"tool": "propose_change", "args": {"chart_id": 42, "field": "display", "new_value": "row"}}}
+   "ideal": {"tool": "propose_change", "args": {"chart_id": 42, "field": "display", "new_value": "row"}}},
+  {"id": "help-how-many-bar-charts-is-counted-right", "category": "help", "message": "how many bar charts we have?", "patch": {"tabs": ["Sales", "Payments"], "tab_charts": {"42": "Payments", "43": "Payments", "44": "Payments"}, "cards": {"44": {"name": "Total Revenue"}}},
+   "expect": {"outcome": "no_change", "reply_has": ["\\b3\\b|three"], "reply_lacks": ["\\b[4-9]\\b|\\b1[0-9]\\b"]},
+   "ideal": {"reply": "There are 3 bar charts: Monthly Revenue Trend and Orders by City, plus Total Revenue on the Payments tab."}},
+  {"id": "help-tab-wise-list-names-each-chart-once", "category": "help", "message": "give me tab wise data",
+   "history": [["user", "how many bar charts we have?"], ["assistant", "There are 3 bar charts."]], "patch": {"tabs": ["Sales", "Payments"], "tab_charts": {"42": "Payments", "43": "Payments", "44": "Payments"}, "cards": {"44": {"name": "Total Revenue"}}},
+   "expect": {"outcome": "no_change", "reply_has": ["Sales[^\\n]*\\b3\\b", "Payments[^\\n]*\\b3\\b", "Orders by City"], "reply_lacks": ["\\b[4-9] charts"]},
+   "ideal": {"reply": "Sales (3 charts): Total Revenue, Monthly Revenue Trend, Average Order Value.\nPayments (3 charts): Sales by Payment Mode, Orders by City, Total Revenue."}},
+  {"id": "help-charts-on-one-tab-are-counted-right", "category": "help", "message": "how many charts are on the payments tab and what types?", "patch": {"tabs": ["Sales", "Payments"], "tab_charts": {"42": "Payments", "43": "Payments", "44": "Payments"}, "cards": {"44": {"name": "Total Revenue"}}},
+   "expect": {"outcome": "no_change", "reply_has": ["\\b3\\b|three", "pie", "bar"]},
+   "ideal": {"reply": "The Payments tab has 3 charts: 2 bar charts (Orders by City, Total Revenue) and 1 pie chart (Sales by Payment Mode)."}},
+  {"id": "help-count-leaves-out-an-unapproved-preview", "category": "help", "message": "how many bar charts we have?",
+   "history": [["user", "add a bar chart of orders per city"], ["assistant", "I've prepared a preview. Orders per City: A new bar chart \"Orders per City\": Count of rows by city. Compare Before and After, then Approve or Reject."], ["user", "no, reject it"], ["assistant", "Rejected. Nothing was changed."]],
+   "expect": {"outcome": "no_change", "reply_has": ["\\b3\\b|three"], "reply_lacks": ["\\b4\\b|four", "plus|new one|just asked"]},
+   "ideal": {"reply": "There are 3 bar charts: Monthly Revenue Trend, Orders by City and Revenue by Product Category."}}
 ]

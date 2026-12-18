@@ -188,3 +188,22 @@ def test_recent_block_is_only_the_recent_changes():
     system = V3_RULES + "\n\nCHARTS\n- Revenue\n\n" + RECENT_HEADER + "- renamed Orders -> done\n\nOTHER\nx"
     assert recent_block(system) == "- renamed Orders -> done"
     assert recent_block("no block here") == ""
+
+
+def test_counts_are_worked_out_and_each_chart_names_its_tab(svc, store, alice):
+    # live: the AI counted 13 bar charts for 10, and listed a chart twice whose name, cut at 40 letters, was on 2 tabs
+    long = "Average Freight Value by Product Category Over Time"
+    F.reset({"tabs": ["Sales", "Payments"], "tab_charts": {"42": "Payments", "43": "Payments", "44": "Payments"},
+             "cards": {"44": {"name": long}, "41": {"name": long}}})  # fmt: skip
+    for version in ("v1", "v2", "v3"):
+        s = build(svc, alice, version).system
+        assert "6 charts in all: 3 bar, 2 scalar, 1 pie" in s
+        assert '"Sales" (3 charts: 2 scalar, 1 bar): Total Revenue, Average Order Value, ' + long in s
+        assert '"Payments" (3 charts: 2 bar, 1 pie): Sales by Payment Mode, Orders by City, ' + long in s
+        if version != "v1":
+            assert f'41 | {long} | bar |' in s and '| tab: "Sales"' in s and '| tab: "Payments"' in s
+
+
+def test_no_tabs_still_gets_the_count_and_no_tab_column(svc, store, alice):
+    s = build(svc, alice).system
+    assert "6 charts in all: 3 bar, 2 scalar, 1 pie" in s and "| tab: " not in s

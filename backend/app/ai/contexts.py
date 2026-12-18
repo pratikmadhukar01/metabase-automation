@@ -71,19 +71,52 @@ def chat_history(service: Service, user_id: int, dashboard_id: int, limit: int) 
 V1_HISTORY = 10
 
 
+def _type_counts(dcs: list[JsonDict]) -> str:
+    """'3 bar, 1 pie' for these tiles, most first (the type each tile draws)."""
+    n: dict[str, int] = {}
+    for dc in dcs:
+        kind = clean(as_drawn(dc).get("display"), 20) or "?"
+        n[kind] = n.get(kind, 0) + 1
+    return ", ".join(f"{v} {k}" for k, v in sorted(n.items(), key=lambda kv: (-kv[1], kv[0])))
+
+
+def _chart_tiles(dash: JsonDict) -> list[JsonDict]:
+    return [dc for dc in dash.get("dashcards", []) if (dc.get("card") or {}).get("id")]
+
+
+def count_text(dash: JsonDict) -> str:
+    """How many charts the dashboard has and of which type, counted here: live, the AI miscounted a 22-chart list
+    (13 bar charts for 10)."""
+    tiles = _chart_tiles(dash)
+    if not tiles:
+        return "0 charts"
+    return f"{len(tiles)} chart{'s' if len(tiles) != 1 else ''} in all: {_type_counts(tiles)}"
+
+
 def tab_text(dash: JsonDict) -> str:
-    """The dashboard's tabs and which charts are on each, for Gemini. "" when it has no tabs."""
+    """The dashboard's tabs with how many charts of which type, and which charts, for Gemini. "" when it has no tabs.
+    Names are whole: cut at 40 letters, two charts of the same name on two tabs were mixed up live."""
     tabs = sorted(dash.get("tabs") or [], key=lambda t: t.get("position") or 0)
     if not tabs:
         return ""
     on: dict[Any, list[str]] = {t["id"]: [] for t in tabs}
+    tiles: dict[Any, list[JsonDict]] = {t["id"]: [] for t in tabs}
     for dc in dash.get("dashcards", []):
         name = (dc.get("card") or {}).get("name") or (
             (dc.get("visualization_settings") or {}).get("text") and "a text box"
         )
         if name and dc.get("dashboard_tab_id") in on:
-            on[dc["dashboard_tab_id"]].append(clean(name, 40))
-    return "\n".join(f'- "{clean(t.get("name"), 40)}": {", ".join(on[t["id"]]) or "empty"}' for t in tabs)
+            on[dc["dashboard_tab_id"]].append(clean(name))
+            if (dc.get("card") or {}).get("id"):
+                tiles[dc["dashboard_tab_id"]].append(dc)
+
+    def head(t: JsonDict) -> str:
+        n = len(tiles[t["id"]])
+        return f'"{clean(t.get("name"), 40)}" ({n} chart{"s" if n != 1 else ""}' + (
+            f": {_type_counts(tiles[t['id']])})" if n else ")"
+        )
+
+    return "\n".join(f'- {head(t)}: {", ".join(on[t["id"]]) or "empty"}' for t in tabs)
 
 
 def texts_text(dash: JsonDict) -> str:
@@ -94,7 +127,9 @@ def texts_text(dash: JsonDict) -> str:
     )
 
 
-def v1_system_prompt(dashboard_name: str | None, charts: list[JsonDict], tabs: str = "", texts: str = "") -> str:
+def v1_system_prompt(
+    dashboard_name: str | None, charts: list[JsonDict], tabs: str = "", texts: str = "", count: str = ""
+) -> str:
     lines = [
         f'- id {c["id"]}: "{clean(c["name"])}" ({clean(c["display"], 20)}), '
         f'description: {clean(c["description"], 120) or "none"}'
@@ -139,7 +174,10 @@ How to work:
 
 Charts on this dashboard:
 {chr(10).join(lines) if lines else "(none)"}"""
-        + (f"\n\nTabs on this dashboard (tab name: what is on it):\n{tabs}" if tabs else "")
+        + (f"\n\nHow many charts (the dashboard as it is now: a rejected or unapproved preview adds nothing; give these "
+           f"numbers as they are, never count yourself): {count}"
+           if count else "")
+        + (f"\n\nTabs on this dashboard (tab name (how many charts, of which type): what is on it):\n{tabs}" if tabs else "")
         + (f"\n\nHeadings and text boxes (id | style | tab | text):\n{texts}" if texts else "")
     )
 
@@ -149,7 +187,10 @@ def build_v1(service: Service, user_id: int, dashboard_id: int, ctx: Context) ->
     charts = list_charts(ctx, dashboard_id)["charts"]
     return Built(
         "v1",
-        v1_system_prompt(name, charts, tab_text(ctx.dashboard(dashboard_id)), texts_text(ctx.dashboard(dashboard_id))),
+        v1_system_prompt(
+            name, charts, tab_text(ctx.dashboard(dashboard_id)), texts_text(ctx.dashboard(dashboard_id)),
+            count_text(ctx.dashboard(dashboard_id)),
+        ),
         chat_history(service, user_id, dashboard_id, V1_HISTORY),
         tools.TOOL_DECLARATIONS,
         charts,
@@ -368,6 +409,7 @@ _MARKER = re.compile(r"DATA\s+(START|END)", re.I)
 
 def _snapshot(dash: JsonDict, dashboard_id: int) -> tuple[str, list[JsonDict]]:
     params = {p.get("id"): p for p in dash.get("parameters", [])}
+    tab_names = {t.get("id"): clean(t.get("name"), 40) for t in dash.get("tabs") or []}
     charts, chart_lines, sql_charts = [], [], []
     used_dbs: set[int] = set()  # databases the charts use (Metabase's demo database is only offered then)
     for dc in dash.get("dashcards", []):
@@ -400,6 +442,8 @@ def _snapshot(dash: JsonDict, dashboard_id: int) -> tuple[str, list[JsonDict]]:
             f"filters: {', '.join(linked) or 'none'} | at row {dc.get('row')}, col {dc.get('col')}, "
             f"size {dc.get('size_x')}x{dc.get('size_y')}"
         )
+        if tab_names:
+            line += f' | tab: "{tab_names.get(dc.get("dashboard_tab_id"), "?")}"'
         if card.get("description"):
             line += f" | about: {clean(card['description'], 100)}"
         look = look_words(shown)
@@ -466,11 +510,14 @@ def _snapshot(dash: JsonDict, dashboard_id: int) -> tuple[str, list[JsonDict]]:
                 if no_sql
                 else []
             ),
-            "CHARTS (id | title | type | kind | columns | linked filters | position on a 24-column grid)",
+            "CHARTS (id | title | type | kind | columns | linked filters | position on a 24-column grid | tab)",
             *(chart_lines or ["(none)"]),
+            f"COUNT (the dashboard as it is now: a rejected or unapproved preview adds nothing; give these numbers as they "
+            f"are, never count the list yourself and never add charts from the chat): "
+            f"{count_text(dash)}",
             "FILTERS (name | type | one or several values | default | values)",
             *(filter_lines or ["(none)"]),
-            "TABS (name: what is on it)",
+            "TABS (name (how many charts, of which type): what is on it)",
             tab_text(dash) or "(no tabs: everything is on one page)",
             "TEXT BOXES (id | heading or text | tab | what it says)",
             texts_text(dash) or "(none)",

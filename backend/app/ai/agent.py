@@ -123,6 +123,13 @@ _ASKS_IDEAS = re.compile(
     re.I,
 )
 CHIPS_NOTE = "You can also try the suggestions just above the message box."
+_APP_NOTES = re.compile(re.escape(CHIPS_NOTE) + r"|^Remembered (for this dashboard|as your habit)\b.*$", re.M)
+
+
+def without_app_notes(reply: str) -> str:
+    """The assistant's reply without the lines the app added to it: what a "yes" agrees to is the reply itself (live:
+    the "also" in the suggestions note read as "keep the charts on both tabs")."""
+    return _APP_NOTES.sub("", reply or "").strip()
 _BUILD_TOO = re.compile(
     r"^\s*(please\s+|yes\W+|ok\W+)?(add|build|create|make|put|draw)\b|"
     r"\b(and|then)\s+(add|build|create|make)\b",
@@ -312,9 +319,15 @@ def picked(items: list[str], said: str) -> list[str]:
     return [items[i] for i in sorted(chosen)] or items
 
 
+_REGROUPS = re.compile(r"\b(tabs?|group(s|ed|ing)?|move|moving|organi[sz]e|rearrange|sections?|layout)\b", re.I)
+
+
 def offered_items(last_reply: str) -> list[str]:
-    """The numbered charts a reply offered to build ([] when it did not end by offering them)."""
-    if not _OFFER_ASK.search(last_reply or ""):
+    """The numbered charts a reply offered to build ([] when it did not end by offering them). A plan that puts the
+    dashboard's own charts into tabs or groups is no offer of new charts (live: "Shall I create these 3 tabs and
+    move the charts onto them?" was sent back to be checked as charts, and the plan was lost)."""
+    ask = _OFFER_ASK.search(last_reply or "")
+    if not ask or _REGROUPS.search(ask.group(0)):
         return []
     return _list_titles(last_reply)
 
@@ -878,9 +891,9 @@ class Agent:
         # the user's previous message only: the assistant's own replies ("12 of 24 columns wide", "the City filter")
         # must not switch the guards on or off
         ctx.last_ask = next((text for role, text in reversed(built.history[:-1]) if role == "user"), "")
-        ctx.last_reply = last_reply_in_full(service, user_id, dashboard_id) or next(
+        ctx.last_reply = without_app_notes(last_reply_in_full(service, user_id, dashboard_id) or next(
             (text for role, text in reversed(built.history[:-1]) if role == "model"), ""
-        )  # whole: the history the model gets is cut short in some context versions (a long offer lost its items)
+        ))  # whole: the history the model gets is cut short in some context versions (a long offer lost its items)
         recent = contexts.recent_changes(service, user_id, dashboard_id)  # in code for every context version
         ctx.earlier = " ".join(text for _, text in built.history[:-1]) + " " + recent
         ctx.thread = request_thread(built.history[:-1])
@@ -945,7 +958,8 @@ class Agent:
             """Preview what was prepared; the reply says what to look at (plus Gemini's own words, e.g. a question)."""
             try:
                 with tracing.span("preview", tracing.CHAIN, {"input.value": [i.get("tool") for i in prepared]}):
-                    p = service.start_changes(user_id, dashboard_id, prepared, message)
+                    p = service.start_changes(user_id, dashboard_id, prepared, message,
+                                              plan_text=ctx.last_reply if agrees(message) else "")  # fmt: skip
             except ConfirmFirst as e:  # a big removal: ask the user first (no extra Gemini call)
                 steps.append({"tool": "confirm", "args": {}, "error": None})
                 return done(reply=str(e), proposal=None)
@@ -1010,6 +1024,7 @@ class Agent:
         undo_asked = False
         plain_asked = False
         offer_asked = False  # sent back once to check a list of suggested charts with offer_charts
+        listed_reply = ""  # the reply that listed charts, before it was sent back to be checked
 
         saved = picked_specs(plan, service.offered_specs(user_id, dashboard_id)) if plan else []
         if saved:  # a yes to charts the app checked and offered: exactly those are built, without asking the model
@@ -1074,9 +1089,12 @@ class Agent:
                 if (not offer_asked and not ctx.offered and step < MAX_STEPS - 1 and hasattr(session, "say")
                         and unchecked_offer(text, steps)):  # fmt: skip
                     offer_asked = True  # charts suggested in words only: checked against the tables first
+                    listed_reply = text  # kept if the model then drops its list without checking it
                     steps.append({"tool": "check_offer", "args": {}, "error": None})
                     turn = ask(partial(session.say, OFFER_NOTE), OFFER_NOTE if traced else None)
                     continue
+                if offer_asked and not ctx.offered and listed_reply and len(_list_titles(text)) < 2:
+                    text = listed_reply  # the list the user needs to answer, never a bare "Shall I ...?"
                 text = no_false_yes(text)
                 if offers_sql(text) and not can_make_sql(ctx, dashboard_id):  # live: offered, then "cannot be done"
                     text = without_sql_offer(text)
@@ -1100,7 +1118,10 @@ class Agent:
                            ) if call["name"] in PROPOSERS and "chart_id" in args else None  # fmt: skip
                 if call["name"] in PROPOSERS and only_suggestions(message):  # live: "suggest 2 charts" built one
                     unclear = ("The user asked for suggestions, not a change: offer them with offer_charts and build "
-                               "only after they say which.")  # fmt: skip
+                               "only after they say which." if call["name"] in ("propose_new_chart",
+                                                                                "propose_new_dashboard") else
+                               "The user asked for suggestions, not a change: describe them as a short numbered list "
+                               "and ask; propose only after they say yes.")  # fmt: skip
                 if call["name"] == "offer_charts" and plan:  # live: "yes, please" got the same offer again
                     unclear = (f"The user said yes to: {'; '.join(plan)}. Build them now with propose_new_chart "
                                "(nothing to offer again).")  # fmt: skip

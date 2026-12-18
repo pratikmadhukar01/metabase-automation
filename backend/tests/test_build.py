@@ -1236,3 +1236,115 @@ def test_an_offer_gets_the_same_checks_as_building_it(svc, store, shop, alice):
     half = dict(CALC, title="Sales Value by Product Category", query=dict(CALC["query"], formula=None, column="quantity"))
     out = tools.run_tool(ctx, "offer_charts", {"dashboard_id": 4, "charts": [half, CALC]})
     assert out["can_build"] == ["Item value by category"] and out["cannot_build"][0]["title"].startswith("Sales Value")
+
+
+# ---------------------------------------------------------------- a plan of tabs is not an offer of new charts (live)
+TAB_PLAN = ("Here is how I would group them:\n1. **Revenue**: Revenue, Revenue (no variable)\n"
+            "2. **Averages**: Avg by city\n\nShall I create these 2 tabs and move the charts onto them?")  # fmt: skip
+
+
+def test_a_tab_plan_is_shown_as_written_and_a_yes_builds_those_tabs(svc, store, mb, alice):
+    """Live (282): "Suggest how to group these charts into 2 or 3 tabs" -> the plan was sent back as unchecked new
+    charts and the reply lost it ("Shall I create these 3 tabs ...?" only); "yes" then built the wrong tabs."""
+    res, model = run_agent(svc, store, alice, 4, [Turn(text=TAB_PLAN)], "Suggest how to group these charts into 2 tabs")
+    assert "1. **Revenue**" in res["reply"] and "2. **Averages**" in res["reply"]
+    assert not any(s["tool"] == "check_offer" for s in res["steps"]) and res["usage"]["model_calls"] == 1
+    store.add_message(alice, 4, "assistant", res["reply"])
+    res, _ = run_agent(svc, store, alice, 4, [
+        Turn(calls=[{"name": "propose_add_tab", "args": {"name": "Averages", "chart_ids": [50],
+                                                          "first_tab_name": "Revenue"}}]), Turn(text="ok"),
+    ], "yes please")  # fmt: skip
+    assert public(res["proposal"])["new"].startswith("Tabs: Revenue (the other charts), Averages (with Avg by city")
+
+
+def test_a_chart_list_is_kept_when_the_check_drops_it(svc, store, mb, alice):
+    offer = ("1. **Orders by city**: count by city, bar\n2. **Orders by mode**: count by payment mode, bar\n\n"
+             "Would you like me to add these?")  # fmt: skip
+    res, _ = run_agent(svc, store, alice, 4, [Turn(text=offer), Turn(text="Would you like me to add these?")],
+                       "what charts could I add?")  # fmt: skip
+    assert "1. **Orders by city**" in res["reply"]
+
+
+def test_a_yes_to_three_tabs_moves_the_charts_and_never_rebuilds_them(svc, store, mb, alice):
+    """Live (282): "yes please" to 3 suggested tabs -> every chart was built again as a new chart on its tab."""
+    store.add_message(alice, 4, "user", "Suggest how to group these charts into 3 tabs")
+    store.add_message(alice, 4, "assistant", "1. **Totals**: Revenue\n2. **Plain**: Revenue (no variable)\n"
+                      "3. **Avgs**: Avg by city\n\nShall I create these 3 tabs and move the charts onto them?")  # fmt: skip
+    rebuild = {"name": "propose_new_chart", "args": {"title": "Avg by city", "display": "bar", "table": "orders",
+                                                     "tab": "Avgs", "query": COUNT}}  # fmt: skip
+    a = {"name": "propose_add_tab", "args": {"name": "Plain", "chart_ids": [42], "first_tab_name": "Totals"}}
+    b = {"name": "propose_add_tab", "args": {"name": "Avgs", "chart_ids": [50], "first_tab_name": "Totals"}}
+    res, model = run_agent(svc, store, alice, 4, [Turn(calls=[rebuild]), Turn(calls=[a, b]), Turn(text="ok")],
+                           "yes please")  # fmt: skip
+    assert "already on this dashboard (chart 50): move it" in model.results[0][0]["response"]["error"]
+    svc.approve(alice, res["proposal"]["id"])
+    tabs = {t["id"]: t["name"] for t in mb.dashboards[4]["tabs"]}
+    on = {dc["card_id"]: tabs[dc["dashboard_tab_id"]] for dc in mb.dashboards[4]["dashcards"]}
+    assert on == {41: "Totals", 42: "Plain", 50: "Avgs"} and set(mb.cards) == {41, 42, 50}  # nothing built again
+
+
+def test_new_tabs_that_take_every_chart_leave_no_empty_first_tab(svc, store, mb, alice):
+    """Live (282): all 10 charts moved onto 3 new tabs, before them an empty "Overview" tab."""
+    store.add_message(alice, 4, "user", "Suggest how to group these charts into 3 tabs")
+    store.add_message(alice, 4, "assistant", "1. **Totals**: Revenue\n2. **Plain**: Revenue (no variable)\n"
+                      "3. **Avgs**: Avg by city\n\nShall I create these 3 tabs and move the charts onto them?")  # fmt: skip
+    calls = [{"name": "propose_add_tab", "args": {"name": n, "chart_ids": [c], "first_tab_name": "Overview"}}
+             for n, c in (("Avgs", 50), ("Totals", 41), ("Plain", 42))]  # live: the default named, never said; and
+    # the calls in another order than the plan
+    res, _ = run_agent(svc, store, alice, 4, [Turn(calls=calls), Turn(text="ok")], "yes please")
+    p = res["proposal"]
+    assert "Overview" not in p["new"] and p["new"].startswith("New tab: \"No tabs\" -> \"Tabs: Totals (the other charts)")
+    svc.approve(alice, p["id"])
+    tabs = {t["id"]: t["name"] for t in mb.dashboards[4]["tabs"]}
+    assert [t["name"] for t in sorted(mb.dashboards[4]["tabs"], key=lambda t: t["position"])] == ["Totals", "Plain", "Avgs"]
+    on = {dc["card_id"]: tabs[dc["dashboard_tab_id"]] for dc in mb.dashboards[4]["dashcards"]}
+    assert on == {41: "Totals", 42: "Plain", 50: "Avgs"}
+
+
+
+def test_the_apps_own_notes_are_not_what_a_yes_agrees_to(svc, store, mb, alice):
+    """Live: "yes please" to 3 suggested tabs -> "the user asked for the SAME charts": the "also" was the app's note
+    "You can also try the suggestions just above the message box."."""
+    from app.ai.agent import CHIPS_NOTE
+
+    store.add_message(alice, 4, "user", "Suggest how to group these charts into 2 tabs")
+    store.add_message(alice, 4, "assistant", "1. **Totals**: Revenue, Revenue (no variable)\n2. **Avgs**: Avg by city\n\n"
+                      f"Shall I create these tabs for you?\n\n{CHIPS_NOTE}")  # fmt: skip
+    call_ = {"name": "propose_add_tab", "args": {"name": "Avgs", "chart_ids": [50], "first_tab_name": "Totals"}}
+    res, model = run_agent(svc, store, alice, 4, [Turn(calls=[call_]), Turn(text="ok")], "yes please")
+    assert res["proposal"] and not any(s.get("error") for s in res["steps"])
+    assert res["proposal"]["edit"].get("keep") is None
+
+
+
+def test_a_yes_to_a_tab_plan_keeps_the_plans_order_whichever_group_the_model_left_in_place(svc, store, mb, alice):
+    """Live (282): the model kept the plan's second group where it was (first_tab_name = its name): that tab came first."""
+    store.add_message(alice, 4, "user", "Suggest how to group these charts into 3 tabs")
+    store.add_message(alice, 4, "assistant", "1. **Totals**: Revenue\n2. **Plain**: Revenue (no variable)\n"
+                      "3. **Avgs**: Avg by city\n\nShall I create these 3 tabs and move the charts?")  # fmt: skip
+    calls = [{"name": "propose_add_tab", "args": {"name": n, "chart_ids": [c], "first_tab_name": "Plain"}}
+             for n, c in (("Totals", 41), ("Avgs", 50))]  # fmt: skip
+    res, _ = run_agent(svc, store, alice, 4, [Turn(calls=calls), Turn(text="ok")], "yes please")
+    svc.approve(alice, res["proposal"]["id"])
+    tabs = sorted(mb.dashboards[4]["tabs"], key=lambda t: t["position"])
+    assert [t["name"] for t in tabs] == ["Totals", "Plain", "Avgs"]
+    name = {t["id"]: t["name"] for t in tabs}
+    assert {dc["card_id"]: name[dc["dashboard_tab_id"]] for dc in mb.dashboards[4]["dashcards"]} == {
+        41: "Totals", 42: "Plain", 50: "Avgs"}
+
+
+
+@pytest.mark.parametrize("ending", ["Shall I build it? You can also tell me what to change.",
+                                    "Shall I create these tabs too?"])  # fmt: skip
+def test_a_yes_to_a_tab_plan_moves_unless_it_said_the_same_charts(svc, store, mb, alice, ending):
+    """Live: "Here is my plan: 1. Create a Sales tab with: ... Shall I build it? You can also tell me what to change."
+    -> "yes please" was refused as "the user asked for the SAME charts"."""
+    store.add_message(alice, 4, "user", "Suggest how to group these charts into 2 tabs")
+    store.add_message(alice, 4, "assistant", "Here is my plan:\n\n1. Create a **Totals** tab with:\n   - Revenue\n"
+                      f"2. Create an **Avgs** tab with:\n   - Avg by city\n\n{ending}")  # fmt: skip
+    call_ = {"name": "propose_add_tab", "args": {"name": "Avgs", "chart_ids": [50], "first_tab_name": "Totals"}}
+    res, _ = run_agent(svc, store, alice, 4, [Turn(calls=[call_]), Turn(text="ok")], "yes please")
+    assert res["proposal"] and not any(s.get("error") for s in res["steps"])
+    store.add_message(alice, 4, "assistant", "Shall I show the same charts on a new Avgs tab as well?")
+    res, model = run_agent(svc, store, alice, 4, [Turn(calls=[call_]), Turn(text="ok")], "yes")
+    assert "SAME charts" in model.results[0][0]["response"]["error"]  # said plainly: still kept on both

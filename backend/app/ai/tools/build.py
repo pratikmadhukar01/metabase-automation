@@ -583,14 +583,19 @@ def propose_connect_filter(
 _KEEP_WORDS = re.compile(
     r"\b(same|also|as well|too|cop(y|ies|ied)|duplicate|keep|both|mirror|again|repeat|clone)\b", re.I
 )
+_KEEP_CLEAR = re.compile(r"\b(same charts?|cop(y|ies|ied)|duplicate|keep (them|the charts?|it)|on both|as well|mirror|clone)\b",
+                         re.I)  # fmt: skip
 _MOVE_WORDS = re.compile(r"\b(move|moving|moved|shift|transfer|relocate|take .{0,30} off)\b", re.I)
 
 
 def _tab_intent(ctx: Context) -> str | None:
     """ "keep" (same charts there as well) or "move", from what the user said (a "yes" agrees to the last reply);
     None when it is not clear or outside a chat."""
-    said = f"{ctx.said} {ctx.last_reply}" if agrees(ctx.said) else ctx.said
-    keep, move = bool(_KEEP_WORDS.search(said)), bool(_MOVE_WORDS.search(said))
+    reply = ctx.last_reply if agrees(ctx.said) else ""
+    # in the assistant's own reply only clear words count: "also" / "too" are everywhere there (live: "You can also
+    # tell me what to change" turned a yes to moving charts into "the SAME charts")
+    keep = bool(_KEEP_WORDS.search(ctx.said) or _KEEP_CLEAR.search(reply))
+    move = bool(_MOVE_WORDS.search(f"{ctx.said} {reply}"))
     return "keep" if keep and not move else "move" if move and not keep else None
 
 
@@ -667,7 +672,8 @@ def propose_add_tab(
         if dc is None:
             return {"error": f"Chart {cid} is not on this dashboard."}
         moved.append((dc.get("card") or {}).get("name") or "a chart")
-    unnamed = [n for n in (name, first) if n and not named_by_user(ctx, n)]
+    unnamed = [n for n in (name, first) if n and not named_by_user(ctx, n)
+               and not (n == first and n.lower() == FIRST_TAB.lower())]  # the default first tab needs no name given
     if unnamed:
         return {"error": ask_for_names("new tab", unnamed) + (
             "" if tabs else f" The current charts go on a first tab, called {FIRST_TAB} unless the user names it."
@@ -1254,6 +1260,7 @@ def _chart_spec(ctx: Context, dashboard_id: int, item: Any) -> JsonDict | str:
             "query": spec, "words": mbql.describe(spec)}  # fmt: skip
 
 
+_REGROUP = re.compile(r"\b(group(s|ed|ing)?|move|moving|moved|organi[sz]e|rearrange|reorgani[sz]e)\b", re.I)
 _AT_TOP = re.compile(r"\b(at|to|on)\s+the\s+(very\s+)?top\b|\bfirst\s+row\b|\btop\s+of\s+the\s+dashboard\b", re.I)
 
 
@@ -1265,6 +1272,13 @@ def propose_new_chart(
     dash = _owned(ctx, dashboard_id)
     if dash is None or dashboard_id is None:
         return {"error": "The user does not have access to that dashboard."}
+    same = next((dc for dc in dash.get("dashcards") or [] if title and str((dc.get("card") or {}).get("name") or "")
+                 .strip().lower() == str(title).strip().lower()), None)  # fmt: skip
+    if same is not None and _REGROUP.search(f"{ctx.heard()} {explain or ''}"):  # live: "yes" to 3 tabs rebuilt
+        # every chart ("group these charts into tabs"); a new chart of the same name asked for is still built
+        return {"error": f'"{title}" is already on this dashboard (chart {same["card"]["id"]}): move it, never build it '
+                         "again. Charts into new tabs: propose_add_tab with chart_ids (one call per new tab, all with "
+                         "the same first_tab_name for the first group); onto an existing tab: propose_move_to_tab."}
     spec = _chart_spec(ctx, dashboard_id, {"title": title, "display": display, "table": table, "query": query,
                                            "stacked": stacked, "explain": explain})  # fmt: skip
     if isinstance(spec, str):

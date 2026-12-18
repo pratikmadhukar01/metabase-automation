@@ -170,6 +170,7 @@ re-tested in the app the way it was found).
 | BUG-63 | Chat suggestions were free text: charts the data cannot show were offered ("Monthly New Customers" with no sign-up date), a "yes" was re-checked against "yes, please" only (a quantity × unit price formula refused, plain price of another table built instead), and an offer could say one thing and be another ("Total quantity" for quantity × unit price) | Medium | **Verified** | New offer_charts tool: each suggested chart gets the same checks as building it; the app writes the numbered list from the checked queries (words from the query, not the model); a "yes" builds the saved checked charts with no AI call; a list written in words is sent back once to be checked; a "yes" may use the formula of the message it answers; the latest reply is read whole from the database; a request for suggestions never builds (`only_suggestions`) | 18 tests, 4 eval cases; live: suggestions 3/3, formula via yes 3/3, "suggest" builds nothing 3/3 |
 | BUG-64 | A chip asked for "average review score by product category using products, order_items, and order_reviews" (two unrelated data sets); the AI then offered SQL, and "yes" ended in "cannot be done" | Medium | **Verified** | Saved ideas carry a rules version (ideas made before the checks are made again); a new-chart idea without a checkable query is dropped; a chip asks for exactly the checked chart ("Add a bar chart \"X\": sum of amount by status"); ids of different kinds are called unlinkable with SQL either; a SQL offer is removed when no SQL chart can be made on the dashboard (`sql_base`), and the reply says so | 8 tests (no eval: the fake data has no ids of different kinds); live 3/3 on dashboard 320 |
 | BUG-65 | "Add the recent pie chart on the second row" moved it to row 1; "add it beside Order Count by Status" moved BOTH charts to the top | Medium | **Verified** | New layout steps `place_beside` (the named chart stays where it is; the moved one takes the free columns next to it, or shares its width) and `move_to_row` (the Nth row of charts as a reader sees them); the user's own words ("beside / next to X", "second row", "row 3") decide the step in code, whatever step the model picked | 9 tests, 3 evals; live 3/3 on dashboard 523 |
+| BUG-66 | "Suggest how to group these charts into 2 or 3 tabs" lost its plan ("Shall I create these 3 tabs ...?" only); "yes" then made the wrong tabs (rebuilt every chart as a new one, an empty "Overview" first, the plan's order lost, or "the SAME charts" asked again) | High | **Verified** | A plan of tabs is no chart offer (`offered_items`), and a list the check drops is kept; the app's own notes are not what a yes agrees to (`without_app_notes`); "also/too" in the assistant's reply no longer means "keep on both tabs" (`_KEEP_CLEAR`); an existing chart is never rebuilt to move it; the default first-tab name needs no naming; several new tabs are worked out again from which charts go where, in the plan's order, with no empty first tab (`_tabs_as_planned`); the suggest-only refusal no longer mentions offer_charts for tabs | 9 tests, 5 evals; live 3/3 on dashboard 282 |
 
 ## Patterns
 1. **Substitution instead of "I can't"** (BUG-14, 18, 42, 43, 47, 50, 15, 26): when the exact request is not
@@ -1968,6 +1969,20 @@ the asked-for result cannot be reached or needs several retries; **Low** = cosme
   chart green; Remove in the Preferences tab → gone; "never use pie charts" → "share of orders by payment type" built
   as a bar; "4 per row" → 4 (asked now wins); "tidy up the layout" → 3 per row from the rule. Learning from
   approved changes and Undo: tests only (live previews are always rejected). **Status: Verified.**
+
+### BUG-66: tab suggestions lost, then the wrong tabs on "yes"
+- Reported by the user (dashboard 282, traces 879-881): the plan of 3 tabs was replaced by "Shall I create these 3
+  tabs and move the charts onto them?"; "which 3 tabs?" asked for a name; "yes please" made "Main" + one "Overview".
+- Causes, found one after another while testing live: (1) the "unchecked chart offer" check took the tab plan for new
+  charts and sent it back, the model dropped the list; (2) on "yes" the model rebuilt every chart with
+  propose_new_chart to "move" it (trace 888); (3) 3 new tabs plus a default "Overview" left empty; (4) the word
+  "also" in "You can also try the suggestions ..." and "You can also tell me what to change" read as "the SAME charts
+  on both tabs"; (5) the default name "Overview" refused as not given by the user; (6) tabs in the model's call
+  order, not the plan's.
+- Fix: see the table row. Rules text: several tabs = one propose_add_tab per group with the same first_tab_name, all in
+  one reply, never rebuild a chart.
+- Live (282, previews rejected) 3/3: suggest → the plan in full; "yes please" → one preview with exactly the plan's
+  3 tabs in its order, charts moved (none built again, none copied), no empty tab. **Status: Verified.**
 
 ## Limitations (not bugs, but users will hit them)
 - **LIM-01**: cannot answer questions about the numbers on the charts ("which city has the most customers?"),

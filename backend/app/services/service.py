@@ -595,7 +595,8 @@ class Service:
         return self._start_preview(user_id, dashboard_id, ctx.proposals[res["proposal_id"]], request_text)
 
     def start_changes(
-        self, user_id: int, dashboard_id: int, items: list[Proposal], request_text: str = "", keep_waiting: bool = True
+        self, user_id: int, dashboard_id: int, items: list[Proposal], request_text: str = "", keep_waiting: bool = True,
+        plan_text: str = "",
     ) -> Proposal:
         """Preview the changes the AI prepared from one message: one change as before, several as one bundle."""
         self.require_dashboard(user_id, dashboard_id)
@@ -604,6 +605,7 @@ class Service:
         kept = self._still_wanted(user_id, dashboard_id, items) if keep_waiting else []
         kept_text = [_public_one(dict(i, id="", status="pending", dashboard_id=dashboard_id))["summary"] for i in kept]
         items = _last_of_each(kept + items)
+        items = self._tabs_as_planned(user_id, dashboard_id, items, plan_text)
         self._confirm_big_removal(user_id, dashboard_id, items)
         if len(items) == 1:
             return self._start_preview(user_id, dashboard_id, items[0], request_text)
@@ -633,6 +635,41 @@ class Service:
             "status": "pending",
         }
         return self._start_preview(user_id, dashboard_id, p, request_text)
+
+    def _tabs_as_planned(self, user_id: int, dashboard_id: int, items: list[Proposal], plan_text: str) -> list[Proposal]:
+        """New tabs for a dashboard without tabs (several at once): worked out again from which charts end up on which
+        tab, so the tabs come in the order of the plan the user said yes to (`plan_text`), and no first tab is left
+        empty. Live: "yes" to 3 suggested tabs made an empty "Overview" before them, or put the plan's second tab
+        first (the model kept that one's charts where they were)."""
+        adds = [i for i in items if i.get("kind") == "dashboard_edit" and (i.get("edit") or {}).get("type") == "add_tab"
+                and (i.get("edit") or {}).get("first_tab") and not (i.get("edit") or {}).get("keep")]  # fmt: skip
+        if len(adds) < 2:
+            return items
+        dash = m.get_dashboard(dashboard_id)
+        charts = [dc["card"]["id"] for dc in dash.get("dashcards") or [] if (dc.get("card") or {}).get("id")]
+        if dash.get("tabs") or not charts:
+            return items
+        groups = {str(i["edit"]["name"]): [int(c) for c in i["edit"].get("move_chart_ids") or []] for i in adds}
+        moved = {c for ids in groups.values() for c in ids}
+        first = str(adds[0]["edit"]["first_tab"])
+        stay = [c for c in charts if c not in moved]
+        if stay:  # the charts nobody moved: on the first tab as the model named it
+            groups = {first: stay, **{n: ids for n, ids in groups.items() if n != first}}
+        low = (plan_text or "").lower()
+        names = list(groups)
+        order = sorted(names, key=lambda n: (low.find(n.lower()) if n.lower() in low else
+                                             -1 if n == first else len(low) + names.index(n)))  # fmt: skip
+        ctx = self.context(user_id, [dashboard_id])  # no chat words: the user's yes was checked on the first calls
+        remade = []
+        for name in order[1:]:
+            args = {"dashboard_id": dashboard_id, "name": name, "chart_ids": groups[name], "first_tab_name": order[0]}
+            res = tools.run_tool(ctx, "propose_add_tab", args)
+            if "error" in res:
+                return items
+            remade.append(dict(ctx.proposals[res["proposal_id"]], tool="propose_add_tab", args=args))
+        at = items.index(adds[0])
+        rest = [i for i in items if i not in adds]
+        return rest[:at] + remade + rest[at:]
 
     def _still_wanted(self, user_id: int, dashboard_id: int, items: list[Proposal]) -> list[Proposal]:
         """The waiting preview's changes that the new ones do not redo (BUG-13: a "Decide later" new chart was closed

@@ -874,14 +874,23 @@ def test_without_sql_rights_a_calculated_revenue_is_built_with_a_formula(svc, st
     assert "Sum of quantity × unit_price" in p["new"] and 'named "Revenue"' in p["new"]
 
 
-def test_the_sql_route_is_offered_only_from_a_sql_chart_on_this_dashboard(svc, store, shop, alice):
-    """Live re-test: the SQL route named a SQL chart of another dashboard, and the model then failed. (Late orders
-    compare two dates: still only SQL can do that.)"""
+def test_the_sql_route_needs_no_sql_chart_on_this_dashboard(svc, store, shop, alice):
+    """Live re-test: the SQL route named a SQL chart of another dashboard, and the model then failed. Live again
+    (Kaggle data): late deliveries were offered in SQL, then refused, on a dashboard with no SQL chart. A new SQL
+    chart is now made from scratch; never a copy of another dashboard's chart."""
     shop.dashboards[4]["dashcards"] = [dc for dc in shop.dashboards[4]["dashcards"] if dc.get("card_id") == 50]
     shop.dashboards[6]["dashcards"] = [fakes.dashcard(9, 42)]  # a SQL chart, but on another dashboard
     month = {"metric": "count", "group_by": [{"column": "created_at", "unit": "month"}]}
     p, err = _new_chart(svc, store, alice, "late orders per month", "orders", month, title="Late orders per month")
-    assert p is None and "Do NOT build a different measure" in err and "propose_duplicate_chart" not in err
+    assert p is None and "propose_new_sql_chart" in err and "propose_duplicate_chart" not in err
+
+
+def test_without_sql_rights_the_sql_route_is_said_plainly(svc, store, shop, alice):
+    shop.dashboards[4]["dashcards"] = [dc for dc in shop.dashboards[4]["dashcards"] if dc.get("card_id") == 50]
+    shop.databases[0]["native_permissions"] = "none"
+    month = {"metric": "count", "group_by": [{"column": "created_at", "unit": "month"}]}
+    p, err = _new_chart(svc, store, alice, "late orders per month", "orders", month, title="Late orders per month")
+    assert p is None and "Do NOT build a different measure" in err and "propose_new_sql_chart" not in err
 
 
 def test_after_a_refused_revenue_no_other_chart_stands_in_for_it(svc, store, shop, alice):

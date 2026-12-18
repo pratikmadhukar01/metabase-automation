@@ -374,6 +374,19 @@ def _q(spec: JsonDict, column: str) -> str:
     return f"{measured.split('.')[0]}.{column}" if "." in measured else column
 
 
+def sql_home(ctx: Context, dashboard_id: int, database_id: int | None = None) -> int | None:
+    """The database a new SQL chart on this dashboard runs on (that one, when given), if the user may write SQL there;
+    None when no SQL chart can be made here. Needs no SQL chart on the dashboard (live: "late deliveries" were
+    offered in SQL, then refused, on a dashboard of query-builder charts)."""
+    from app.ai.tools.sql import sql_databases
+
+    try:
+        dbs = [database_id] if database_id is not None else sql_databases(ctx, dashboard_id)
+        return next((db for db in dbs if db is not None and _tables.can_write_sql(ctx, db)), None)
+    except m.MetabaseError:
+        return None
+
+
 def sql_base(ctx: Context, dashboard_id: int, database_id: int | None = None) -> JsonDict | None:
     """The SQL chart on this dashboard a new SQL chart can start from (of that database, when given), if the user
     may write SQL there; None when no SQL chart can be made here."""
@@ -388,11 +401,10 @@ def sql_base(ctx: Context, dashboard_id: int, database_id: int | None = None) ->
 def _calculated_way(ctx: Context, dashboard_id: int, table: JsonDict, formula: str) -> str:
     """What to do with a measure only SQL can calculate, for this user: build it in SQL when they may, else say so.
     Never a different measure quietly built in its place (live re-test: "revenue" became "quantity sold")."""
-    sql_chart = sql_base(ctx, dashboard_id, table["database_id"])
-    if sql_chart is not None:
+    if sql_home(ctx, dashboard_id, table["database_id"]) is not None:
         return (
-            f'Build it as a new SQL chart instead: propose_duplicate_chart from "{sql_chart.get("name")}" with '
-            f"is_new_chart and new_sql using {formula}."
+            f"Build it as a new SQL chart instead, now, without asking again: get_schema for the exact table and "
+            f"column names, then propose_new_sql_chart with SQL using {formula}."
         )
     return (
         "Tell the user plainly that this needs a SQL chart, which you cannot make here. Do NOT build a different "
@@ -1307,6 +1319,61 @@ def propose_new_chart(
     )  # fmt: skip
 
 
+_NEW_SQL_DISPLAYS = ("bar", "line", "area", "row", "pie", "table", "scalar", "combo", "scatter", "funnel", "progress")
+
+
+def propose_new_sql_chart(
+    ctx: Context, dashboard_id: int | None = None, title: str | None = None, display: str | None = None,
+    sql: str | None = None, explain: str | None = None, tab: str | None = None, position: str | None = None,
+) -> ToolResult:  # fmt: skip
+    """A brand new chart from its own SQL, for what the query builder cannot do (comparing two columns, date
+    differences, a per-order average before a per-category one). Read-only, checked, test-run on preview."""
+    dash = _owned(ctx, dashboard_id)
+    if dash is None or dashboard_id is None:
+        return {"error": "The user does not have access to that dashboard."}
+    title = " ".join(str(title or "").split())[:100]
+    display = str(display or "").strip().lower()
+    sql = str(sql or "").strip().rstrip(";").strip()
+    if not title:
+        return {"error": "The new chart needs a title."}
+    if display not in _NEW_SQL_DISPLAYS:
+        return {"error": f"Pick a chart type: {', '.join(_NEW_SQL_DISPLAYS)}."}
+    if not sql:
+        return {"error": "Give the complete SQL (one read-only SELECT). Use get_schema for table and column names."}
+    db = sql_home(ctx, dashboard_id)
+    if db is None:
+        from app.ai.tools.sql import sql_databases
+
+        dbs = sql_databases(ctx, dashboard_id)
+        return {"error": _tables.no_sql_message(ctx, dbs[0] if dbs else None)}
+    from app.ai.tools.sql import sql_rules
+
+    allowed, err = sql_rules(ctx, db)
+    err = err or sqlcheck.check(sql, "", allowed, engine_of(db)) or sql_twin_error(ctx, dashboard_id, db, sql)
+    if err:
+        return {"error": err}
+    if sqlcheck.builder_could_do(sql, engine_of(db)):  # live: a plain sum by payment type was built in SQL
+        return {"error": "This is a plain one-table chart: build it with propose_new_chart instead (no SQL; it also "
+                         "follows the dashboard's filters). SQL is only for what the query builder cannot do."}
+    tab = str(tab or "").strip()[:100] or None
+    where = f' on the "{tab}" tab' if tab else ""
+    position = "top" if str(position or "").lower() == "top" and _AT_TOP.search(ctx.heard()) else "bottom"
+    tabs = dash.get("tabs") or []
+    tab_id = next((t["id"] for t in tabs if str(t.get("name", "")).lower() == (tab or "").lower()),
+                  tabs[0]["id"] if tabs else None)  # fmt: skip
+    look = memory.new_chart_look(ctx.rules(dashboard_id), dash, tab_id, display)
+    remembered = f' ({"; ".join(look["why"])})' if look["why"] else ""
+    explain = (explain or "").strip()[:300]
+    return _save(
+        ctx, dashboard_id, kind="new_chart", field="new_chart", chart_name=title, new_title=title,
+        new_display=display, new_sql=sql, new_query=None, database_id=db, table_id=None,
+        old_sig=signature(dash["dashcards"]), explain=explain, old="Does not exist yet",
+        new=f'A new {display} chart "{title}"{where}, with its own SQL{": " + explain.rstrip(".") if explain else ""}'
+            f"{remembered}",
+        tab_name=tab, position=position, look={k: v for k, v in look.items() if k != "why"},
+    )  # fmt: skip
+
+
 def propose_new_dashboard(
     ctx: Context, dashboard_id: int | None = None, name: str | None = None, charts: list[Any] | None = None,
     filters: list[Any] | None = None, heading: str | None = None, tabs: list[Any] | None = None,
@@ -1704,6 +1771,26 @@ DECLARATIONS = [
                 },
             },
             "required": ["dashboard_id", "title", "display", "table", "query"],
+        },
+    },
+    {
+        "name": "propose_new_sql_chart",
+        "description": "Propose a brand NEW chart from its own SQL (one read-only SELECT) when the query builder "
+        "cannot make it: comparing two columns (delivered later than estimated), date differences (days to "
+        "deliver), an average of per-order values, and the like. Use get_schema for exact table and column names "
+        "(write them as it shows, e.g. kaggle.orders). First column: what the chart is split by; then the numbers.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "dashboard_id": _DASH,
+                "title": {"type": "string"},
+                "display": {"type": "string", "description": "bar, line, area, row, pie, table, scalar, ..."},
+                "sql": {"type": "string", "description": "The complete SELECT query."},
+                "explain": {"type": "string", "description": "One short sentence, in plain words: what it shows."},
+                "position": {"type": "string", "enum": ["top", "bottom"]},
+                "tab": {"type": "string", "description": "Name of the tab to put it on. Leave out for the first tab."},
+            },
+            "required": ["dashboard_id", "title", "display", "sql"],
         },
     },
     {

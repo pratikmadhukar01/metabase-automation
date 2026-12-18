@@ -22,7 +22,7 @@ from app.ai import contexts, llm, tools
 from app.ai.plain import FOR_THE_MODEL
 from app.ai.tools import tables
 from app.ai.llm import ModelBusy, ModelQuota, ModelTimeout, ModelUnavailable, classify  # noqa: F401  (used by others)
-from app.ai.tools.context import agrees, asks_bar_stack, mentioned
+from app.ai.tools.context import agrees, asks_bar_stack, mentioned, words
 from app.core import pricing, tracing
 from app.core.types import JsonDict
 from app.integrations import metabase as m
@@ -175,12 +175,9 @@ def offers_sql(text: str) -> bool:
 
 
 def can_make_sql(ctx: Any, dashboard_id: int) -> bool:
-    from app.ai.tools.build import sql_base
+    from app.ai.tools.build import sql_home
 
-    try:
-        return sql_base(ctx, dashboard_id) is not None
-    except m.MetabaseError:
-        return False
+    return sql_home(ctx, dashboard_id) is not None
 
 
 def without_sql_offer(text: str) -> str:
@@ -249,7 +246,7 @@ def stopped_reply(steps: list[JsonDict], ran_out: bool = False) -> str:
     if reason:
         return f"Sorry, I could not prepare that, so nothing was changed. {reason}"
     tried = any(st.get("tool") in PROPOSERS and st.get("error") for st in steps)
-    new = any(st.get("tool") in ("propose_new_chart", "propose_new_dashboard") or (st.get("args") or {}).get("is_new_chart")
+    new = any(st.get("tool") in NEW_CHART_TOOLS or (st.get("args") or {}).get("is_new_chart")
               for st in steps)  # fmt: skip
     if new:  # live (BUG-42 re-test): "which chart?" makes no sense for a chart that does not exist yet
         return (
@@ -387,9 +384,9 @@ def _all_of(title: str, item: str) -> bool:
 
 def off_plan(call: str, args: JsonDict, plan: list[str], said: str) -> str | None:
     """A new chart that is not in the plan the user said yes to: refused, so nothing is swapped in silently."""
-    if not plan or call not in ("propose_new_chart", "propose_new_dashboard"):
+    if not plan or call not in NEW_CHART_TOOLS:
         return None
-    titles = [args.get("title")] if call == "propose_new_chart" else [
+    titles = [args.get("title")] if call != "propose_new_dashboard" else [
         c.get("title") for c in args.get("charts") or [] if isinstance(c, dict)
     ]  # fmt: skip
     extra = [str(t) for t in titles if t and not in_plan(str(t), plan, said)]
@@ -595,15 +592,15 @@ def _data_words(chart: JsonDict) -> set[str]:
     """What a chart's data is about: its table, columns, measures, units and filter values."""
     import json as _json
 
-    return _concepts(_stems(_json.dumps([chart.get("table"), chart.get("query")]).replace("_", " ")))
+    return _concepts(_stems(_json.dumps([chart.get("table"), chart.get("query"), chart.get("sql")]).replace("_", " ")))
 
 
 def off_list(call: str, args: JsonDict, items: list[str]) -> str | None:
     """New charts the request did not list are refused (QA T35: "late vs on time" became "Orders by Status"), and so
     is a listed title over other data (live re-test: "Orders delivered late vs on time" = a count by status)."""
-    if not items or call not in ("propose_new_chart", "propose_new_dashboard"):
+    if not items or call not in NEW_CHART_TOOLS:
         return None
-    charts = [args] if call == "propose_new_chart" else [c for c in args.get("charts") or [] if isinstance(c, dict)]
+    charts = [args] if call != "propose_new_dashboard" else [c for c in args.get("charts") or [] if isinstance(c, dict)]
     for c in charts:
         title = str(c.get("title") or "")
         item = next((i for i in items if matches_item(title, [i])), None)
@@ -660,7 +657,14 @@ _CORRECTION = re.compile(
 )
 
 
+NEW_CHART_TOOLS = ("propose_new_chart", "propose_new_sql_chart", "propose_new_dashboard")
 DATA_REWRITES = ("propose_sql", "propose_query")  # they replace what an existing chart shows
+# a question or a request for a new chart: then a word of a chart's name does not point at that chart.
+# Live: "How many orders were placed each month in 2017?" rewrote and renamed "Revenue by Month".
+_ASKS_RENAME = re.compile(r"\b(re-?name|title|name|call(ed)?|label|heading)\b", re.I)
+_ASKS_NEW = re.compile(r"\b(new|add|create|build|another|extra)\b", re.I)
+_ASKS_INFO = re.compile(r"^\s*(how|what|which|who|when|where|why|is|are|do|does|did|can|could|tell|give|list|show me)\b|\?\s*$",
+                        re.I)
 _CHART_KIND_WORDS = {"bar": "bar", "line": "line", "area": "area", "pie": "pie", "scalar": "number", "table": "table",
                      "row": "bar", "combo": "combo", "funnel": "funnel", "progress": "progress", "gauge": "gauge"}  # fmt: skip
 
@@ -676,10 +680,13 @@ def unasked_chart(ctx: Any, target: Any, said: str, charts: list[JsonDict]) -> s
     name = str(chart.get("name") or "")
     kind = _CHART_KIND_WORDS.get(str(chart.get("display") or ""))
     said_l = said.lower()
-    if (mentioned(name, said) or mentioned(name, ctx.thread or "") or _stems(name) & _stems(said)
-            or (kind and re.search(rf"\b{kind}s?\b", said_l))
-            or re.search(r"\b(all|every|each)\b.{0,20}\b(charts?|graphs?)\b", said_l)):  # fmt: skip
+    named = name.lower() in said_l or (bool(words(name)) and words(name) <= words(said))  # the whole name
+    if (named or mentioned(name, ctx.thread or "")
+            or (kind and re.search(rf"\b(the|that|this|those|these|my)\s+{kind}s?\b", said_l))
+            or re.search(r"\b(all|every)\b.{0,20}\b(charts?|graphs?)\b", said_l)):  # fmt: skip
         return None
+    if (mentioned(name, said) or _stems(name) & _stems(said)) and not (_ASKS_NEW.search(said) or _ASKS_INFO.search(said)):
+        return None  # a word of its name, not in a question or a request for a new chart ("revenue only for 2017")
     last_reply, last_ask = getattr(ctx, "last_reply", "") or "", getattr(ctx, "last_ask", "") or ""
     if (agrees(said) or "?" in last_reply) and (mentioned(name, last_reply) or mentioned(name, last_ask)):
         return None  # "yes" to an offer naming this chart, or the answer to a question about it
@@ -687,9 +694,11 @@ def unasked_chart(ctx: Any, target: Any, said: str, charts: list[JsonDict]) -> s
             mentioned(name, last_reply) or mentioned(name, last_ask)):  # fmt: skip
         return None  # "make it ...": the chart of the last exchange (not any chart named somewhere before)
     return (
-        f'The user did not ask to change "{name}": nothing in their message points to that chart. Never rewrite a '
-        "chart they did not ask about. For something new use propose_new_chart; if it cannot be built, say why "
-        "and ask."
+        f'The user did not ask to change "{name}": nothing in their message points to that chart (a shared word such '
+        "as \"month\" is not enough; a question or a request for something new never changes an existing chart). "
+        "Never rewrite or rename a chart they did not ask about, and never build something else in place of what "
+        "they asked. Answer with a NEW chart: propose_new_chart, or propose_new_sql_chart when the query builder "
+        "cannot do it. If it cannot be built at all, say so plainly and ask."
     )
 
 
@@ -716,11 +725,13 @@ def off_intent(ctx: Any, call: str, args: JsonDict, said: str, charts: list[Json
             "say so and ask."
         )
     target = args.get("chart_id")
-    if call in DATA_REWRITES and target is not None and ctx.said:
+    renames = (call == "propose_change" and str(args.get("field") or "").lower() in ("name", "title")
+               and not _ASKS_RENAME.search(said))  # a title change nobody asked for (live: with an unasked rewrite)
+    if (call in DATA_REWRITES or renames) and target is not None and ctx.said:
         refused = unasked_chart(ctx, target, said, charts)
         if refused:
             return refused
-    if ctx.pending_new and target is not None and call != "propose_new_chart" and _CORRECTION.search(said):
+    if ctx.pending_new and target is not None and call not in NEW_CHART_TOOLS and _CORRECTION.search(said):
         named = [c["name"] for c in charts if mentioned(c["name"], said)]
         if not named:
             name = next((c["name"] for c in charts if c["id"] == target), "that chart")

@@ -66,7 +66,8 @@ def test_invalid_proposal_reason_goes_back_to_gemini(run):
 
 
 def test_float_chart_id_from_gemini_is_fixed(run):
-    out, _ = run([call("propose_change", chart_id=41.0, field="name", new_value="Revenue by month")])
+    out, _ = run([call("propose_change", chart_id=41.0, field="name", new_value="Revenue by month")],
+                 "rename Monthly Revenue Trend to Revenue by month")
     assert out["proposal"]["chart_id"] == 41 and isinstance(out["proposal"]["chart_id"], int)
 
 
@@ -85,7 +86,7 @@ def test_metabase_refusing_every_try_says_it_is_a_permission(run, monkeypatch):
 
     monkeypatch.setattr(changes, "preview", refuse)
     tries = [call("propose_change", chart_id=41, field="name", new_value=f"Name {i}") for i in range(A.MAX_STEPS + 1)]
-    out, _ = run(tries)
+    out, _ = run(tries, "rename the revenue chart")
     assert out["proposal"] is None and "permissions do not allow" in out["reply"]
     assert "could not work that out" not in out["reply"] and "HTTP" not in out["reply"]
 
@@ -151,7 +152,8 @@ def test_chart_ids_in_gemini_reply_are_removed_or_named(run):
 
 
 def test_every_tool_call_is_recorded_in_steps(run):
-    out, _ = run([call("get_chart", chart_id=41), call("propose_change", chart_id=41, field="name", new_value="Trend")])
+    out, _ = run([call("get_chart", chart_id=41), call("propose_change", chart_id=41, field="name", new_value="Trend")],
+                 "rename it to Trend")
     assert [s["tool"] for s in out["steps"]] == ["get_chart", "propose_change"] and out["steps"][1]["error"] is None
 
 

@@ -260,13 +260,16 @@ SQL_OFFER = ("The order_items table stores order ids as numbers while the review
 
 
 def test_sql_is_never_offered_where_no_sql_chart_can_be_made(svc, store, mb, alice):  # noqa: F811
-    """Live (dashboard 320): SQL was offered; the "yes" ended in "cannot be done" (no SQL chart to start from)."""
+    """Live (dashboard 320): SQL was offered; the "yes" ended in "cannot be done". Now a SQL chart can be made on any
+    dashboard where the user may write SQL, so the offer is withheld only where Metabase does not let them."""
     mb.dashboards[4]["dashcards"] = [dc for dc in mb.dashboards[4]["dashcards"] if dc.get("card_id") == 50]
+    mb.databases[0]["native_permissions"] = "none"
     out, _ = run_agent(svc, store, alice, 4, [Turn(text=SQL_OFFER)], "average review score by category", "v3")
     assert "SQL query instead?" not in out["reply"] and out["reply"].endswith(A.NO_SQL_HERE)
 
 
 def test_sql_is_still_offered_where_it_can_be_made(svc, store, mb, alice):  # noqa: F811
+    mb.dashboards[4]["dashcards"] = [dc for dc in mb.dashboards[4]["dashcards"] if dc.get("card_id") == 50]  # no SQL chart
     out, _ = run_agent(svc, store, alice, 4, [Turn(text=SQL_OFFER)], "average review score by category", "v3")
     assert "SQL query instead?" in out["reply"]
 

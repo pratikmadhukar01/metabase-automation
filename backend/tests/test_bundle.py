@@ -73,7 +73,7 @@ def test_four_changes_in_one_message_preview_together_and_approve_and_undo_toget
 
 
 def test_one_change_is_still_a_normal_proposal(svc, store, mb, alice):
-    out, _ = run_agent(svc, store, alice, 4, [FOUR.__class__(calls=FOUR.calls[:1])])
+    out, _ = run_agent(svc, store, alice, 4, [FOUR.__class__(calls=FOUR.calls[:1])], "rename it to Total revenue")
     assert out["proposal"].get("kind", "chart") == "chart"
 
 
@@ -108,7 +108,7 @@ def test_two_changes_to_the_same_thing_keep_the_last(svc, store, mb, alice):
         ("propose_change", {"chart_id": 41, "field": "name", "new_value": "A"}),
         ("propose_change", {"chart_id": 41, "field": "name", "new_value": "B"}),
     )
-    p = run_agent(svc, store, alice, 4, [turn])[0]["proposal"]
+    p = run_agent(svc, store, alice, 4, [turn], "rename Revenue to A, no, B")[0]["proposal"]
     assert p.get("kind", "chart") == "chart" and p["new"] == "B"
 
 
@@ -177,7 +177,8 @@ def test_a_failing_part_goes_back_to_gemini_and_the_rest_is_previewed(svc, store
         ("propose_change", {"chart_id": 999, "field": "name", "new_value": "X"}),
         ("propose_change", {"chart_id": 50, "field": "display", "new_value": "line"}),
     )
-    out, model = run_agent(svc, store, alice, 4, [first, Turn(text="Which chart did you mean for the third change?")])
+    out, model = run_agent(svc, store, alice, 4, [first, Turn(text="Which chart did you mean for the third change?")],
+                           "rename two charts and make one a line chart")
     p = out["proposal"]
     assert p["kind"] == "bundle" and len(p["items"]) == 2
     assert "Which chart" in out["reply"] and "error" in model.results[0][1]["response"]
@@ -201,7 +202,7 @@ def test_a_new_dashboard_is_previewed_on_its_own_and_the_rest_is_named(svc, stor
             },
         ),
     )
-    out, _ = run_agent(svc, store, alice, 4, [turn])
+    out, _ = run_agent(svc, store, alice, 4, [turn], "rename Revenue to Total revenue, and a Marketing one with orders by city")
     assert out["proposal"]["kind"] == "new_dashboard"
     assert "left out" in out["reply"] and "Total revenue" in out["reply"] and "after you approve" in out["reply"]
     assert mb.cards[41]["name"] == "Revenue"  # the rename was not done
@@ -223,7 +224,7 @@ def test_a_looked_up_chart_is_not_previewed_before_gemini_has_read_it(svc, store
         ("propose_change", {"chart_id": 41, "field": "display", "new_value": "bar"}),
         ("propose_change", {"chart_id": 50, "field": "name", "new_value": "Top cities"}),
     )
-    out, model = run_agent(svc, store, alice, 4, [first, second])
+    out, model = run_agent(svc, store, alice, 4, [first, second], "bar chart for one, and rename the other Top cities")
     assert len(model.results) == 1  # the query was sent back to Gemini first
     assert out["proposal"]["kind"] == "bundle" and len(out["proposal"]["items"]) == 2
 

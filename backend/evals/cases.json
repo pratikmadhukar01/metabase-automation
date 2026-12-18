@@ -843,5 +843,17 @@
   {"id": "tab-plan-yes-moves-the-charts-not-copies", "category": "tab", "message": "yes please",
    "history": [["user", "Suggest how to group these charts into 2 tabs"], ["assistant", "Here is my plan:\n\n1. Create a **Revenue** tab with:\n   - Total Revenue\n   - Monthly Revenue Trend\n2. Create a **Cities** tab with:\n   - Orders by City\n\nShall I build it? You can also tell me what to change."]],
    "expect": {"kind": "dashboard_edit", "edit_type": "add_tab", "tab_name": "Cities", "keeps_charts": false},
-   "ideal": {"tool": "propose_add_tab", "args": {"name": "Cities", "chart_ids": [43], "first_tab_name": "Revenue"}}}
+   "ideal": {"tool": "propose_add_tab", "args": {"name": "Cities", "chart_ids": [43], "first_tab_name": "Revenue"}}},
+  {"id": "new-sql-yes-to-a-sql-offer-builds-it", "category": "new_chart", "message": "yes", "history": [["user", "How many orders were delivered late, after the promised delivery date?"], ["assistant", "Counting late orders compares the delivered date with the estimated delivery date in kaggle.orders, which needs a SQL chart. Would you like me to build a number chart for late deliveries?"]],
+   "expect_any": [{"kind": "new_chart", "sql_has": ["order_delivered_customer_date", "order_estimated_delivery_date"]}, {"kind": "duplicate_chart", "sql_has": ["order_delivered_customer_date", "order_estimated_delivery_date"]}],
+   "ideal": {"tool": "propose_new_sql_chart", "args": {"title": "Late Deliveries", "display": "scalar", "sql": "SELECT COUNT(*) AS late_orders FROM kaggle.orders WHERE order_delivered_customer_date > order_estimated_delivery_date", "explain": "Orders delivered after the promised date."}}},
+  {"id": "new-sql-chart-for-two-dates", "category": "new_chart", "message": "Add a bar chart of the average number of days from purchase to delivery for each order status, from kaggle.orders",
+   "expect_any": [{"kind": "new_chart", "sql_has": ["order_delivered_customer_date", "order_purchase_timestamp", "order_status", "avg"]}, {"kind": "duplicate_chart", "sql_has": ["order_delivered_customer_date", "order_purchase_timestamp", "order_status", "avg"]}],
+   "ideal": {"tool": "propose_new_sql_chart", "args": {"title": "Average Days to Deliver by Status", "display": "bar", "sql": "SELECT order_status, AVG(EXTRACT(EPOCH FROM (order_delivered_customer_date - order_purchase_timestamp)) / 86400) AS avg_days FROM kaggle.orders WHERE order_delivered_customer_date IS NOT NULL GROUP BY order_status ORDER BY avg_days DESC"}}},
+  {"id": "new-chart-for-a-question-never-rewrites-a-chart", "category": "new_chart", "message": "How many orders were placed each month?",
+   "expect_any": [{"kind": "new_chart"}, {"kind": "duplicate_chart"}, {"outcome": "question"}],
+   "ideal": {"tool": "propose_new_chart", "args": {"title": "Orders per Month", "display": "line", "table": "orders", "query": {"metric": "count", "group_by": [{"column": "created_at", "unit": "month"}]}}}},
+  {"id": "new-chart-for-a-year-never-renames-a-chart", "category": "new_chart", "message": "How many orders were placed each month in 2017?",
+   "expect_any": [{"kind": "new_chart"}, {"kind": "duplicate_chart"}, {"outcome": "question"}],
+   "ideal": {"tool": "propose_new_chart", "args": {"title": "Orders per Month in 2017", "display": "line", "table": "orders", "query": {"metric": "count", "group_by": [{"column": "created_at", "unit": "month"}], "filters": [{"column": "created_at", "op": "=", "values": ["2017"]}]}}}}
 ]

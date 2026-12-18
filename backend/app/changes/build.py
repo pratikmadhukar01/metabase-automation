@@ -50,9 +50,52 @@ def viz_for(display: str, spec: JsonDict, color: str | None = None) -> JsonDict:
     return {}
 
 
+def _sql_viz(display: str, columns: list[str], color: str | None) -> JsonDict:
+    """A new SQL chart's axes from its result: the first column along the axis (or the slices), the rest measured."""
+    if len(columns) < 2:
+        return {}
+    if display == "pie":
+        return {"pie.dimension": columns[0], "pie.metric": columns[1]}
+    if display in GRAPH_DISPLAYS:
+        out: JsonDict = {"graph.dimensions": [columns[0]], "graph.metrics": columns[1:]}
+        if color and len(columns) == 2 and display != "waterfall":
+            out["series_settings"] = {columns[1]: {"color": color}}
+        return out
+    return {}
+
+
+def make_sql_card(spec_item: JsonDict, collection_id: int | None) -> tuple[JsonDict, list[str]]:
+    """Create a chart from its own SQL ({title, display, database_id, sql}); test-run it. For what the query builder
+    cannot do (live: late deliveries compare two dates) on a dashboard with no SQL chart to start from."""
+    body = {
+        "name": spec_item["title"],
+        "display": spec_item["display"],
+        "type": "question",
+        "dataset_query": {"type": "native", "native": {"query": spec_item["sql"], "template-tags": {}},
+                          "database": spec_item["database_id"]},  # fmt: skip
+        "visualization_settings": {},
+        "collection_id": collection_id,
+    }
+    card = m.mb("POST", "/api/card", json=body)
+    try:
+        ran = m.run_card(card["id"])
+        viz = _sql_viz(spec_item["display"], ran.get("columns") or [], spec_item.get("color"))
+        if viz:
+            m.update_card(card["id"], {"visualization_settings": viz})
+    except Exception:
+        try:
+            m.delete_card(card["id"])
+        except m.MetabaseError:
+            pass
+        raise
+    return card, ([f'"{spec_item["title"]}" shows no data (its query returns no rows).'] if ran["rows"] == 0 else [])
+
+
 def make_card(spec_item: JsonDict, collection_id: int | None) -> tuple[JsonDict, list[str]]:
     """Create one chart in Metabase from {title, display, database_id, table_id, query}; test-run it.
     Returns (card, warnings). The caller deletes the card if anything later fails."""
+    if spec_item.get("sql"):
+        return make_sql_card(spec_item, collection_id)
     fields = table_fields(spec_item["database_id"], spec_item["table_id"])
     lookup = catalog(spec_item["database_id"]) if spec_item["query"].get("joins") else None
     spec = mbql.check(spec_item["query"], fields, lookup)
@@ -102,12 +145,12 @@ def _like(dash: JsonDict, card: JsonDict, p: Proposal) -> JsonDict:
                 f'There is no tab called "{p["tab_name"]}". Add the tab first (it can be in the same message).'
             )
         tab_id = tab["id"]
-    fields = table_fields(p["database_id"], p["table_id"])
+    fields = table_fields(p["database_id"], p["table_id"]) if p.get("table_id") else []
     return {
         "dashboard_tab_id": tab_id,
         "size_x": int((p.get("look") or {}).get("size_x") or CHART_W),  # remembered size, or the dashboard's own
         "size_y": int((p.get("look") or {}).get("size_y") or CHART_H),
-        "parameter_mappings": _mappings_for(dash, card, fields, p["table_id"]),
+        "parameter_mappings": _mappings_for(dash, card, fields, p["table_id"]) if fields else [],  # SQL: none
         "at_top": p.get("position") == "top",
     }
 
@@ -116,8 +159,8 @@ def _like(dash: JsonDict, card: JsonDict, p: Proposal) -> JsonDict:
 def prepare_new_chart(p: Proposal, live: JsonDict) -> JsonDict:
     """Make the new chart and test-run it. Sets p["new_card_id"]; the caller deletes it if anything later fails."""
     card, p["warnings"] = make_card(
-        {k: p[k] for k in ("database_id", "table_id")}
-        | {"title": p["new_title"], "display": p["new_display"], "query": p["new_query"],
+        {k: p.get(k) for k in ("database_id", "table_id")}
+        | {"title": p["new_title"], "display": p["new_display"], "query": p.get("new_query"), "sql": p.get("new_sql"),
            "color": (p.get("look") or {}).get("color")},
         live.get("collection_id"),
     )

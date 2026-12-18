@@ -124,6 +124,30 @@ FORBIDDEN = (
 )
 
 
+def builder_could_do(sql: str, engine: str = "postgres") -> bool:
+    """A plain one-table query: count / sum / average of a column, grouped, filtered on fixed values, sorted, limited.
+    The query builder makes that too (and its charts follow the dashboard's filters; SQL charts do not). Anything
+    with a join, a subquery, a calculation, a CASE, a window or two columns compared needs SQL."""
+    trees, err = _parse(sql, engine)
+    if err or not trees or len(trees) != 1:
+        return False
+    _, exp = _sqlglot()
+    tree = trees[0]
+    if not isinstance(tree, exp.Select) or len(list(tree.find_all(exp.Select))) != 1:
+        return False  # a subquery, CTE or UNION
+    if len(list(tree.find_all(exp.Table))) != 1:
+        return False
+    for kind in ("Join", "Case", "Window", "Add", "Sub", "Mul", "Div", "Cast", "Extract", "DateDiff", "DateSub",
+                 "DateAdd", "Coalesce", "If", "Distinct"):
+        cls = getattr(exp, kind, None)
+        if cls is not None and tree.find(cls) is not None:
+            return False
+    for cmp in tree.find_all(exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE):
+        if isinstance(cmp.left, exp.Column) and isinstance(cmp.right, exp.Column):
+            return False  # two columns compared (delivered later than estimated)
+    return True
+
+
 def check(new_sql: str, old_sql: str, allowed_tables: set[str], engine: str = "postgres") -> str | None:
     """Return None when the new SQL is safe to preview, otherwise a plain-words error for Gemini / the user."""
     new_sql = (new_sql or "").strip()

@@ -174,6 +174,8 @@ re-tested in the app the way it was found).
 | BUG-67 | A new chart went to a new row at the bottom while the dashboard had a free place that fits it (beside "Total Customers" on the first row) | Medium | **Verified** | `free_spot`: a new or copied chart goes into the first empty place it fits (top to bottom, never on another chart), else a new row at the end; "at the top" and "beside X" unchanged; the copy's text no longer says "at the bottom" | 3 tests (no eval: the place is chosen in code, not by the AI); live 3/3 on 523 |
 | FEAT-3 | "+" button: an empty dashboard (optionally with empty tabs), no chat | — | **Verified** | Small form beside the dashboard picker: name, "Add tabs" (2-10 names); POST /api/dashboards/{id}/new-dashboard -> the usual preview / Approve / Undo; next to the open dashboard, or the user's own collection when they may only view it | 6 tests (no AI: no eval); live 3/3 (with tabs, one tab refused, plain) |
 | FEAT-4 | Preview shows only the changed charts when few (with 20 charts the change had to be found by scrolling) | — | **Verified** | `set_focus`: a new or copied chart, or up to 4 charts changed together, preview on their own (Now / After); the whole dashboard for changes to the dashboard itself (layout, tabs, filters, headings), more than 4 charts, or when a chart alone would look different (a filter default on it, settings on its dashboard tile); "Whole dashboard" button to switch; the review bar wraps instead of cutting off Approve | 7 tests (no AI: no eval); live 3/3 on 523 (new chart alone; two charts green side by side; 11 charts -> whole dashboard) |
+| BUG-68 | A question ("How many orders were placed each month in 2017?") rewrote and renamed an existing chart ("Revenue by Month") that only shared the word "month" | High | **Verified** | `unasked_chart`: a shared word points at a chart only outside a question or a request for something new; the whole name, "the/those bars", "all charts" or "it" after it was discussed still do; an unasked rename is refused the same way; the AI is told to build a NEW chart instead | 3 tests + 2 evals; live 3/3 on 651 (the AI tried the same rewrite, was refused, built a new chart; "revenue per month for 2018" and "payment value by method" left their charts alone) |
+| BUG-69 | SQL offered, then refused ("this dashboard uses query-builder charts"); a warned-about wrong average built anyway | High | **Verified** | `propose_new_sql_chart`: a new chart from its own SQL (read-only, checked, test-run), on any dashboard where Metabase lets the user write SQL, no SQL chart needed; offered only then; plain one-table charts stay in the query builder (they follow the dashboard's filters) | 11 tests + 2 evals; live 3/3 on 651 (late orders 7,827; review score by category; delivery days by state) + plain chart sent back to the query builder |
 
 ## Patterns
 1. **Substitution instead of "I can't"** (BUG-14, 18, 42, 43, 47, 50, 15, 26): when the exact request is not
@@ -2009,6 +2011,26 @@ the asked-for result cannot be reached or needs several retries; **Low** = cosme
   box; the extra button cut off "Approve and apply" in a narrow window (the bar now wraps).
 - Live (523, previews rejected): a new pie chart shown alone; "make Total Revenue and Total Orders green" showed just
   those two, green after; "all bar and line charts green" (11) showed the whole dashboard. **Status: Verified.**
+
+### BUG-68: a question rewrote an existing chart
+- Reported by the user (Kaggle questions, dashboard 651): "How many orders were placed each month in 2017?" changed
+  "Revenue by Month" into an order count and renamed it.
+- Cause: one shared word ("month") counted as pointing at that chart.
+- Fix: app/ai/agent.py `unasked_chart`, now also for unasked renames.
+- Live: the AI tried exactly the same rewrite and rename; both refused; it built "Orders by Month (2017)" as a new
+  chart. Two more questions sharing words with existing charts built new charts. **Status: Verified.**
+
+### BUG-69: SQL offered, then refused; a wrong average built anyway
+- Reported by the user: "late deliveries" offered as SQL, then "cannot"; "average review score by category" warned
+  that a join would skew it, then built exactly that.
+- Cause: a new SQL chart could only be a copy of a SQL chart on the same dashboard; this dashboard had none.
+- Fix: `propose_new_sql_chart` (app/ai/tools/build.py), `make_sql_card` (app/changes/build.py), SQL databases are
+  those of every chart (app/ai/tools/sql.py), `builder_could_do` (app/safety/sqlcheck.py) keeps plain charts out of
+  SQL. Previews show the new chart alone.
+- Live (651, previews rejected): late orders, average review score by category, average delivery days by state,
+  each one step and correct; "total payment value by payment method" went back to the query builder.
+- Note: Gemini was slow during the test (30 to 110 s a reply; 4 timeouts with no step run).
+  **Status: Verified.**
 
 ## Limitations (not bugs, but users will hit them)
 - **LIM-01**: cannot answer questions about the numbers on the charts ("which city has the most customers?"),

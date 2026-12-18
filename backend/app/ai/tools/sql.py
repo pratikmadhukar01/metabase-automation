@@ -50,14 +50,20 @@ def engine_of(database_id: int | None) -> str:
 
 
 def sql_databases(ctx: Context, dashboard_id: int) -> list[int]:
-    """The databases this dashboard's SQL charts run on (new SQL always runs where its chart runs)."""
-    found: set[int] = set()
+    """The databases new SQL on this dashboard may run on: the ones its charts use (SQL charts first), else every
+    database offered here. Not only SQL charts' (live: a dashboard of query-builder charts could get no SQL chart)."""
+    sql_dbs: set[int] = set()
+    used: set[int] = set()
     for cid in ctx.charts_on(dashboard_id):
         card = m.get_card(cid)
         db = database_of(card)
-        if native_sql(card) and db is not None:
-            found.add(db)
-    return sorted(found)
+        if db is not None:
+            used.add(db)
+            if native_sql(card):
+                sql_dbs.add(db)
+    if not used:
+        used = set(_tables.dashboard_databases(ctx, dashboard_id))
+    return sorted(sql_dbs) + sorted(used - sql_dbs)
 
 
 def sql_rules(ctx: Context, database_id: int | None) -> tuple[set[str], str | None]:
@@ -90,7 +96,7 @@ def get_schema(ctx: Context, dashboard_id: int, tables: list[Any] | None = None)
         return {"error": "The user does not have access to that dashboard."}
     dbs = sql_databases(ctx, dashboard_id)
     if not dbs:
-        return {"error": "No SQL charts on this dashboard: new charts are built with get_tables and propose_new_chart."}
+        return {"error": "No database to write SQL on here: new charts are built with get_tables and propose_new_chart."}
     writable = [db for db in dbs if _tables.can_write_sql(ctx, db)]
     if not writable:
         return {"error": _tables.no_sql_message(ctx, dbs[0])}

@@ -179,6 +179,12 @@ re-tested in the app the way it was found).
 | BUG-70 | "Change the chart type to another chart type" picked a type itself (pie, then row) instead of asking | Medium | **Verified** | `type_unnamed` (app/ai/tools/charts.py): a type change nobody named is refused and the AI asks with 2 or 3 other types that suit the chart (never its current type); a named type ("donut", "horizontal bars", "big number") or a pick from the offer ("the second one", "the row one") goes ahead | 4 tests + 2 evals; live 3/3 on 523 (asked twice, current pie not offered after the fix; "the row one" -> row) |
 | BUG-71 | "Changed charts only" preview cut charts off (each had a fixed 380px box; the bars and axes did not fit) | Medium | **Verified** | Each changed chart now fills the whole visible preview (you scroll to the next one); Now and After scroll together so they show the same chart | Front end only (no AI: no eval); live 3/3 on 523 at a narrow window and at 1912x873 (2 charts, 3 charts, 1 new chart: all shown whole) |
 | BUG-72 | "How many bar charts" said 13 for 10, and a tab-wise list showed a chart twice (New Dashboard, 651) | Medium | **Verified** | The dashboard summary the AI gets now carries the counts worked out in code (all charts and per tab, by type), each chart's tab, and whole names; it says unapproved previews add nothing | Unit tests (v1/v2/v3, with and without tabs); 4 eval cases; live 3/3 on 523 (14 bar, 24 charts by type, 6 line + 3 number tiles) and once more after the preview fix |
+| BUG-73 | "Put all the number tiles in one row at the top" laid out all 24 charts 3 per row | Medium | Open | - | Live Q15 (trace 1036): the AI first moved the 3 number tiles to the top together (right); the "whole layout" check saw "all ... in one row" and sent it to propose_arrange |
+| BUG-74 | "Copy Total Revenue per Month and make the copy show only 2017" failed with "ask for a simpler version" | Medium | Open | - | Live Q18 (trace 1039): a query-builder chart cannot be copied with a changed query; the AI's new chart left out the column, then it gave up. That chart's data is 2025-2026, so 2017 would be empty anyway: it should say so |
+| BUG-75 | "Which weekday gets the most orders?" offered orders per DAY, not per weekday | Medium | Open | - | Live Q9 (trace 1030): its first offer was right (day-of-week, kaggle.orders), then it replaced it with "by created at (day)" |
+| BUG-76 | "How many orders were delivered late last year, month by month?" offered unrelated charts | Low | Open | - | Live Q3 (trace 1024): offered fulfillment speed / status over time, not the SQL late-orders chart it can build (it did for Q4 and Q6) |
+| BUG-77 | "Show me profit by category" offered to "calculate profit using a SQL chart" | Low | Open | - | Live Q22 (trace 1043): there is no cost data, so no SQL can give profit |
+| BUG-78 | "Make this dashboard look better" set Total Revenue "in lakhs" (Indian units) on Brazilian data; the 2-per-row layout matched what was there | Low | Open | - | Live Q24 (trace 1045) |
 
 ## Patterns
 1. **Substitution instead of "I can't"** (BUG-14, 18, 42, 43, 47, 50, 15, 26): when the exact request is not
@@ -2065,6 +2071,41 @@ the asked-for result cannot be reached or needs several retries; **Low** = cosme
 - Live (523, one tab, no changes made): 14 bar charts; 24 charts by type; 6 line and 3 number tiles; again 14 after
   the preview wording. Several tabs checked against 651's real data in the summary only (651 is the user's own).
   **Status: Verified.**
+
+### Live test: 25 harder questions a manager might ask (2026-12-18, dashboard 523)
+Asked one after another in the chat on test dashboard 523 (one "Overview" tab, Kaggle and demo data); every preview
+was rejected. Traces 1022-1046. Questions 17-19 name 523's own charts (the list was written for "New Dashboard").
+**Result: 18 right, 4 partly right, 3 wrong.**
+
+| # | Question | What it did | Result |
+|---|---|---|---|
+| 1 | Which state has the most customers but the lowest average review score? | Said it cannot look up numbers; offered a chart by state | Pass |
+| 2 | Are customers who pay in installments spending more per order? | Same; offered average order value by installments | Pass |
+| 3 | How many orders were delivered late last year, month by month? | Offered fulfillment speed or status over time | Partial (BUG-76) |
+| 4 | Average days to deliver in each state? | Said the query builder cannot do date differences; offered a SQL chart | Pass |
+| 5 | Which categories get the most 1-star reviews? | Offered "1-star reviews by category" (review score = 1) | Pass |
+| 6 | Do late deliveries get worse reviews? | Offered a SQL chart: reviews late vs on time | Pass |
+| 7 | Which sellers sell most but have the worst reviews? | Offered a SQL chart of top sellers with their reviews | Pass |
+| 8 | Share of orders cancelled each month of 2018? | Offered a SQL chart of the cancelled share by month | Pass |
+| 9 | Which weekday gets the most orders? | Offered orders per day, not per weekday | Fail (BUG-75) |
+| 10 | Revenue share of the top 10 categories? | Offered a SQL chart with each one's share | Pass |
+| 11 | Chart comparing this year's monthly revenue with last year's | Preview: SQL line chart, 2026 vs 2025 by month (the data has both years); first SQL failed, it fixed it itself | Pass |
+| 12 | Top 5 cities by revenue, credit card only | Preview: SQL bar chart (orders + customers + payments, credit_card, top 5) | Pass |
+| 13 | New tab "Delivery" with late orders, delivery days, days by state | Plan with the tab and 3 charts, asked to build | Pass |
+| 14 | A filter for order status on all charts | Preview: filter on 15 of 24 charts, the other 9 named with the reason | Pass |
+| 15 | All number tiles in one row at the top | Preview laid out ALL charts 3 per row | Fail (BUG-73) |
+| 16 | Every revenue chart in R$ | Preview: 7 revenue charts, currency BRL with "R$ " | Pass |
+| 17 | Payment Modes Share: a pie with percent on the slices | Already a pie: preview moved the percentages onto the slices | Pass |
+| 18 | Copy Total Revenue per Month, the copy only 2017 | "Sorry, I could not build that chart" | Fail (BUG-74) |
+| 19 | Review charts to a new tab "Reviews" | Preview: new tab with the 2 review charts moved there | Pass |
+| 20 | A new dashboard for sellers: sales, reviews, freight | Plan of 3 charts and a seller filter; the plan says "sum of number" (unclear column name) | Partial |
+| 21 | Why did sales drop? | Cannot tell why; pointed to Total Revenue per Month, offered breakdowns | Pass |
+| 22 | Show me profit by category | Said there is no profit column, offered revenue by category, but also "profit using SQL" | Partial (BUG-77) |
+| 23 | Remove the duplicate charts | Found the 3 charts placed twice, asked to confirm before taking them off | Pass |
+| 24 | Make this dashboard look better | Preview: 2 per row (same as now) and Total Revenue "in lakhs" | Partial (BUG-78) |
+| 25 | Which customers will stop buying next month? | Said it cannot predict; offered purchase-frequency charts | Pass |
+
+Speed: 2 to 41 seconds per answer (most under 15).
 
 ## Limitations (not bugs, but users will hit them)
 - **LIM-01**: cannot answer questions about the numbers on the charts ("which city has the most customers?"),

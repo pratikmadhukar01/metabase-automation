@@ -256,6 +256,19 @@ def size_asked(text: str) -> bool:
     return bool(_SIZE_ASKED.search(text or ""))
 
 
+def kind_named(text: str, display: str) -> bool:
+    """The message names charts of this type as a group: "the number tiles", "all bar charts", "the KPIs"."""
+    from app.ai.tools.charts import TYPE_WORDS
+
+    words = TYPE_WORDS.get(display)
+    if not words or not text:
+        return False
+    group = rf"\b({words})\s+(charts?|graphs?|tiles?|cards?|boxes|visuals?)\b"
+    if display == "scalar":
+        group += r"|\bkpis?\b|\b(number|metric|stat)s\b"
+    return bool(re.search(group, text, re.I))
+
+
 def whole_layout(ctx: "Context", dashboard_id: int, args: JsonDict) -> str | None:
     """A move or resize of ONE chart while the user asks to lay out every chart (same size, N per row, stacked):
     one chart at a time cannot do that (each step pushes the others around). Point Gemini to propose_arrange."""
@@ -267,6 +280,8 @@ def whole_layout(ctx: "Context", dashboard_id: int, args: JsonDict) -> str | Non
     chart = ctx.charts_on(dashboard_id).get(int(args["chart_id"])) if str(args.get("chart_id")).isdigit() else None
     if not asked or (chart and mentioned(chart["name"], ctx.said)):
         return None
+    if chart and kind_named(ctx.said, str(chart.get("display") or "")):
+        return None  # live: "put all the number tiles in one row at the top" is those tiles, not every chart
     return (
         "The user wants every chart laid out together. Do not move or resize charts one by one: call propose_arrange "
         "ONCE (per_row: 1 full width, 2, 3 or 4 side by side; height in rows; tabs: leave out for every tab)."

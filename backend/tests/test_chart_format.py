@@ -661,3 +661,16 @@ def test_small_slices_are_found_from_the_chart_result(mb, monkeypatch):
     monkeypatch.setattr(m, "mb", lambda *a, **k: {"data": {"cols": [{"name": "mode"}, {"name": "n"}], "rows": rows}})
     assert m.small_slices(42, "mode", "n", 2.5) == {"COD"}
     assert m.small_slices(42, "mode", "nope", 2.5) == set()
+
+
+def test_lakhs_only_when_the_user_asks_or_the_amounts_are_rupees(svc, store, mb, alice):
+    # live Q24: "make this dashboard look better" showed Brazilian data "in lakhs"
+    from app.ai.agent import Turn
+    from tests.helpers import call, run_agent
+
+    lakhs = call("propose_chart_format", chart_id=40, number_style="currency", unit="lakhs")
+    res, model = run_agent(svc, store, alice, 4, [lakhs, Turn(text="ok")], "make this dashboard look better")
+    assert "Indian units" in model.results[0][0]["response"]["error"] and not res.get("proposal")
+    for said in ("show revenue in lakhs", "show it in ₹"):
+        res, model = run_agent(svc, store, alice, 4, [lakhs, Turn(text="ok")], said)
+        assert res["proposal"] and res["proposal"]["kind"] == "format", said

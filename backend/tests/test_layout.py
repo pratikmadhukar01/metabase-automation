@@ -486,3 +486,28 @@ def test_new_chart_on_the_dashboard_goes_into_the_gap(mb):
     out = layout.add_dashcard([c for c in cards if c["id"] != 2], 99, like={"size_x": 12, "size_y": 4})
     new = next(c for c in out if c["id"] == -1)
     assert (new["row"], new["col"]) == (0, 6) and no_overlap(out)
+
+
+def test_number_tiles_named_as_a_group_are_moved_not_the_whole_layout(svc, store, mb, alice):
+    # live Q15: "Put all the number tiles in one row at the top" laid out all 24 charts 3 per row
+    mb.cards[40]["display"] = mb.cards[43]["display"] = "scalar"
+    said = "Put all the number tiles in one row at the top"
+    res, model = run_agent(svc, store, alice, 4, [call("propose_layout", chart_id=43, action="move_to_top",
+                                                       together_with=[40], width="half"), Turn(text="ok")], said)  # fmt: skip
+    assert res["proposal"]["layout_action"] == "move_to_top"
+    res, model = run_agent(svc, store, alice, 4, [call("propose_layout", chart_id=41, action="move_to_top"),
+                                                  Turn(text="ok")], said)  # fmt: skip
+    assert "propose_arrange" in model.results[0][0]["response"]["error"]  # a bar chart is not a number tile
+    # live (fix re-test): moved one tile at a time, each push moved the others out of the row
+    for script in ([call("propose_layout", chart_id=43, action="move_to_top")],
+                   [call("propose_layout", chart_id=40, action="place_beside", beside=43)]):  # fmt: skip
+        res, model = run_agent(svc, store, alice, 4, [*script, Turn(text="ok")], "Move the number tiles to the top, all in one row")
+        err = model.results[0][0]["response"]["error"]
+        assert "ONE call" in err and "together_with" in err and not res.get("proposal")
+
+
+def test_kind_named_only_for_a_group_of_that_type():
+    from app.ai.tools.context import kind_named
+
+    assert kind_named("put the KPIs in one row", "scalar") and kind_named("all bar charts 2 per row", "bar")
+    assert not kind_named("put all charts in one row", "scalar") and not kind_named("two charts in one row", "row")

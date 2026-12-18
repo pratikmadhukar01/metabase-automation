@@ -70,8 +70,14 @@ def scrub_reply(text: str | None, charts: list[JsonDict]) -> str:
 _DONE = (r"(changed|updated|added|applied|set up|made|created|built|included|generated|designed|combined|swapped|"
          r"replaced|inserted|coloured|colored|moved|renamed|removed|deleted|resized|sorted|filtered|fixed|put|proposed|"
          r"drafted|put together|assembled|configured|arranged|laid out|organi[sz]ed|prepped)")
+HISTORY_ECHO = re.compile(r"^\s*\[proposed:", re.I)
+ECHO_NOTE = (
+    "NOTE FROM THE APP (not the user): you answered with a \"[proposed: ...]\" line. Those lines in the chat history are "
+    "the app's record of EARLIER previews; writing one makes nothing. Do what the user's latest message asks: call "
+    "the propose tool for it now, or ask one short question if it is unclear."
+)
 _CLAIMS_CHANGE = re.compile(
-    r"(\bI(?:'ve|’ve| have) prepared\b|\bprepared (a|an|the|your)\b|\b(look at|check|see|review|open) the preview\b|"
+    r"(^\s*\[proposed:|\bI(?:'ve|’ve| have) prepared\b|\bprepared (a|an|the|your)\b|\b(look at|check|see|review|open) the preview\b|"
     r"\bthe preview (is|shows|has)\b|preview (is )?ready|approve or reject|compare before and after|"
     # v3 live: "I've built the new dashboard ... I've included an order count instead" when nothing was prepared
     rf"\bI(?:'ve|’ve| have)?(?: (?:just|now|already|also|gone ahead and))? {_DONE}\b|"
@@ -178,6 +184,24 @@ def can_make_sql(ctx: Any, dashboard_id: int) -> bool:
     from app.ai.tools.build import sql_home
 
     return sql_home(ctx, dashboard_id) is not None
+
+
+def impossible_sql_offer(text: str, tables: list[JsonDict]) -> str:
+    """A SQL offer for something the reply itself says is not in the data, and no column has: SQL cannot make it
+    either (live Q22: "there is no profit column ... or would you like to calculate profit using a SQL chart?").
+    The reply without that offer; the text unchanged otherwise."""
+    gone = missing_words(text)
+    if not gone:
+        return text
+    have = {w for t in tables for f in t.get("fields") or [] for w in _stems(str(f.get("name", "")).replace("_", " "))}
+    out = text
+    for mt in _SQL_OFFER.finditer(text or ""):
+        sent = mt.group(0)
+        if not any(w in _stems(sent) and w not in have for w in gone):
+            continue
+        part = re.search(r",?\s+or\s+(would you like|should i|shall i|do you want|i can)?[^,?]*\bSQL\b[^?]*\?$", sent, re.I)
+        out = out.replace(sent, sent[: part.start()] + "?" if part else "")
+    return re.sub(r"[ \t]{2,}", " ", out).strip()
 
 
 def without_sql_offer(text: str) -> str:
@@ -628,9 +652,22 @@ def off_list(call: str, args: JsonDict, items: list[str]) -> str | None:
 # ---------------------------------------------------------------- "that data does not exist" (BUG-19)
 _SAYS_MISSING = re.compile(
     r"\b(don'?t|do not|doesn'?t|does not|isn'?t|is not|aren'?t|are not|no|not|without|lacks?)\b[^.?!]{0,60}"
-    r"\b(contain|have|has|include|available|exist|stored|columns?|data|fields?|information|dates?|tables?)\b",
+    r"\b(contain|have|has|include|available|exist|stored|columns?|data|fields?|information|dates?|tables?)\b"
+    # live (25-question test, Q3): "I can't see the underlying order delivery dates or lateness data" (it never
+    # looked: kaggle.orders has both dates). "I can't see the data itself" (no numbers) is not such a claim.
+    r"|\b(can'?t|cannot|can not|unable to)\s+(see|find|access)\b[^.?!]{0,60}\b(dates?|columns?|fields?|tables?)\b",
     re.I,
 )
+_MISSING_FILLER = {"don", "dont", "do", "doesn", "does", "isn", "is", "aren", "are", "no", "not", "without", "lack",
+                   "lacks", "conta", "have", "has", "inclu", "avail", "exist", "store", "colum", "column", "data",
+                   "field", "infor", "date", "table", "can", "cannot", "t", "unabl", "to", "see", "find", "acces",
+                   "the", "a", "an", "any", "or", "and", "of", "under", "this", "these", "that", "there", "it",
+                   "dashb", "only"}  # fmt: skip
+
+
+def missing_words(reply: str) -> set[str]:
+    """Stems of what the reply says is not in the data ("a profit column" -> {"profi"})."""
+    return {w for mt in _SAYS_MISSING.finditer(reply or "") for w in _stems(mt.group(0))} - _MISSING_FILLER
 
 
 def columns_named(tables: list[JsonDict], said: str, reply: str) -> list[str]:
@@ -638,7 +675,9 @@ def columns_named(tables: list[JsonDict], said: str, reply: str) -> list[str]:
     missing: QA T36 said kaggle.orders had no delivery dates; it has two."""
     if not _SAYS_MISSING.search(reply or ""):
         return []
-    want = _stems(said) - _GENERIC - {"id"}
+    # the user's words and what the reply says is missing ("delivery dates" -> the two delivery date columns)
+    want = (_stems(said) | missing_words(reply) | {"date"} & _stems(" ".join(
+        mt.group(0) for mt in _SAYS_MISSING.finditer(reply or "")))) - _GENERIC - {"id"}
     found = []
     for t in tables:
         for f in t.get("fields") or []:
@@ -1035,6 +1074,7 @@ class Agent:
         undo_asked = False
         plain_asked = False
         offer_asked = False  # sent back once to check a list of suggested charts with offer_charts
+        echo_asked = False  # sent back once after copying the app's "[proposed: ...]" history line as its reply
         listed_reply = ""  # the reply that listed charts, before it was sent back to be checked
 
         saved = picked_specs(plan, service.offered_specs(user_id, dashboard_id)) if plan else []
@@ -1083,6 +1123,12 @@ class Agent:
                     steps.append({"tool": "undo_reverse", "args": reverse, "error": None})
                     turn = Turn(calls=[reverse], text=None)
                     continue
+            if (not turn.calls and not prepared and not echo_asked and step < MAX_STEPS - 1 and hasattr(session, "say")
+                    and HISTORY_ECHO.match(turn.text or "")):  # fmt: skip
+                echo_asked = True  # live (fix re-test): the reply was the app's own history line, nothing was made
+                steps.append({"tool": "history_echo", "args": {}, "error": None})
+                turn = ask(partial(session.say, ECHO_NOTE), ECHO_NOTE if traced else None)
+                continue
             if not turn.calls:
                 if prepared:  # Gemini finished (perhaps asking about one part): preview what it did prepare
                     try:
@@ -1109,6 +1155,8 @@ class Agent:
                 text = no_false_yes(text)
                 if offers_sql(text) and not can_make_sql(ctx, dashboard_id):  # live: offered, then "cannot be done"
                     text = without_sql_offer(text)
+                elif offers_sql(text) and missing_words(text):
+                    text = impossible_sql_offer(text, tables.table_list(ctx, dashboard_id))
                 if ctx.offered:  # the app lists only the suggested charts that can really be built
                     text = offer_reply(ctx.offered)
                     service.remember_offer(user_id, dashboard_id, ctx.offered)  # a yes builds exactly these

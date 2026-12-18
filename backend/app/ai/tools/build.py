@@ -13,6 +13,7 @@ from typing import Any
 from app.ai.tools import tables as _tables
 from app.ai.tools.context import Context, agrees, ask_for_names, mentioned, named_by_user
 from app.ai.tools.sql import engine_of
+from app.ai.tools.values import match_values
 from app.changes.charts import ALLOWED_DISPLAY
 from app.changes.dashboard import (
     FILTER_TYPES,
@@ -1252,6 +1253,9 @@ def _chart_spec(ctx: Context, dashboard_id: int, item: Any) -> JsonDict | str:
         spec = mbql.check(item.get("query"), t["fields"], lookup, t["name"])
     except mbql.QueryError as e:
         return f'"{title}": {e}'
+    bad = match_values(spec, t["fields"])
+    if bad:
+        return f'"{title}": {bad}'
     wrong = (
         top_n_flip(ctx.said, None, spec, title)
         or missing_measure(ctx, spec, title, [str(c.get("name")) for c in ctx.charts_on(dashboard_id).values()])
@@ -1449,7 +1453,8 @@ def propose_new_dashboard(
 _QUERY = {
     "type": "object",
     "description": "What the chart shows: metric (count, sum, avg, min, max, distinct, rows), column, group_by "
-    "[{column, unit}], filters [{column, op, values, unit}], sort {by, direction}, limit, joins [{table, left, "
+    "[{column, unit}] (a date's unit: day, week, month, quarter, year, hour, or day-of-week for weekdays, "
+    "hour-of-day, month-of-year), filters [{column, op, values, unit}], sort {by, direction}, limit, joins [{table, left, "
     "right}], more [{metric, column, as}] (extra measures in the same chart), formula instead of column for a "
     "calculation (quantity * unit_price). Same shape as get_query. Joins bring in another table's columns (no SQL needed), named "
     "'alias.column' (alias = that table's own name): e.g. table order_items, joins [{table: 'sellers', left: "

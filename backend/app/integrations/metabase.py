@@ -314,6 +314,19 @@ def column_values(card_id: int, column: str, limit: int = 50) -> list[str]:
     return list(out)
 
 
+def field_values(field_id: int) -> tuple[list[str], bool] | None:
+    """A text column's values as Metabase lists them for filters, and whether there are more than it lists.
+    None when Metabase keeps no list for it (or it cannot be read)."""
+    try:
+        got = mb("GET", f"/api/field/{int(field_id)}/values")
+    except Exception:  # noqa: BLE001 - a hint only: without it the value is used as given
+        return None
+    if not isinstance(got, dict) or not isinstance(got.get("values"), list):
+        return None
+    vals = [str(v[0]) for v in got["values"] if isinstance(v, list) and v and v[0] is not None]
+    return (vals, bool(got.get("has_more_values"))) if vals else None
+
+
 def get_database(database_id: int) -> JsonDict:
     return mb("GET", f"/api/database/{database_id}")
 

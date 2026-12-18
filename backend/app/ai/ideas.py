@@ -240,7 +240,7 @@ IDEAS_DECLARATION = {
                                 "formula": {"type": "string", "description": "Instead of column, a calculation: "
                                             "quantity * unit_price."},
                                 "group_by": {"type": "string", "description": "The column to split by (or over)."},
-                                "unit": {"type": "string", "description": "For a date group_by: day, week, month."},
+                                "unit": {"type": "string", "description": "For a date group_by: day, week, month (day-of-week for weekdays)."},
                                 "join_table": {"type": "string", "description": "Another table whose column is "
                                                "used, written table.column."},
                                 "join_left": {"type": "string"},

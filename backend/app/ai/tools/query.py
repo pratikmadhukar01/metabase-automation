@@ -14,6 +14,7 @@ from app.ai.tools.context import Context, asks_bar_stack, mentioned
 from app.changes import query as query_changes
 from app.changes.query import table_fields
 from app.core.types import JsonDict, ToolResult
+from app.ai.tools.values import match_values
 from app.integrations import mbql
 from app.integrations import metabase as m
 from app.integrations.shapes import database_of, native_sql
@@ -82,6 +83,9 @@ def propose_query(ctx: Context, chart_id: int, query: dict | None, explain: str 
         return {"error": str(e), "columns": _columns(fields, query if isinstance(query, dict) else None, lookup)}
     base = lookup(table_id)
     name = str(card.get("name") or "")
+    bad = match_values(new, fields)
+    if bad:
+        return {"error": bad}
     wrong = (
         top_n_flip(ctx.said, old, new, name)
         or missing_measure(ctx, new, "", [str(c.get("name")) for c in ctx.charts_on(dashboard_id).values()])
@@ -169,7 +173,7 @@ _QUERY_SCHEMA = {
         "label": {"type": "string", "description": "Name shown for a formula measure, e.g. \"Revenue\"."},
         "group_by": {
             "type": "array",
-            "description": "0 to 2 columns. unit only for date columns: day, week, month, quarter, year.",
+            "description": "0 to 2 columns. unit only for date columns: hour, day, week, month, quarter, year; or a part of the date, all of one kind together: day-of-week (weekday), hour-of-day, month-of-year, day-of-month, week-of-year, quarter-of-year.",
             "items": {
                 "type": "object",
                 "properties": {"column": {"type": "string"}, "unit": {"type": "string"}},

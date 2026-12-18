@@ -604,6 +604,7 @@ class Service:
         new_sql: str | None = None,
         explain: str | None = None,
         is_new_chart: bool = False,
+        new_query: dict | None = None,
     ) -> Proposal:
         self.require_dashboard(user_id, dashboard_id)
         ctx = self.context(user_id, [dashboard_id])
@@ -617,6 +618,7 @@ class Service:
                 "new_sql": new_sql,
                 "explain": explain,
                 "is_new_chart": is_new_chart,
+                "new_query": new_query,
             },
         )
         if "error" in res:

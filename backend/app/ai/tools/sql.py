@@ -15,7 +15,7 @@ QB_MESSAGE = "This chart is built with the query builder, not SQL: use get_query
 QB_NEW_CHART = (
     "This chart is built with the query builder, so a new chart with its own SQL cannot be based on it. "
     "For a new chart, use propose_new_chart (a table from get_tables and a query: no SQL needed); to change this "
-    "chart's own data, use propose_query."
+    "chart's own data, use propose_query; for a copy of it with other data, propose_duplicate_chart with new_query."
 )
 
 

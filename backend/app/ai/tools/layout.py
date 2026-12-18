@@ -4,7 +4,7 @@ import re
 import uuid
 from typing import Any
 
-from app.ai.tools.context import Context, size_asked, whole_layout
+from app.ai.tools.context import Context, kind_named, size_asked, whole_layout
 from app.changes.layout import (
     ARRANGE,
     GRID,
@@ -79,6 +79,24 @@ _ORDINAL_ROW = {"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 
 _ROW_N = re.compile(r"\b(?:(" + "|".join(_ORDINAL_ROW) + r")\s+row|row\s+(\d{1,2}))\b", re.I)
 
 
+_GROUP_MOVES = ("move_to_top", "place_beside", "move_to_row", "move_up", "move_down")
+
+
+def kind_group(ctx: Context, dashboard_id: int, dash: JsonDict, dc: JsonDict, action: str) -> list[tuple[int, str]]:
+    """[(chart id, name)] of every chart of this chart's type on its tab, in reading order, when the user named them
+    as a group to move ("all the number tiles in one row at the top", "the KPIs side by side"); else []."""
+    shown = ctx.charts_on(dashboard_id).get(int((dc.get("card") or {}).get("id") or 0)) or {}
+    display = str(shown.get("display") or "")
+    if action not in _GROUP_MOVES or not ctx.said or not kind_named(ctx.said, display):
+        return []
+    tiles = sorted((x for x in dash["dashcards"] if x.get("dashboard_tab_id") == dc.get("dashboard_tab_id")
+                    and (x.get("card") or {}).get("id")
+                    and (ctx.charts_on(dashboard_id).get(x["card"]["id"]) or {}).get("display") == display),
+                   key=lambda x: (x.get("row") or 0, x.get("col") or 0))  # fmt: skip
+    group = list(dict.fromkeys((x["card"]["id"], x["card"].get("name") or "") for x in tiles))
+    return group if len(group) >= 2 else []
+
+
 def placement_asked(dash: JsonDict, said: str, chart_id: int) -> tuple[str, Any] | None:
     """Where the user's words put the chart: ("place_beside", chart id) for "beside Order Count by Status" (that
     chart stays put), ("move_to_row", n) for "on the second row". None when they say neither. Live: "beside X"
@@ -150,6 +168,14 @@ def propose_layout(
                 return {"error": f"The user asked for these charts at the top: {order}. Move them in ONE call: "
                                  f"chart_id {named[0][0]} with together_with "
                                  f"{[c for c, _ in named[1:]]} (side by side, in the order asked)."}  # fmt: skip
+    group = kind_group(ctx, dashboard_id, dash, dc, action)
+    if group:
+        got = {int(c) for c in together_with or [] if str(c).isdigit()} | {chart_id}
+        if action != "move_to_top" or got != {c for c, _ in group}:  # live (fix re-test): the 3 number tiles moved
+            names_ = ", ".join(f"{n} ({c})" for c, n in group)  # one at a time pushed each other out of the row
+            return {"error": f"The user asked to move all these charts together: {names_}. Move them in ONE call: "
+                             f"propose_layout move_to_top, chart_id {group[0][0]} with together_with "
+                             f"{[c for c, _ in group[1:]]} (they share the top row)."}  # fmt: skip
     together, names = [], []
     for cid in together_with or []:
         if action != "move_to_top":

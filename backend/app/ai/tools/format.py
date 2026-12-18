@@ -350,6 +350,20 @@ def colours_said(text: str) -> list[str]:
 
 
 # ---------------------------------------------------------------- the tools
+INDIAN_UNITS = ("lakhs", "crores")
+_INDIAN_WORDS = re.compile(r"\b(lakhs?|lacs?|crores?|cr|inr|rupees?|rs\.?)\b|₹", re.I)
+
+
+def indian_asked(heard: str, currency: Any, vs: JsonDict, which: list[str]) -> bool:
+    """The user said lakhs/crores/rupees, or the amounts are (or become) INR."""
+    if _INDIAN_WORDS.search(heard or ""):
+        return True
+    if str(currency or "").upper() == "INR":
+        return True
+    found = [get_path(vs, ["column_settings", column_key(n)]) for n in which]
+    return any(isinstance(f, dict) and str(f.get("currency") or "").upper() == "INR" for f in found)
+
+
 def propose_chart_format(
     ctx: Context, chart_id: Any = None, column: str | None = None, number_style: str | None = None,
     currency: str | None = None, decimals: Any = None, unit: str | None = None, color: str | None = None,
@@ -396,6 +410,11 @@ def propose_chart_format(
             return {"error": "decimals must be a whole number from 0 to 6."}
         if currency and len(str(currency)) != 3:
             return {"error": "currency must be a 3-letter code like INR or USD."}
+        if ctx.said and str(unit or "").lower() in INDIAN_UNITS and not indian_asked(ctx.heard(), currency, vs, which):
+            return {"error": (  # live (Q24 "make this dashboard look better"): Brazilian data shown "in lakhs"
+                "Lakhs and crores are Indian units: use them only when the user asks for them or the amounts are "
+                "in rupees (INR). Use thousands or millions instead, or leave unit out."
+            )}
         if style == "percent":
             err = share_error(card["id"], which, ctx.said)
             if err:

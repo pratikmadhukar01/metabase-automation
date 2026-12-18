@@ -43,6 +43,18 @@ from app.core.types import JsonDict
 METRICS = ("count", "sum", "avg", "min", "max", "distinct", "rows")
 NUMERIC_ONLY = ("sum", "avg")
 DATE_UNITS = ("day", "week", "month", "quarter", "year")
+# group by only (Metabase breakout units): a part of the date, so all Mondays together. Live: "which weekday gets the
+# most orders?" was refused and became orders per DAY.
+PART_UNITS = ("hour-of-day", "day-of-week", "day-of-month", "week-of-year", "month-of-year", "quarter-of-year")
+GROUP_UNITS = ("hour",) + DATE_UNITS + PART_UNITS
+UNIT_WORDS = {"hour-of-day": "hour of the day", "day-of-week": "weekday", "day-of-month": "day of the month",
+              "week-of-year": "week of the year", "month-of-year": "month of the year",
+              "quarter-of-year": "quarter of the year"}  # fmt: skip
+_PART_ALIASES = {"weekday": "day-of-week", "weekdays": "day-of-week", "day of week": "day-of-week",
+                 "dow": "day-of-week", "day name": "day-of-week", "hour of day": "hour-of-day",
+                 "time of day": "hour-of-day", "day of month": "day-of-month", "week of year": "week-of-year",
+                 "month of year": "month-of-year", "month name": "month-of-year",
+                 "quarter of year": "quarter-of-year", "hourly": "hour", "hours": "hour"}  # fmt: skip
 OPS = ("=", "!=", ">", ">=", "<", "<=", "between", "contains", "is-empty", "not-empty", "last", "this")
 # words Gemini (or a person) often uses for the same thing: accepted, so a near miss costs no extra round trip
 OP_ALIASES = {"==": "=", "equals": "=", "is": "=", "<>": "!=", "not": "!=", "past": "last", "previous": "last",
@@ -50,16 +62,21 @@ OP_ALIASES = {"==": "=", "equals": "=", "is": "=", "<>": "!=", "not": "!=", "pas
 METRIC_WORDS = ("metric", "value", "total", "result")  # "sort by the total" = by the metric
 
 
-def _unit(raw: Any, default: str) -> str:
-    """'days' -> 'day', 'Months' -> 'month'. Unknown units are refused with the list."""
-    unit = str(raw or default).strip().lower()
+def _unit(raw: Any, default: str, allowed: tuple[str, ...] = DATE_UNITS) -> str:
+    """'days' -> 'day', 'Months' -> 'month', 'weekday' -> 'day-of-week' (grouping only). Unknown units are refused
+    with the list."""
+    unit = str(raw or default).strip().lower().replace("_", "-")
+    if allowed is GROUP_UNITS:
+        unit = _PART_ALIASES.get(unit.replace("-", " "), unit)
+        if unit in allowed:
+            return unit
     unit = {"daily": "day", "weekly": "week", "monthly": "month", "quarterly": "quarter", "yearly": "year"}.get(
         unit, unit
     )
     if unit not in DATE_UNITS and unit.endswith("s") and unit[:-1] in DATE_UNITS:
         unit = unit[:-1]
     if unit not in DATE_UNITS:
-        raise QueryError(f"Unknown date unit '{raw}'. Use one of: {', '.join(DATE_UNITS)}.")
+        raise QueryError(f"Unknown date unit '{raw}'. Use one of: {', '.join(allowed)}.")
     return unit
 
 
@@ -467,7 +484,7 @@ def check(spec: Any, fields: list[JsonDict], lookup: Lookup | None = None, table
         f = col(g.get("column"), "group by")
         item = {"column": f["name"]}
         if kind_of(f) == "date":
-            item["unit"] = _unit(g.get("unit"), "month")
+            item["unit"] = _unit(g.get("unit"), "month", GROUP_UNITS)
         out["group_by"].append(item)
     for flt in spec.get("filters") or []:
         out["filters"].append(_check_filter(flt, col))
@@ -870,7 +887,8 @@ def describe(spec: JsonDict) -> str:
     text = parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
     if spec["group_by"]:
         text += " by " + " and ".join(
-            g["column"] + (f" ({g['unit']})" if g.get("unit") else "") for g in spec["group_by"]
+            g["column"] + (f" ({UNIT_WORDS.get(g['unit'], g['unit'])})" if g.get("unit") else "")
+            for g in spec["group_by"]
         )
     if spec["filters"]:
         text += ", where " + " and ".join(_filter_words(f) for f in spec["filters"])

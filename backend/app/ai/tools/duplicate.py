@@ -1,12 +1,16 @@
 """Gemini tools: propose a copy of a chart (or a new chart from a SQL chart), or a copy of the dashboard."""
 
+import json
 import uuid
 
 from app.ai.tools.context import Context
+from app.ai.tools.values import match_values
 from app.ai.tools.sql import QB_NEW_CHART, _sql_twin, engine_of, sql_rules
 from app.changes.charts import ALLOWED_DISPLAY, display_warnings
 from app.changes.layout import signature
-from app.core.types import ToolResult
+from app.ai.tools import tables as _tables
+from app.core.types import JsonDict, ToolResult
+from app.integrations import mbql
 from app.integrations import metabase as m
 from app.integrations.shapes import database_of, native_sql
 from app.safety import sqlcheck
@@ -20,6 +24,7 @@ def propose_duplicate_chart(
     new_sql: str | None = None,
     explain: str | None = None,
     is_new_chart: bool = False,
+    new_query: dict | None = None,
 ) -> ToolResult:
     dashboard_id = ctx.dashboard_of(chart_id)
     if dashboard_id is None:
@@ -33,7 +38,14 @@ def propose_duplicate_chart(
     title = (new_title or "").strip() or f"Copy of {card.get('name')}"
     display = new_display or card.get("display")
     new_sql = (new_sql or "").strip() or None
-    if is_new_chart and not new_sql:
+    spec = None
+    if new_query:  # live: "copy Total Revenue per Month and make the copy show only 2017" had no way to be built
+        if new_sql:
+            return {"error": "Give the copy new_sql (a SQL chart) or new_query (a query-builder chart), not both."}
+        spec = _copy_query(ctx, chart_id, new_query)
+        if "error" in spec:
+            return spec
+    if is_new_chart and not new_sql and spec is None:
         return {
             "error": (
                 "A new chart needs its own data, and the user has not said what it should show. "
@@ -65,10 +77,12 @@ def propose_duplicate_chart(
         "new_display": display,
         "old_sig": signature(dash["dashcards"]),
         "new_sql": new_sql,
+        "new_query": spec,
         "explain": (explain or "").strip()[:300],
         "warnings": display_warnings(card, display) if display != card.get("display") and not new_sql else [],
         "old": "Does not exist yet",
-        "new": f'A new chart "{title}" ({display}) added in the first free place on the dashboard',
+        "new": f'A new chart "{title}" ({display}) added in the first free place on the dashboard'
+        + (f": {mbql.describe(spec)}" if spec else ""),
         "status": "pending",
     }
     return {
@@ -77,6 +91,30 @@ def propose_duplicate_chart(
         "to": ctx.proposals[pid]["new"],
         "note": "Nothing has changed. Waiting for the user to approve.",
     }
+
+
+def _copy_query(ctx: Context, chart_id: int, query: dict) -> JsonDict:
+    """The copy's query, checked like propose_query's: {"error": ...} when it cannot be built."""
+    from app.ai.tools.query import _columns, _readable
+
+    found = _readable(ctx, chart_id)
+    if isinstance(found, dict):
+        err = found["error"]
+        return {"error": err + " For a copy of a SQL chart with other data, give new_sql instead."
+                if native_sql(m.get_card(chart_id)) is not None else err}  # fmt: skip
+    card, (table_id, fields), old = found
+    lookup = _tables.lookup(ctx, database_of(card) or 0, table_id)
+    try:
+        spec = mbql.check(query, fields, lookup, (lookup(table_id) or {}).get("name"))
+    except mbql.QueryError as e:
+        return {"error": f"{e} This chart's own query is {json.dumps(old)}: start from it and change only what "
+                "the user asked.", "columns": _columns(fields, query, lookup)}  # fmt: skip
+    bad = match_values(spec, fields)
+    if bad:
+        return {"error": bad}
+    if mbql.describe(spec) == mbql.describe(old):
+        return {"error": "That is the same query the chart has: leave new_query out for a plain copy."}
+    return spec
 
 
 def propose_duplicate_dashboard(
@@ -134,12 +172,20 @@ DECLARATIONS = [  # what Gemini is told about these tools
                         "only tables from get_schema, named as listed there)."
                     ),
                 },
+                "new_query": {
+                    "type": "object",
+                    "description": (
+                        "Optional. Only for a query-builder chart: the COMPLETE query of the copy in the get_query "
+                        "shape (read it with get_query, change only what the user asked, e.g. add a filter for 2017)."
+                    ),
+                },
                 "explain": {"type": "string", "description": "One short plain sentence: what the new chart shows."},
                 "is_new_chart": {
                     "type": "boolean",
                     "description": (
                         "Set true when the user wants a NEW chart (not just a copy of an existing one). "
-                        "A new chart must come with new_sql, so first make sure you know what it should show."
+                        "A new chart must come with new_sql or new_query, so first make sure you know what it should "
+                        "show."
                     ),
                 },
             },

@@ -108,6 +108,8 @@ def test_reads_a_real_saved_chart_into_plain_terms():
 ROUND_TRIPS = {
     "top 2 by sum": TOP2,
     "count by month": {"metric": "count", "group_by": [{"column": "created_at", "unit": "month"}]},
+    "count by weekday": {"metric": "count", "group_by": [{"column": "created_at", "unit": "day-of-week"}]},  # BUG-75
+    "sum by hour of day": {"metric": "sum", "column": "amount", "group_by": [{"column": "created_at", "unit": "hour-of-day"}]},
     "last 30 days": {"metric": "count", "filters": [{"column": "created_at", "op": "last", "values": [30], "unit": "day"}]},
     "this year": {"metric": "count", "filters": [{"column": "created_at", "op": "this", "unit": "year"}]},
     "between": {"metric": "avg", "column": "amount", "filters": [{"column": "amount", "op": "between", "values": [1, 9]}]},
@@ -693,3 +695,41 @@ def test_a_part_of_a_calculation_no_column_holds_is_said_not_skipped():
     assert '"quantity"' in dropped_part("sales value (quantity times unit price) by category", spec, cols)
     plus = dict(spec, column=None, formula="price + freight_value")
     assert dropped_part("item price plus freight by category", plus, cols) is None
+
+
+# ---------------------------------------------------------------- a copy with other data (BUG-74)
+Y2017 = dict(mbql.read(LIVE_QUERY, FIELDS), filters=[{"column": "created_at", "op": "=", "unit": "year", "values": ["2017"]}])
+
+
+def test_a_copy_of_a_query_builder_chart_gets_its_own_query_and_the_original_stays(svc, mb, alice):
+    # live: "copy Total Revenue per Month and make the copy show only 2017" could not be built at all
+    p = svc.propose_duplicate_chart(alice, 4, 50, "Avg by city (2017)", new_query=Y2017)
+    assert p["kind"] == "duplicate_chart" and "2017" in p["new"]
+    new = next(c for cid, c in mb.cards.items() if cid not in BASE and c.get("name") == "Avg by city (2017)")
+    assert new["dataset_query"]["stages"][0].get("filters") and mb.cards[50]["dataset_query"] == LIVE_QUERY
+    svc.reject(alice, p["id"])
+
+
+def test_a_copy_that_would_be_empty_says_so(svc, mb, alice):
+    mb.rows = 0  # live: that chart's data is 2025-2026, so "only 2017" shows nothing
+    p = svc.propose_duplicate_chart(alice, 4, 50, "Avg by city (2017)", new_query=Y2017)
+    assert any("no rows" in w for w in p["warnings"])
+
+
+def test_a_copy_query_is_checked_and_points_back_to_the_charts_own_query(svc, mb, alice):
+    err = expect(400, svc.propose_duplicate_chart, alice, 4, 50, "x", new_query={"metric": "sum"})
+    assert "column" in err and "start from it" in err
+    assert "same query" in expect(400, svc.propose_duplicate_chart, alice, 4, 50, "x", new_query=mbql.read(LIVE_QUERY, FIELDS))
+    assert "new_sql" in expect(400, svc.propose_duplicate_chart, alice, 4, 51, "x", new_query=TOP2)  # a SQL chart
+    assert set(mb.cards) == BASE
+
+
+def test_weekday_words_become_a_weekday_grouping_never_a_day():
+    # live: "which weekday gets the most orders?" was refused ("day-of-week" unknown) and became orders per DAY
+    for word in ("weekday", "day-of-week", "day of week", "day_of_week"):
+        spec = mbql.check({"metric": "count", "group_by": [{"column": "created_at", "unit": word}]}, FIELDS)
+        assert spec["group_by"] == [{"column": "created_at", "unit": "day-of-week"}]
+        assert mbql.describe(spec) == "Count of rows by created_at (weekday)"
+    with pytest.raises(mbql.QueryError):  # a filter period stays a real period
+        mbql.check({"metric": "count", "filters": [{"column": "created_at", "op": "last", "values": [2],
+                                                    "unit": "day-of-week"}]}, FIELDS)  # fmt: skip

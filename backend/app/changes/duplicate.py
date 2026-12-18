@@ -1,6 +1,7 @@
 """Copies: a chart copied onto the dashboard (also how new charts are made) and whole-dashboard copies."""
 
 from app.changes.drafts import _drop_draft_dashboard, _in_copy, discard_draft, no_backup
+from app.changes import query as query_changes
 from app.changes.layout import add_dashcard, build_dashboard_layout_payload, signature
 from app.core.types import BackupFn, JsonDict, Proposal
 from app.integrations import metabase as m
@@ -23,7 +24,13 @@ def prepare_duplicate_chart(p: Proposal, live: JsonDict) -> JsonDict:
             raise m.MetabaseError("Only SQL charts can get new SQL.")
         fields["dataset_query"] = with_sql(src_card["dataset_query"], p["new_sql"])
         fields["visualization_settings"] = {}  # the old axis/column settings do not fit new columns
+    if p.get("new_query"):  # a copy of a query-builder chart with other data ("only 2017")
+        fields.update(query_changes._new_card_fields(p, src_card))
     m.update_card(card["id"], fields)
+    if p.get("new_query"):
+        ran = m.run_card(card["id"])
+        shown = dict(src_card, display=fields.get("display") or src_card.get("display"))
+        p["warnings"] = list(p.get("warnings") or []) + query_changes.warnings(shown, p["new_query"], ran["rows"])
     if p.get("new_sql"):
         try:
             ran = m.run_card(card["id"])

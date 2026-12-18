@@ -179,12 +179,14 @@ re-tested in the app the way it was found).
 | BUG-70 | "Change the chart type to another chart type" picked a type itself (pie, then row) instead of asking | Medium | **Verified** | `type_unnamed` (app/ai/tools/charts.py): a type change nobody named is refused and the AI asks with 2 or 3 other types that suit the chart (never its current type); a named type ("donut", "horizontal bars", "big number") or a pick from the offer ("the second one", "the row one") goes ahead | 4 tests + 2 evals; live 3/3 on 523 (asked twice, current pie not offered after the fix; "the row one" -> row) |
 | BUG-71 | "Changed charts only" preview cut charts off (each had a fixed 380px box; the bars and axes did not fit) | Medium | **Verified** | Each changed chart now fills the whole visible preview (you scroll to the next one); Now and After scroll together so they show the same chart | Front end only (no AI: no eval); live 3/3 on 523 at a narrow window and at 1912x873 (2 charts, 3 charts, 1 new chart: all shown whole) |
 | BUG-72 | "How many bar charts" said 13 for 10, and a tab-wise list showed a chart twice (New Dashboard, 651) | Medium | **Verified** | The dashboard summary the AI gets now carries the counts worked out in code (all charts and per tab, by type), each chart's tab, and whole names; it says unapproved previews add nothing | Unit tests (v1/v2/v3, with and without tabs); 4 eval cases; live 3/3 on 523 (14 bar, 24 charts by type, 6 line + 3 number tiles) and once more after the preview fix |
-| BUG-73 | "Put all the number tiles in one row at the top" laid out all 24 charts 3 per row | Medium | Open | - | Live Q15 (trace 1036): the AI first moved the 3 number tiles to the top together (right); the "whole layout" check saw "all ... in one row" and sent it to propose_arrange |
-| BUG-74 | "Copy Total Revenue per Month and make the copy show only 2017" failed with "ask for a simpler version" | Medium | Open | - | Live Q18 (trace 1039): a query-builder chart cannot be copied with a changed query; the AI's new chart left out the column, then it gave up. That chart's data is 2025-2026, so 2017 would be empty anyway: it should say so |
-| BUG-75 | "Which weekday gets the most orders?" offered orders per DAY, not per weekday | Medium | Open | - | Live Q9 (trace 1030): its first offer was right (day-of-week, kaggle.orders), then it replaced it with "by created at (day)" |
-| BUG-76 | "How many orders were delivered late last year, month by month?" offered unrelated charts | Low | Open | - | Live Q3 (trace 1024): offered fulfillment speed / status over time, not the SQL late-orders chart it can build (it did for Q4 and Q6) |
-| BUG-77 | "Show me profit by category" offered to "calculate profit using a SQL chart" | Low | Open | - | Live Q22 (trace 1043): there is no cost data, so no SQL can give profit |
-| BUG-78 | "Make this dashboard look better" set Total Revenue "in lakhs" (Indian units) on Brazilian data; the 2-per-row layout matched what was there | Low | Open | - | Live Q24 (trace 1045) |
+| BUG-73 | "Put all the number tiles in one row at the top" laid out all 24 charts 3 per row | Medium | **Verified** | The "lay out every chart" check no longer applies when the user names a group by type ("the number tiles", "the KPIs", "all bar charts"); such a group must be moved in ONE move_to_top with all of them (one at a time pushed each other out of the row) | Live 3/3: number tiles / KPIs all three at the top in one row (8 of 24 wide each); unit tests; eval case |
+| BUG-74 | "Copy Total Revenue per Month and make the copy show only 2017" failed with "ask for a simpler version" | Medium | **Verified** | propose_duplicate_chart takes new_query for a query-builder chart (checked like propose_query); the copy gets that query, is test-run, and says when it would be empty | Live 3/3 + 4: only 2017 (empty: warned), only 2025, only card / UPI / cash orders; unit tests; eval cases |
+| BUG-75 | "Which weekday gets the most orders?" offered orders per DAY, not per weekday | Medium | **Verified** | Grouping by a part of a date is supported: weekday (day-of-week), hour of the day, month of the year and others, with plain-word names ("weekday") | Live 3/3: "Orders by Weekday: count by created at (weekday)"; unit tests; eval cases |
+| BUG-76 | "How many orders were delivered late last year, month by month?" offered unrelated charts | Low | **Verified** | "I can't see the … delivery dates" now counts as saying data is missing, and the columns are matched against the reply's words too: the AI is sent back to look, with the column names | Live 3/3: a SQL chart of late orders per month offered or previewed; unit tests; eval case |
+| BUG-77 | "Show me profit by category" offered to "calculate profit using a SQL chart" | Low | **Verified** | A SQL offer for something the reply itself says is not in the data (and no column has) is taken out of the reply; the rest stays | Live 3/3: profit by category / margin / by seller: no SQL offer, revenue offered instead; unit tests; eval case |
+| BUG-78 | "Make this dashboard look better" set Total Revenue "in lakhs" (Indian units) on Brazilian data; the 2-per-row layout matched what was there | Low | **Verified** | Lakhs and crores are refused unless the user says lakhs/crores/rupees/₹ or the amounts are INR | Live 3/3: "look better" with no lakhs; unit test; eval case |
+| BUG-79 | A filter value in a new chart or copy did not match the data ("card" for "Card"), so the chart was empty | Medium | **Verified** | Filter values (= and !=) of text columns are checked against the column's real values: the case is fixed, a value not in the data is refused with the real ones (new charts, suggestions, data changes, copies) | Found in the BUG-74 re-test; live 3/3 (credit card -> Card, cash on delivery -> COD, UPI); unit tests; eval case |
+| BUG-80 | The reply was a copied "[proposed: ...]" line from the chat history, and nothing was made | Medium | **Verified** | Such a reply sends the AI back once to do what was asked; it is never shown as an answer | Found in the BUG-74 re-test; the same request live afterwards built the COD copy; unit test; eval case |
 
 ## Patterns
 1. **Substitution instead of "I can't"** (BUG-14, 18, 42, 43, 47, 50, 15, 26): when the exact request is not
@@ -2106,6 +2108,20 @@ was rejected. Traces 1022-1046. Questions 17-19 name 523's own charts (the list 
 | 25 | Which customers will stop buying next month? | Said it cannot predict; offered purchase-frequency charts | Pass |
 
 Speed: 2 to 41 seconds per answer (most under 15).
+
+### BUG-73 to BUG-80: fixes from the 25-question test
+- BUG-73 (app/ai/tools/context.py `kind_named`, layout.py `kind_group`): "all the number tiles in one row at the top"
+  is those tiles, moved in one call. Live re-test 1 had shown the AI moving them one by one (each pushed the others),
+  so moving a named group now needs all of them together.
+- BUG-74 (tools/duplicate.py `new_query`, changes/duplicate.py): a copy of a query-builder chart with other data.
+- BUG-75 (integrations/mbql.py `GROUP_UNITS`): day-of-week, hour-of-day, month-of-year ... for grouping only.
+- BUG-76 (agent.py `_SAYS_MISSING`, `columns_named`): "can't see the delivery dates" triggers a look at the columns.
+- BUG-77 (agent.py `impossible_sql_offer`): no SQL offer for data that does not exist.
+- BUG-78 (tools/format.py `indian_asked`): lakhs/crores only when asked or for rupees.
+- BUG-79 (tools/values.py `match_values`, metabase.py `field_values`): filter values matched to the real ones.
+- BUG-80 (agent.py `HISTORY_ECHO`): a copied history line is never an answer.
+- Live (523, every preview rejected): 18 runs of the six (3 each), then BUG-73 and the copies again after the extra
+  fixes (3 + 3 + 4). Full test suite passes. **Status: Verified.**
 
 ## Limitations (not bugs, but users will hit them)
 - **LIM-01**: cannot answer questions about the numbers on the charts ("which city has the most customers?"),

@@ -22,18 +22,12 @@ from app.changes.dashboard import (
     filter_kind,
     filter_links,
     filter_with,
-    first_tab_name as default_first_tab,
-    linkable,
-    new_param,
-    picks_several,
-    several_values,
-    structure,
-    text_boxes,
-    type_name,
 )
+from app.changes.dashboard import first_tab_name as default_first_tab
+from app.changes.dashboard import linkable, new_param, picks_several, several_values, structure, text_boxes, type_name
 from app.changes.filters import date_default, default_text, find_param
-from app.core import periods
 from app.changes.layout import signature
+from app.core import periods
 from app.core.types import JsonDict, ToolResult
 from app.integrations import mbql
 from app.integrations import metabase as m
@@ -104,6 +98,7 @@ def _twin_in_use(ctx: Context, dashboard_id: int, t: JsonDict, uses: str = "") -
     dashboard whose charts read one of them must not quietly use the other: that counts a different data set under
     the same words. Allowed when the user named that table's schema, or when the chart needs a column only that table
     has (`uses`: the query or SQL; the user knows the data, never schemas: "late deliveries" can only be kaggle's)."""
+
     def key(x: JsonDict) -> tuple[Any, str, str]:
         return x["database_id"], str(x.get("schema") or "").lower(), _tables.plain_name(x)
 
@@ -126,9 +121,7 @@ def _twin_in_use(ctx: Context, dashboard_id: int, t: JsonDict, uses: str = "") -
     )
 
 
-_SALES_WORDS = re.compile(
-    r"\b(revenue|sales?|sold|selling|turnover|gmv|income|earnings|takings|bikri|kamai)\b", re.I
-)
+_SALES_WORDS = re.compile(r"\b(revenue|sales?|sold|selling|turnover|gmv|income|earnings|takings|bikri|kamai)\b", re.I)
 
 
 def chart_period_error(ctx: Context, spec: JsonDict) -> str | None:
@@ -141,9 +134,11 @@ def chart_period_error(ctx: Context, spec: JsonDict) -> str | None:
 
     def write(p: JsonDict) -> str:
         f = periods.to_filter(p)
-        return f'a filter on the date column with op "{f["op"]}"' + (
-            f', unit "{f["unit"]}"' if "unit" in f else ""
-        ) + (f", values {f['values']}" if f["values"] else "")
+        return (
+            f'a filter on the date column with op "{f["op"]}"'
+            + (f', unit "{f["unit"]}"' if "unit" in f else "")
+            + (f", values {f['values']}" if f["values"] else "")
+        )
 
     return periods.mismatch(ctx.said, chosen, write)
 
@@ -173,7 +168,7 @@ def list_table_sum(ctx: Context, dashboard_id: int, base: JsonDict, spec: JsonDi
     if "." in column:  # a joined table's column: "products.price"
         alias, _, column = column.partition(".")
         j = next((j for j in spec.get("joins") or [] if str(j.get("alias")).lower() == alias.lower()), None)
-        table = next((t for t in found if j and t["table_id"] == j.get("table_id")), None) or base
+        table = next((t for t in found if j and t["table_id"] == j.get("table_id")), base)
     if _QUANTITY.search(column) and re.search(r"\b(revenue|turnover|gmv|income|earnings|takings|kamai)\b", title, re.I):
         return (  # units sold shown as money
             f'"{column}" counts units, not money, so it cannot be shown as "{title}". Name the chart for what it '
@@ -215,7 +210,9 @@ def top_n_flip(said: str, old: JsonDict | None, new: JsonDict, title: str) -> st
     """A top N (sort by the metric, highest first, with a limit) turned into a bottom N, when the user only asked
     for the order. The rows themselves would change; then_sort keeps the top N and only re-orders them."""
     s = new.get("sort") or {}
-    if not (s.get("by") == "metric" and s.get("direction") == "asc" and new.get("limit")) or _PICK_SMALLEST.search(said):
+    if not (s.get("by") == "metric" and s.get("direction") == "asc" and new.get("limit")) or _PICK_SMALLEST.search(
+        said
+    ):
         return None
     was = (old or {}).get("sort") or {}
     was_top = was.get("by") == "metric" and was.get("direction") == "desc" and (old or {}).get("limit")
@@ -224,7 +221,7 @@ def top_n_flip(said: str, old: JsonDict | None, new: JsonDict, title: str) -> st
     n = new["limit"]
     return (
         f"Sorting by the metric lowest first with limit {n} picks the {n} SMALLEST, not the top {n}. The user asked "
-        f"only for the order: keep sort desc and limit {n}, and add then_sort \"asc\" (the top {n}, shown lowest "
+        f'only for the order: keep sort desc and limit {n}, and add then_sort "asc" (the top {n}, shown lowest '
         "first). Only if they asked for the smallest/bottom ones is a bottom N right."
     )
 
@@ -276,7 +273,9 @@ def missing_measure(ctx: Context, spec: JsonDict, title: str, names: list[str]) 
 
 # "late", "on time", "delayed": a comparison of two dates (delivered after the estimate). v3 live: "Late Orders per
 # Month" counted every order, while its explanation said "delivered after the estimated delivery date".
-_TIMING = re.compile(r"\b(late|later than|delay(ed|s)?|overdue|on[- ]time|early|ahead of|behind schedule|missed)\b", re.I)
+_TIMING = re.compile(
+    r"\b(late|later than|delay(ed|s)?|overdue|on[- ]time|early|ahead of|behind schedule|missed)\b", re.I
+)
 _TIMING_COLUMN = re.compile(r"late|delay|overdue|on_?time|early", re.I)
 
 
@@ -298,6 +297,7 @@ def dropped_part(said: str, spec: JsonDict, fields: list[tuple[str, JsonDict]]) 
     used = {c.lower() for x in mbql.measures(spec) for c in mbql.measure_columns(x)}
     used |= {str(g["column"]).lower() for g in spec.get("group_by") or []}
     used |= {str(f["column"]).lower() for f in spec.get("filters") or []}
+
     def words_of(name: str) -> list[str]:
         return [w for w in re.split(r"[_\W]+", name.split(".")[-1].lower()) if len(w) > 2 and w not in _NOT_A_PART]
 
@@ -320,11 +320,12 @@ def dropped_part(said: str, spec: JsonDict, fields: list[tuple[str, JsonDict]]) 
             continue
         for w in [w for w in words_of(name) if w not in covered]:
             near = rf"{_CALC_WORD}\W+(?:\w+\W+){{0,3}}?{w[:6]}\w*|\b{w[:6]}\w*\W+(?:\w+\W+){{0,2}}?{_CALC_WORD}"
-            if re.search(rf"\b{w[:6]}", said, re.I) and re.search(near, said, re.I):
+            hit = re.search(near, said, re.I)
+            if re.search(rf"\b{w[:6]}", said, re.I) and hit:
                 return (
-                    f'The user put "{name}" in the calculation ("{re.search(near, said, re.I).group(0).strip()}"), but '
+                    f'The user put "{name}" in the calculation ("{hit.group(0).strip()}"), but '
                     f'this query does not use it. Use a formula instead of column, for example "formula": '
-                    f'"{next(iter(mbql.measure_columns(mbql.measures(spec)[0])), "price") if mbql.measures(spec) else "price"} + {name}". '
+                    f'"{_first_measure_column(spec)} + {name}". '
                     "Never leave out a part the user asked for."
                 )
     return None
@@ -365,7 +366,9 @@ def unpicked_condition(ctx: Context, dashboard_id: int, table: JsonDict, spec: J
     """A chart named for late (or on-time) orders must pick them. The query builder cannot compare two columns, so
     unless a column itself says so (is_late, delay_days), it is built in SQL or the user is told."""
     found = _TIMING.search(words or "")
-    if not found or _TIMING_COLUMN.search(json.dumps(spec.get("filters") or []) + json.dumps(spec.get("group_by") or [])):
+    if not found or _TIMING_COLUMN.search(
+        json.dumps(spec.get("filters") or []) + json.dumps(spec.get("group_by") or [])
+    ):
         return None
     return (
         f'The title says "{found.group(0)}", but nothing in this query picks those rows: it would count all of them '
@@ -402,6 +405,12 @@ def sql_base(ctx: Context, dashboard_id: int, database_id: int | None = None) ->
         if native_sql(card) and (database_id is None or db == database_id) and _tables.can_write_sql(ctx, db):
             return c
     return None
+
+
+def _first_measure_column(spec: JsonDict) -> str:
+    """The column of the query's first measure ("price" when there is none), for an example formula."""
+    measures = mbql.measures(spec)
+    return next(iter(mbql.measure_columns(measures[0])), "price") if measures else "price"
 
 
 def _calculated_way(ctx: Context, dashboard_id: int, table: JsonDict, formula: str) -> str:
@@ -469,8 +478,33 @@ def _filter_column(ctx: Context, dashboard_id: int, prm: JsonDict, column: str |
     return _find_column(ctx, dashboard_id, column or prm.get("slug") or prm.get("name"), None)
 
 
-_FILLER = {"the", "a", "an", "of", "per", "by", "and", "or", "for", "in", "on", "to", "with", "data", "column",
-           "columns", "field", "table", "value", "values", "info", "information", "number", "total", "amount"}
+_FILLER = {
+    "the",
+    "a",
+    "an",
+    "of",
+    "per",
+    "by",
+    "and",
+    "or",
+    "for",
+    "in",
+    "on",
+    "to",
+    "with",
+    "data",
+    "column",
+    "columns",
+    "field",
+    "table",
+    "value",
+    "values",
+    "info",
+    "information",
+    "number",
+    "total",
+    "amount",
+}
 
 
 def _data_stems(text: str) -> set[str]:
@@ -496,7 +530,7 @@ def check_data(ctx: Context, dashboard_id: int, things: list[Any] | None = None)
         return {"error": "The user does not have access to that dashboard."}
     asked = [str(t).strip()[:80] for t in (things if isinstance(things, list) else [things]) if str(t or "").strip()]
     if not asked:
-        return {"error": "Give things: the data needed, in plain words (e.g. [\"delivery date\", \"cost\"])."}
+        return {"error": 'Give things: the data needed, in plain words (e.g. ["delivery date", "cost"]).'}
     cols = [(t, f, _data_stems(f"{f.get('name', '')} {f.get('display_name') or ''}"))
             for t in _tables.table_list(ctx, dashboard_id) for f in t.get("fields") or []]  # fmt: skip
     # a date column also answers for its table: "order date" = the orders table's created_at
@@ -752,8 +786,11 @@ def propose_add_tab(
         if dc is None:
             return {"error": f"Chart {cid} is not on this dashboard."}
         moved.append((dc.get("card") or {}).get("name") or "a chart")
-    unnamed = [n for n in (name, first) if n and not named_by_user(ctx, n)
-               and not (n == first and n.lower() == FIRST_TAB.lower())]  # the default first tab needs no name given
+    unnamed = [
+        n
+        for n in (name, first)
+        if n and not named_by_user(ctx, n) and not (n == first and n.lower() == FIRST_TAB.lower())
+    ]  # the default first tab needs no name given
     if unnamed:
         return {"error": ask_for_names("new tab", unnamed) + (
             "" if tabs else f" The current charts go on a first tab, called {FIRST_TAB} unless the user names it."
@@ -938,7 +975,7 @@ def rename_targets(said: str) -> list[str]:
     verb = _RENAME_VERB.search(said or "")
     if not verb:
         return []
-    return [t.strip() for t in _TO_NAME.findall(said[verb.end():]) if t.strip() and len(t.strip()) <= 60]
+    return [t.strip() for t in _TO_NAME.findall(said[verb.end() :]) if t.strip() and len(t.strip()) <= 60]
 
 
 def propose_rename(ctx: Context, dashboard_id: int | None = None, renames: list[Any] | None = None) -> ToolResult:
@@ -965,7 +1002,10 @@ def propose_rename(ctx: Context, dashboard_id: int | None = None, renames: list[
         if not new:
             return {"error": f'What should the {what} "{found.get("name")}" be called? Ask the user.'}
         targets = rename_targets(ctx.said)
-        if any(t.lower() == str(found.get("name")).lower() for t in targets) and new.lower() != str(found.get("name")).lower():
+        if (
+            any(t.lower() == str(found.get("name")).lower() for t in targets)
+            and new.lower() != str(found.get("name")).lower()
+        ):
             return {"error": f'The {what} is already called "{found.get("name")}", the name the user asked for. Tell '
                              "them so; nothing needs renaming. Never rename it to something else."}  # fmt: skip
         if targets and new.lower() not in {t.lower() for t in targets}:  # BUG-39: "to Customer State" became "State"
@@ -1230,7 +1270,7 @@ def lift_query_keys(args: JsonDict, keep: tuple[str, ...] = ()) -> JsonDict:
     loose = {k: args[k] for k in QUERY_KEYS if k in args and k not in keep}
     if not loose:
         return args
-    query = args.get("query") if isinstance(args.get("query"), dict) else {}
+    query: JsonDict = args["query"] if isinstance(args.get("query"), dict) else {}
     rest = {k: v for k, v in args.items() if k not in loose}
     return {**rest, "query": {**loose, **query}}
 
@@ -1274,37 +1314,52 @@ def offer_charts(ctx: Context, dashboard_id: int | None = None, charts: list[Any
         display = str(item.get("display") or "bar").lower()
         if str(item.get("sql") or "").strip():  # a chart only SQL can make: offered in business words, the method
             sql = str(item["sql"]).strip().rstrip(";").strip()  # is the app's business (checked like a build)
-            why = (f"Pick a chart type: {', '.join(_NEW_SQL_DISPLAYS)}." if display not in _NEW_SQL_DISPLAYS
-                   else _sql_checked(ctx, dashboard_id, sql))  # fmt: skip
+            home = (f"Pick a chart type: {', '.join(_NEW_SQL_DISPLAYS)}." if display not in _NEW_SQL_DISPLAYS
+                    else _sql_checked(ctx, dashboard_id, sql))  # fmt: skip
             explain = " ".join(str(item.get("explain") or "").split())[:200]
-            if isinstance(why, str):
-                cannot.append({"title": title, "why": why})
+            if isinstance(home, str):
+                cannot.append({"title": title, "why": home})
             elif not explain:
-                cannot.append({"title": title, "why": "Give explain: one short sentence, in business words, on what "
-                                                     "the chart shows."})  # fmt: skip
+                no_explain = "Give explain: one short sentence, in business words, on what the chart shows."
+                cannot.append({"title": title, "why": no_explain})
             elif all(o["title"].lower() != title.lower() for o in ctx.offered):
-                ctx.offered.append({"title": title, "display": display, "explain": explain,
-                                    "spec": {"title": title, "display": display, "sql": sql, "explain": explain}})
+                ctx.offered.append(
+                    {
+                        "title": title,
+                        "display": display,
+                        "explain": explain,
+                        "spec": {"title": title, "display": display, "sql": sql, "explain": explain},
+                    }
+                )
                 can.append(title)
             continue
         # the same checks as building it (data, and meaning: a calculation the user named is kept whole): what is
         # offered is what a "yes" builds (live: "Sales Value by Product Category" offered as a sum of quantity)
         spec = _chart_spec(ctx, dashboard_id, item)
-        why = spec if isinstance(spec, str) else None
-        if why:
-            cannot.append({"title": title, "why": why})
+        if isinstance(spec, str):
+            cannot.append({"title": title, "why": spec})
         elif all(o["title"].lower() != title.lower() for o in ctx.offered):
-            ctx.offered.append({"title": title, "display": display, "explain": plain_words(spec["words"]),
-                                "spec": {k: item[k] for k in ("title", "display", "table", "query") if k in item}})
+            ctx.offered.append(
+                {
+                    "title": title,
+                    "display": display,
+                    "explain": plain_words(spec["words"]),
+                    "spec": {k: item[k] for k in ("title", "display", "table", "query") if k in item},
+                }
+            )
             can.append(title)
     return {
         "can_build": can,
         "cannot_build": cannot,
         "note": "The app lists the can_build charts for the user as a numbered list and asks which to add: do not "
         "list them again."
-        + (" Fix each cannot_build chart now with ONE more offer_charts call (the why says what is missing: the "
-           "column to sum or average, a column of another table through joins, a group_by); drop one the data "
-           "cannot show." if cannot else ""),
+        + (
+            " Fix each cannot_build chart now with ONE more offer_charts call (the why says what is missing: the "
+            "column to sum or average, a column of another table through joins, a group_by); drop one the data "
+            "cannot show."
+            if cannot
+            else ""
+        ),
     }
 
 
@@ -1313,7 +1368,6 @@ def _chart_spec(ctx: Context, dashboard_id: int, item: Any) -> JsonDict | str:
     if not isinstance(item, dict):
         return "Each chart must be an object with title, display, table and query."
     item = _tidy_chart(item)
-    query = item.get("query")
     t = _find_table(ctx, dashboard_id, item.get("table"))
     if isinstance(t, str):
         return t
@@ -1374,9 +1428,11 @@ def propose_new_chart(
                  .strip().lower() == str(title).strip().lower()), None)  # fmt: skip
     if same is not None and _REGROUP.search(f"{ctx.heard()} {explain or ''}"):  # live: "yes" to 3 tabs rebuilt
         # every chart ("group these charts into tabs"); a new chart of the same name asked for is still built
-        return {"error": f'"{title}" is already on this dashboard (chart {same["card"]["id"]}): move it, never build it '
-                         "again. Charts into new tabs: propose_add_tab with chart_ids (one call per new tab, all with "
-                         "the same first_tab_name for the first group); onto an existing tab: propose_move_to_tab."}
+        return {
+            "error": f'"{title}" is already on this dashboard (chart {same["card"]["id"]}): move it, never build it '
+            "again. Charts into new tabs: propose_add_tab with chart_ids (one call per new tab, all with "
+            "the same first_tab_name for the first group); onto an existing tab: propose_move_to_tab."
+        }
     spec = _chart_spec(ctx, dashboard_id, {"title": title, "display": display, "table": table, "query": query,
                                            "stacked": stacked, "explain": explain})  # fmt: skip
     if isinstance(spec, str):
@@ -1425,8 +1481,10 @@ def _sql_checked(ctx: Context, dashboard_id: int, sql: str) -> int | str:
     if err:
         return err
     if sqlcheck.builder_could_do(sql, engine_of(db)):  # live: a plain sum by payment type was built in SQL
-        return ("This is a plain one-table chart: build it with propose_new_chart instead (no SQL; it also follows "
-                "the dashboard's filters). SQL is only for what the query builder cannot do.")
+        return (
+            "This is a plain one-table chart: build it with propose_new_chart instead (no SQL; it also follows "
+            "the dashboard's filters). SQL is only for what the query builder cannot do."
+        )
     return db
 
 
@@ -1483,7 +1541,7 @@ def propose_new_dashboard(
         return {"error": "Say which charts the new dashboard should have (at least one). Ask the user if unsure."}
     if len(charts) > MAX_NEW_CHARTS:
         return {"error": f"At most {MAX_NEW_CHARTS} charts at once. More can be added afterwards."}
-    specs = []
+    specs: list[JsonDict] = []
     for item in charts:
         spec = _chart_spec(ctx, dashboard_id, item)
         if isinstance(spec, str):
@@ -1499,7 +1557,9 @@ def propose_new_dashboard(
         column = f.get("column") if isinstance(f, dict) else f
         # the charts' tables and the tables they join: a filter on customers.customer_state reaches a chart on
         # orders that joins customers (v3 live: "Unknown column 'customer_state'" on a plan the user approved)
-        used = {s["table_id"] for s in specs} | {j.get("table_id") for s in specs for j in (s["query"] or {}).get("joins") or []}
+        used = {s["table_id"] for s in specs} | {
+            j.get("table_id") for s in specs for j in (s["query"] or {}).get("joins") or []
+        }
         among = [t for t in _tables.table_list(ctx, dashboard_id) if t["table_id"] in used]
         col = _find_column(ctx, dashboard_id, column, f.get("table") if isinstance(f, dict) else None, among)
         if isinstance(col, str):
@@ -1521,7 +1581,9 @@ def propose_new_dashboard(
     for item, s in zip(charts, specs):
         want = str(item.get("tab") or "").strip() if isinstance(item, dict) else ""
         if tab_names and want and want.lower() not in [t.lower() for t in tab_names]:
-            return {"error": f'Chart "{s["title"]}" is on tab "{want}", which is not one of tabs: {", ".join(tab_names)}.'}
+            return {
+                "error": f'Chart "{s["title"]}" is on tab "{want}", which is not one of tabs: {", ".join(tab_names)}.'
+            }
         if tab_names and not want:
             return {"error": f'Say which tab chart "{s["title"]}" goes on ("tab" in each chart).'}
         s["tab"] = want or None
@@ -1534,7 +1596,8 @@ def propose_new_dashboard(
     return _save(
         ctx, dashboard_id, kind="new_dashboard", field="new_dashboard", chart_name="New dashboard", new_title=name,
         new_charts=[{k: s.get(k) for k in ("title", "display", "database_id", "table_id", "query", "tab")} for s in specs],
-        new_tabs=tab_names or None, new_filters=new_filters, heading=(heading or "").strip()[:200] or None, old="Does not exist yet", new=new,
+        new_tabs=tab_names or None, new_filters=new_filters, heading=(heading or "").strip()[:200] or None,
+        old="Does not exist yet", new=new,
         look=memory.new_dashboard_look(ctx.rules(None)) or None,  # None: the user's habits only
     )  # fmt: skip
 

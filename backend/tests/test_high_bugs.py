@@ -12,7 +12,7 @@ from app.ai.tools import query as query_tools
 from app.ai.tools.sql import sql_top_n_flip
 from app.integrations import mbql
 from tests.helpers import run_agent
-from tests.test_build import FIELDS, mb  # noqa: F401  (the fake Sales dashboard 4: charts 41, 42 SQL, 50 "Avg by city")
+from tests.test_build import FIELDS
 
 TOP2 = {"metric": "avg", "column": "amount", "group_by": ["city"], "sort": {"by": "metric", "direction": "desc"},
         "limit": 2}  # fmt: skip
@@ -23,7 +23,7 @@ def _errors(model):
 
 
 # ---------------------------------------------------------------- BUG-43
-def test_a_top_n_shown_lowest_first_keeps_the_top_n(svc, store, mb, alice):  # noqa: F811
+def test_a_top_n_shown_lowest_first_keeps_the_top_n(svc, store, mb, alice):
     flipped = dict(TOP2, sort={"by": "metric", "direction": "asc"})
     res, model = run_agent(svc, store, alice, 4, [
         Turn(calls=[{"name": "propose_query", "args": {"chart_id": 50, "query": flipped}}]),
@@ -35,7 +35,7 @@ def test_a_top_n_shown_lowest_first_keeps_the_top_n(svc, store, mb, alice):  # n
     svc.reject(alice, res["proposal"]["id"])
 
 
-def test_asking_for_the_smallest_ones_is_a_bottom_n(svc, store, mb, alice):  # noqa: F811
+def test_asking_for_the_smallest_ones_is_a_bottom_n(svc, store, mb, alice):
     flipped = dict(TOP2, sort={"by": "metric", "direction": "asc"})
     res, _ = run_agent(svc, store, alice, 4, [
         Turn(calls=[{"name": "propose_query", "args": {"chart_id": 50, "query": flipped}}]), Turn(text="ok"),
@@ -54,10 +54,17 @@ def test_a_resorted_top_n_is_two_stages_and_reads_back():
         mbql.check({"metric": "count", "group_by": ["city"], "then_sort": "asc"}, FIELDS)
 
 
+_SMALLEST = "SELECT c, SUM(x) AS revenue FROM t GROUP BY c ORDER BY revenue ASC LIMIT 10"
+_TOP_RESORTED = (
+    "SELECT * FROM (SELECT c, SUM(x) AS revenue FROM t GROUP BY c ORDER BY revenue DESC LIMIT 10) AS top_rows "
+    "ORDER BY revenue ASC"
+)
+
+
 @pytest.mark.parametrize("said, new, refused", [
-    ("sort Top 10 categories by revenue from smallest to largest", "SELECT c, SUM(x) AS revenue FROM t GROUP BY c ORDER BY revenue ASC LIMIT 10", True),
-    ("show the 10 smallest categories", "SELECT c, SUM(x) AS revenue FROM t GROUP BY c ORDER BY revenue ASC LIMIT 10", False),
-    ("sort Top 10 smallest to largest", "SELECT * FROM (SELECT c, SUM(x) AS revenue FROM t GROUP BY c ORDER BY revenue DESC LIMIT 10) AS top_rows ORDER BY revenue ASC", False),
+    ("sort Top 10 categories by revenue from smallest to largest", _SMALLEST, True),
+    ("show the 10 smallest categories", _SMALLEST, False),
+    ("sort Top 10 smallest to largest", _TOP_RESORTED, False),
 ])  # fmt: skip
 def test_a_top_n_in_sql_is_sorted_outside_never_cut_to_the_smallest(said, new, refused):
     old = "SELECT c, SUM(x) AS revenue FROM t GROUP BY c ORDER BY revenue DESC LIMIT 10"
@@ -68,7 +75,7 @@ def test_a_top_n_in_sql_is_sorted_outside_never_cut_to_the_smallest(said, new, r
 
 
 # ---------------------------------------------------------------- BUG-14
-def test_a_stack_request_never_gets_a_different_change(svc, store, mb, alice):  # noqa: F811
+def test_a_stack_request_never_gets_a_different_change(svc, store, mb, alice):
     res, model = run_agent(svc, store, alice, 4, [
         Turn(calls=[{"name": "propose_chart_format", "args": {"chart_id": 50, "show_values": True}}]),
         Turn(calls=[{"name": "propose_chart_format", "args": {"chart_id": 50, "stacked": "stacked"}}]),
@@ -80,7 +87,7 @@ def test_a_stack_request_never_gets_a_different_change(svc, store, mb, alice):  
     assert res["proposal"] is None and "nothing to stack" in res["reply"]
 
 
-def test_bars_of_two_series_are_stacked(svc, store, mb, alice):  # noqa: F811
+def test_bars_of_two_series_are_stacked(svc, store, mb, alice):
     two = {"metric": "count", "group_by": ["city", "payment_mode"]}
     mb.cards[50]["dataset_query"] = mbql.build(mbql.check(two, FIELDS), 9, 2, FIELDS)
     mb.cards[50]["visualization_settings"] = {"graph.dimensions": ["city", "payment_mode"], "graph.metrics": ["count"]}
@@ -123,7 +130,7 @@ def test_stacking_the_charts_is_still_a_layout_request():
 
 
 # ---------------------------------------------------------------- BUG-12
-def test_a_correction_goes_to_the_new_chart_in_the_preview(svc, store, mb, alice):  # noqa: F811
+def test_a_correction_goes_to_the_new_chart_in_the_preview(svc, store, mb, alice):
     by_two = {"metric": "count", "group_by": ["city", "payment_mode"]}
     first, _ = run_agent(svc, store, alice, 4, [
         Turn(calls=[{"name": "propose_new_chart", "args": {"title": "Orders by City and Payment", "display": "bar",
@@ -143,7 +150,7 @@ def test_a_correction_goes_to_the_new_chart_in_the_preview(svc, store, mb, alice
     svc.reject(alice, res["proposal"]["id"])
 
 
-def test_a_named_existing_chart_may_still_be_changed_while_a_preview_waits(svc, store, mb, alice):  # noqa: F811
+def test_a_named_existing_chart_may_still_be_changed_while_a_preview_waits(svc, store, mb, alice):
     by_two = {"metric": "count", "group_by": ["city", "payment_mode"]}
     run_agent(svc, store, alice, 4, [
         Turn(calls=[{"name": "propose_new_chart", "args": {"title": "Orders by City and Payment", "display": "bar",
@@ -173,9 +180,14 @@ def test_only_the_listed_charts_are_built(title, ok):
     assert A.matches_item(title, A.listed_items(T35)) == ok
 
 
-def test_a_listed_request_never_gets_other_charts_and_says_what_is_left_out(svc, store, mb, alice):  # noqa: F811
+def test_a_listed_request_never_gets_other_charts_and_says_what_is_left_out(svc, store, mb, alice):
     said = "add charts: orders by city, revenue by payment mode, and average delivery days per state"
-    city = {"title": "Orders by City", "display": "bar", "table": "orders", "query": {"metric": "count", "group_by": ["city"]}}
+    city = {
+        "title": "Orders by City",
+        "display": "bar",
+        "table": "orders",
+        "query": {"metric": "count", "group_by": ["city"]},
+    }
     pay = {"title": "Revenue by Payment Mode", "display": "bar", "table": "orders",
            "query": {"metric": "sum", "column": "amount", "group_by": ["payment_mode"]}}  # fmt: skip
     status = dict(city, title="Orders by Created Date", query={"metric": "count", "group_by": ["created_at"]})
@@ -189,17 +201,23 @@ def test_a_listed_request_never_gets_other_charts_and_says_what_is_left_out(svc,
     svc.reject(alice, res["proposal"]["id"])
 
 
-def test_the_same_chart_twice_in_a_new_dashboard_is_refused(svc, store, mb, alice):  # noqa: F811
-    c = {"title": "Orders by City", "display": "bar", "table": "orders", "query": {"metric": "count", "group_by": ["city"]}}
+def test_the_same_chart_twice_in_a_new_dashboard_is_refused(svc, store, mb, alice):
+    c = {
+        "title": "Orders by City",
+        "display": "bar",
+        "table": "orders",
+        "query": {"metric": "count", "group_by": ["city"]},
+    }
     _, model = run_agent(svc, store, alice, 4, [
-        Turn(calls=[{"name": "propose_new_dashboard", "args": {"name": "Ops", "charts": [c, dict(c, title="Orders by City 2")]}}]),
+        Turn(calls=[{"name": "propose_new_dashboard",
+                     "args": {"name": "Ops", "charts": [c, dict(c, title="Orders by City 2")]}}]),
         Turn(text="ok"),
     ], "make a dashboard of orders by city")  # fmt: skip
     assert "same chart twice" in _errors(model)[0]
 
 
 # ---------------------------------------------------------------- BUG-19
-def test_data_called_missing_is_looked_up_and_named(svc, store, mb, alice):  # noqa: F811
+def test_data_called_missing_is_looked_up_and_named(svc, store, mb, alice):
     """QA T36: "the tables don't contain delivery dates"; kaggle.orders had two of them. Now checked in code
     (check_data) before the user hears it, on any schema."""
     mb.metadata["tables"][0]["fields"] = FIELDS + [
@@ -215,7 +233,7 @@ def test_data_called_missing_is_looked_up_and_named(svc, store, mb, alice):  # n
     assert res["reply"].startswith("We have each order's") and res["steps"][0]["tool"] == "check_data_first"
 
 
-def test_a_true_no_is_checked_then_left_alone(svc, store, mb, alice):  # noqa: F811
+def test_a_true_no_is_checked_then_left_alone(svc, store, mb, alice):
     no = "There is no delivery date column in this data."
     res, model = run_agent(svc, store, alice, 4, [
         Turn(text=no), Turn(calls=[{"name": "check_data", "args": {"things": ["delivery date"]}}]), Turn(text=no),
@@ -249,12 +267,17 @@ def test_ordinary_listed_charts_pass(chart):
     assert A.off_list("propose_new_chart", chart, A.listed_items(said)) is None
 
 
-def test_a_yes_keeps_the_listed_charts(svc, store, mb, alice):  # noqa: F811
+def test_a_yes_keeps_the_listed_charts(svc, store, mb, alice):
     """Live re-test: after "Would you like the dashboard with (late vs on time, ...)?" a "yes" built other charts.
     The list is the user's own (their earlier message), never one read out of the assistant's suggestions."""
     store.add_message(alice, 4, "user", T35)
-    store.add_message(alice, 4, "assistant", "Would you like me to create it (orders delivered late vs. on time, "
-                                             "average delivery days per state, and review score vs. late delivery)?")
+    store.add_message(
+        alice,
+        4,
+        "assistant",
+        "Would you like me to create it (orders delivered late vs. on time, "
+        "average delivery days per state, and review score vs. late delivery)?",
+    )
     wrong = {"title": "Orders Delivered Late vs On Time", "display": "bar", "table": "orders",
              "query": {"metric": "count", "group_by": ["payment_mode"]}}  # fmt: skip
     res, model = run_agent(svc, store, alice, 4, [
@@ -264,7 +287,7 @@ def test_a_yes_keeps_the_listed_charts(svc, store, mb, alice):  # noqa: F811
     assert "does not show" in _errors(model)[0] and res["proposal"] is None
 
 
-def test_a_new_dashboard_request_never_changes_the_open_one(svc, store, mb, alice):  # noqa: F811
+def test_a_new_dashboard_request_never_changes_the_open_one(svc, store, mb, alice):
     """Live re-test: "I want a new dashboard ...: late vs on time, ..." added one SQL chart to the open dashboard."""
     res, model = run_agent(svc, store, alice, 4, [
         Turn(calls=[{"name": "propose_duplicate_chart", "args": {"chart_id": 41, "new_title": "Late vs On Time",
@@ -274,7 +297,7 @@ def test_a_new_dashboard_request_never_changes_the_open_one(svc, store, mb, alic
     assert "asked for a NEW dashboard" in _errors(model)[0] and res["proposal"] is None
 
 
-def test_out_of_time_still_shows_what_was_ready(svc, store, mb, alice):  # noqa: F811
+def test_out_of_time_still_shows_what_was_ready(svc, store, mb, alice):
     """BUG-25: "The AI took too long" threw away a change that was already prepared."""
     from app.ai.llm import ModelTimeout
 
@@ -283,7 +306,7 @@ def test_out_of_time_still_shows_what_was_ready(svc, store, mb, alice):  # noqa:
     assert res["proposal"] is not None and res["proposal"]["kind"] == "dashboard_edit"
 
 
-def test_out_of_time_with_nothing_ready_says_so(svc, store, mb, alice):  # noqa: F811
+def test_out_of_time_with_nothing_ready_says_so(svc, store, mb, alice):
     from app.ai.llm import ModelTimeout
 
     read = {"name": "get_tables", "args": {}}
@@ -291,7 +314,7 @@ def test_out_of_time_with_nothing_ready_says_so(svc, store, mb, alice):  # noqa:
         run_agent(svc, store, alice, 4, [Turn(calls=[read]), ModelTimeout("no time left")], "add a note")
 
 
-def test_a_long_chat_still_knows_how_it_began(svc, store, mb, alice):  # noqa: F811
+def test_a_long_chat_still_knows_how_it_began(svc, store, mb, alice):
     """BUG-49: after ~40 messages, "what was the first thing I asked?" got the ~30th request, stated as fact."""
     from app.ai import contexts
 
@@ -351,7 +374,14 @@ def test_undo_one_part_is_sent_back_with_the_old_values(svc, store, mb, alice):
     """BUG-48 live: "revert just the title change, not the colour" got "it already has that title"."""
     two = [{"name": "propose_change", "args": {"chart_id": 50, "field": "name", "new_value": "Orders Trend"}},
            {"name": "propose_chart_format", "args": {"chart_id": 50, "color": "orange"}}]  # fmt: skip
-    first, _ = run_agent(svc, store, alice, 4, [Turn(calls=two), Turn(text="ok")], "rename Avg by city to Orders Trend and make it orange")
+    first, _ = run_agent(
+        svc,
+        store,
+        alice,
+        4,
+        [Turn(calls=two), Turn(text="ok")],
+        "rename Avg by city to Orders Trend and make it orange",
+    )
     assert first["proposal"], [x.get("error") for x in first["steps"]]
     svc.approve(alice, first["proposal"]["id"])
     old = "Avg by city"
@@ -387,7 +417,9 @@ def test_putting_the_old_title_back_uses_the_old_title():
               "    - Revenue by Payment Mode: \"colour: default\" -> \"colour: orange\"")  # fmt: skip
     charts = [{"id": 1, "name": "Orders Trend"}]
     said = "put the old title back on Orders Trend but leave the colour"
-    bad = A.undo_target("propose_change", {"chart_id": 1, "field": "name", "new_value": "Monthly Orders"}, said, recent, charts)
+    bad = A.undo_target(
+        "propose_change", {"chart_id": 1, "field": "name", "new_value": "Monthly Orders"}, said, recent, charts
+    )
     assert "Orders over Time" in bad
     ok = {"chart_id": 1, "field": "name", "new_value": "Orders over Time"}
     assert A.undo_target("propose_change", ok, said, recent, charts) is None
@@ -412,7 +444,9 @@ def test_the_reverse_of_one_named_part():
               "    - Orders over Time: \"colour: default\" -> \"colour: orange\"")  # fmt: skip
     charts = [{"id": 7, "name": "Orders Trend"}]
     assert A.undo_reverse("undo just the colour change", recent, charts) == {
-        "name": "propose_chart_format", "args": {"chart_id": 7, "color": "default"}}  # renamed in the same change
+        "name": "propose_chart_format",
+        "args": {"chart_id": 7, "color": "default"},
+    }  # renamed in the same change
     assert A.undo_reverse("undo only the rename, keep the orange colour", recent, charts)["args"]["new_value"] == (
         "Orders over Time")  # fmt: skip
     assert A.undo_reverse("undo my last change", recent, charts) is None  # which part: the model asks
@@ -436,7 +470,9 @@ def test_tool_errors_shown_to_people_drop_the_words_for_the_model():
 
 def test_the_preview_is_announced_once():
     """BUG-08: the app's "I've prepared a preview" and the model's own one were both shown."""
-    said = "I've prepared a preview of the new title. Compare Before and After, then approve. Should I also add a filter?"
+    said = (
+        "I've prepared a preview of the new title. Compare Before and After, then approve. Should I also add a filter?"
+    )
     assert A.without_claims(said) == "Should I also add a filter?"
 
 
@@ -460,8 +496,8 @@ def test_a_chart_the_user_did_not_ask_about_is_never_rewritten(svc, store, mb, a
     """v3 live: "do we have delivery data? show average delivery days by state" → after a failed new chart, the AI
     replaced "Monthly orders and revenue" with SELECT 1 ("test")."""
     said = "do we have data on how long deliveries take? if yes, show average delivery days by customer state"
-    script = [Turn(calls=[{"name": "propose_sql", "args": {"chart_id": 41, "new_sql": "SELECT city FROM orders",
-                                                             "explain": "test"}}]),
+    script = [Turn(calls=[{"name": "propose_sql",
+                           "args": {"chart_id": 41, "new_sql": "SELECT city FROM orders", "explain": "test"}}]),
               Turn(text="That needs a new chart, which I could not build here. Shall I try another way?")]  # fmt: skip
     res, model = run_agent(svc, store, alice, 4, script, said)
     assert res["proposal"] is None
@@ -471,7 +507,10 @@ def test_a_chart_the_user_did_not_ask_about_is_never_rewritten(svc, store, mb, a
 def test_which_words_point_to_a_chart():
     from types import SimpleNamespace as NS
 
-    charts = [{"id": 1, "name": "Monthly orders and revenue", "display": "line"}, {"id": 2, "name": "Sales mix", "display": "pie"}]
+    charts = [
+        {"id": 1, "name": "Monthly orders and revenue", "display": "line"},
+        {"id": 2, "name": "Sales mix", "display": "pie"},
+    ]
     ctx = NS(earlier="", thread="", last_reply="", last_ask="")
     ok = lambda said, cid=1, **kw: A.unasked_chart(NS(**{**vars(ctx), **kw}), cid, said, charts) is None  # noqa: E731
     assert ok("in Monthly orders and revenue, only show 2017")
@@ -479,8 +518,11 @@ def test_which_words_point_to_a_chart():
     assert ok("make the pie show only UPI", 2)  # its kind
     assert ok("only 2017 on all charts")
     assert ok("now make it 2018", last_ask="in Monthly orders and revenue, only show 2017")
-    assert not ok("yes, add that chart", earlier="user: in Monthly orders and revenue, only show 2017",
-                  last_reply="Shall I add a bar chart of average delivery days by state?")  # live: twice
+    assert not ok(
+        "yes, add that chart",
+        earlier="user: in Monthly orders and revenue, only show 2017",
+        last_reply="Shall I add a bar chart of average delivery days by state?",
+    )  # live: twice
     assert ok("yes", last_reply="Shall I show only 2017 in Monthly orders and revenue?")
     assert not ok("show average delivery days by customer state", earlier="Monthly orders and revenue was changed")
     assert not ok("make it 2018", earlier="user: change Sales mix")
@@ -495,7 +537,9 @@ def test_sql_that_reads_no_table_is_refused():
 
 def test_how_to_draw_it_and_plan_settings_are_not_missing_items():
     """v3 live: "Not in this preview from what you asked: together in one chart" and "... from the plan: Filter"."""
-    assert A.listed_items("new chart: number of orders and total revenue by customer state, together in one chart") == []
+    assert (
+        A.listed_items("new chart: number of orders and total revenue by customer state, together in one chart") == []
+    )
     plan = "Here is my plan:\n1. Total Revenue: sum\n2. Orders by State: count\n3. Filter: Customer State\nShall I build it?"
     assert A.plan_items(plan, "yes, build it") == ["Total Revenue", "Orders by State"]
 
@@ -518,9 +562,11 @@ def test_the_same_sql_reformatted_is_no_change():
 
 def test_plan_lines_named_chart_1_give_the_chart_title():
     """v3 live plan: "1. Dashboard name: ...  2. Filter: ...  3. Chart 1: Order status breakdown, pie chart"."""
-    plan = ("Here is my plan:\n1. Dashboard name: Delivery Performance\n2. Filter: Customer state (on orders)\n"
-            "3. Chart 1: Order delivery status breakdown, pie chart\n4. **Chart 2:** Freight value by category - bars\n"
-            "Shall I build it?")
+    plan = (
+        "Here is my plan:\n1. Dashboard name: Delivery Performance\n2. Filter: Customer state (on orders)\n"
+        "3. Chart 1: Order delivery status breakdown, pie chart\n4. **Chart 2:** Freight value by category - bars\n"
+        "Shall I build it?"
+    )
     assert A.plan_items(plan, "yes") == ["Order delivery status breakdown", "Freight value by category"]
 
 
@@ -538,8 +584,10 @@ def test_a_reply_claiming_work_that_was_not_done_is_caught(text, claims):
 
 
 def test_plan_lines_without_a_colon_are_read_too():
-    plan = ("Here is my plan:\n1. Dashboard name: Customer Satisfaction\n2. Filter: Customer state\n"
-            "3. Review scores breakdown (Count by review score), bar chart\n4. **Top 10 cities** - bars\nShall I build it?")
+    plan = (
+        "Here is my plan:\n1. Dashboard name: Customer Satisfaction\n2. Filter: Customer state\n"
+        "3. Review scores breakdown (Count by review score), bar chart\n4. **Top 10 cities** - bars\nShall I build it?"
+    )
     assert A.plan_items(plan, "yes") == ["Review scores breakdown", "Top 10 cities"]
 
 

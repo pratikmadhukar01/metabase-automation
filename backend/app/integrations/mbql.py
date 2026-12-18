@@ -132,8 +132,8 @@ def parse_formula(text: Any, col: Callable[[Any, str], JsonDict]) -> Formula:
             if raw[at:].strip() == "":
                 break
             raise QueryError(
-                f"The formula \"{raw}\" can only use number columns, numbers, + - * / and brackets "
-                f"(not \"{raw[at:].strip()[:15]}\")."
+                f'The formula "{raw}" can only use number columns, numbers, + - * / and brackets '
+                f'(not "{raw[at:].strip()[:15]}").'
             )
         at = m.end()
         num, name, op = m.groups()
@@ -250,7 +250,9 @@ def _resort(st: Any) -> tuple[str, str] | None:
     if len(order) != 1 or not isinstance(order[0], list) or len(order[0]) != 3:
         return None
     direction, ref = order[0][0], order[0][2]
-    if direction not in ("asc", "desc") or not (isinstance(ref, list) and ref[0] == "field" and isinstance(ref[2], str)):
+    if direction not in ("asc", "desc") or not (
+        isinstance(ref, list) and ref[0] == "field" and isinstance(ref[2], str)
+    ):
         return None
     return direction, ref[2]
 
@@ -441,7 +443,8 @@ def check(spec: Any, fields: list[JsonDict], lookup: Lookup | None = None, table
         out["as"] = _shape(spec.get("as"))
     if spec.get("stacked") not in (None, "", False, "none"):
         stack = {"stacked": "stacked", "true": "stacked", "100%": "normalized", "normalized": "normalized"}.get(
-            str(spec["stacked"]).strip().lower())
+            str(spec["stacked"]).strip().lower()
+        )
         if stack is None:
             raise QueryError("stacked must be stacked, 100% or none.")
         out["stacked"] = stack
@@ -521,7 +524,9 @@ def check(spec: Any, fields: list[JsonDict], lookup: Lookup | None = None, table
         out["limit"] = limit
     then = str(spec.get("then_sort") or "").strip().lower()
     if then:
-        then = {"ascending": "asc", "descending": "desc", "lowest first": "asc", "highest first": "desc"}.get(then, then)
+        then = {"ascending": "asc", "descending": "desc", "lowest first": "asc", "highest first": "desc"}.get(
+            then, then
+        )
         if then not in ("asc", "desc"):
             raise QueryError("then_sort must be asc or desc.")
         if not (out["sort"] and out["sort"]["by"] == "metric" and out["limit"]):
@@ -554,14 +559,14 @@ def _formula_measure(metric: str, x: JsonDict, col: Callable[[Any, str], JsonDic
 
 
 def _distinct_amount(metric: str, f: JsonDict, by_name: dict[str, JsonDict]) -> None:
-    """"distinct" of an amount (price, value: a decimal) counts different amounts, never a number of orders or items.
+    """ "distinct" of an amount (price, value: a decimal) counts different amounts, never a number of orders or items.
     Live (BUG-42 re-test): "order count" became "Number of different order_items.price"."""
     if metric != "distinct" or not any(x in str(f.get("base_type")) for x in ("Decimal", "Float")):
         return
     keys = [g["name"] for g in by_name.values() if _is_key(g) or re.search(r"(^|_)id$", g["name"], re.I)]
     raise QueryError(
         f"'{f['name']}' is an amount, so \"distinct\" would count how many different amounts there are, not how "
-        "many orders or items. To count things use \"distinct\" on their id column"
+        'many orders or items. To count things use "distinct" on their id column'
         + (f" ({', '.join(keys[:6])})" if keys else "")
         + ', or "count" when nothing is joined.'
     )
@@ -832,9 +837,15 @@ def build(
     stages = [stage]
     if spec.get("then_sort"):  # the top N picked above, shown in the other order
         first = measures(spec)[0]
-        kind = "type/Integer" if first["metric"] in ("count", "distinct") else (
-            "type/Float" if first["metric"] == "avg" or first.get("formula")
-            else by_name[first["column"]].get("base_type") or "type/Float")
+        kind = (
+            "type/Integer"
+            if first["metric"] in ("count", "distinct")
+            else (
+                "type/Float"
+                if first["metric"] == "avg" or first.get("formula")
+                else by_name[first["column"]].get("base_type") or "type/Float"
+            )
+        )
         ref = ["field", {"lib/uuid": str(uuid.uuid4()), "base-type": kind}, result_columns(spec)[1][0]]
         stages.append({"lib/type": "mbql.stage/mbql", "order-by": [[spec["then_sort"], _opts(), ref]]})
     return {"lib/type": "mbql/query", "database": database_id, "stages": stages}
@@ -842,6 +853,7 @@ def build(
 
 def _formula_mbql(text: str, by_name: dict[str, JsonDict]) -> list[Any]:
     """MBQL for a CHECKED formula: ["*", opts, ["field", ...], ["field", ...]]."""
+
     def look(name: Any, _what: str) -> JsonDict:
         f = by_name.get(str(name))
         if f is None:
@@ -879,9 +891,11 @@ def _filter(flt: JsonDict, f: JsonDict) -> list[Any]:
 def describe(spec: JsonDict) -> str:
     """One plain sentence, e.g. 'Sum of amount by created_at (month), where city is Mumbai, top 5 by the metric'."""
     parts = [
-        _METRIC_WORDS[x["metric"]] + (f" {x['column']}" if x.get("column") else "")
+        _METRIC_WORDS[x["metric"]]
+        + (f" {x['column']}" if x.get("column") else "")
         + (f" {x['formula'].replace(' * ', ' × ')}" if x.get("formula") else "")
-        + (f' (named "{x["label"]}")' if x.get("label") else "") + (f" (as {x['as']})" if x.get("as") else "")
+        + (f' (named "{x["label"]}")' if x.get("label") else "")
+        + (f" (as {x['as']})" if x.get("as") else "")
         for x in measures(spec)
     ] or [_METRIC_WORDS["rows"]]
     text = parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]

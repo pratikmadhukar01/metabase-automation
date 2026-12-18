@@ -6,7 +6,7 @@ from app.ai import agent
 from app.ai.tools.context import Context  # noqa: F401
 from app.services.service import public
 from tests.helpers import expect, run_agent
-from tests.test_build import build, mb  # noqa: F401  (the same fake Sales dashboard 4)
+from tests.test_build import build
 from tests.test_bundle import calls
 
 LATE = "SELECT COUNT(*) AS late_orders FROM orders WHERE delivered_at > estimated_at"

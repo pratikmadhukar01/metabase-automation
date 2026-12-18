@@ -126,8 +126,18 @@ def learn(store: Any, user_id: int, p: Proposal, dash: JsonDict | None) -> list[
     rows = []
     for key, value in taught(p, dash):
         if not mine:
-            rows.append(store.remember("dashboard", p["dashboard_id"], p["dashboard_id"], user_id, key, value,
-                                       "said" if said else "repeated", f"said:{p['id']}" if said else p["id"]))
+            rows.append(
+                store.remember(
+                    "dashboard",
+                    p["dashboard_id"],
+                    p["dashboard_id"],
+                    user_id,
+                    key,
+                    value,
+                    "said" if said else "repeated",
+                    f"said:{p['id']}" if said else p["id"],
+                )
+            )
         rows.append(store.remember("user", user_id, p["dashboard_id"], user_id, key, value,
                                    "said" if said and mine else "repeated",
                                    f"said:{p['id']}" if said and mine else p["id"]))  # fmt: skip
@@ -205,7 +215,9 @@ def new_dashboard_look(found: dict[str, JsonDict]) -> JsonDict:
         look["size_y"] = max(2, min(40, int(habits["chart_height"])))
     colours = {k.split(".", 1)[1]: hex_of(v) for k, v in habits.items() if k.startswith("color.") and hex_of(v)}
     if colours:
-        look["colors"] = {t: colours.get(t) or colours.get("any") for t in COLOUR_CHARTS if colours.get(t) or colours.get("any")}
+        look["colors"] = {
+            t: colours.get(t) or colours.get("any") for t in COLOUR_CHARTS if colours.get(t) or colours.get("any")
+        }
     return look
 
 

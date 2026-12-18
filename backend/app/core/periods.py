@@ -11,14 +11,16 @@ or {"kind": "range", "start": "YYYY-MM-DD", "end": "YYYY-MM-DD"}.
 
 import calendar
 import re
-from datetime import date
 from collections.abc import Callable
+from datetime import date
 from typing import Any
 
 UNITS = ("day", "week", "month", "quarter", "year")
-MONTHS = {m.lower(): i for i, m in enumerate(calendar.month_name) if m} | {
-    m.lower(): i for i, m in enumerate(calendar.month_abbr) if m
-} | {"sept": 9}
+MONTHS = (
+    {m.lower(): i for i, m in enumerate(calendar.month_name) if m}
+    | {m.lower(): i for i, m in enumerate(calendar.month_abbr) if m}
+    | {"sept": 9}
+)
 _UNIT = r"(day|week|month|quarter|year)s?"
 _YEAR = r"(19[5-9]\d|20\d\d)"
 _MONTH = r"(" + "|".join(sorted(MONTHS, key=len, reverse=True)) + r")\.?"
@@ -26,15 +28,20 @@ _DAY = r"(\d{4}-\d{2}-\d{2})"
 _NUMBER_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
                  "ten": 10, "eleven": 11, "twelve": 12, "eighteen": 18, "twenty": 20, "thirty": 30}  # fmt: skip
 # "2000 rows", "1990 customers": a count, not a year
-_COUNTED = (r"rows?|records?|items?|characters?|chars?|words?|orders?|customers?|products?|sellers?|users?|units?|"
-            r"pieces?|rs|inr|rupees?|lakhs?|crores?|k\b|times|people|employees")
+_COUNTED = (
+    r"rows?|records?|items?|characters?|chars?|words?|orders?|customers?|products?|sellers?|users?|units?|"
+    r"pieces?|rs|inr|rupees?|lakhs?|crores?|k\b|times|people|employees"
+)
 _N = r"(\d+|" + "|".join(_NUMBER_WORDS) + r")"
 
 # the user's words, most specific first; each pattern's groups are read by _from_match
 _PATTERNS: list[tuple[str, str]] = [
     # open-ended ("since 2017", "before March 2018"): not one period, so nothing is checked against them
-    ("open", rf"\b(?:since|after|before|until|till|up\s+to|onwards?\s+from|from)\s+(?:the\s+)?(?:{_MONTH}[\s,\-]*)?"
-             rf"(?:q[1-4][\s\-/]*)?{_YEAR}\b(?!\s*(?:to|till|until|and|-)\s*\d)"),
+    (
+        "open",
+        rf"\b(?:since|after|before|until|till|up\s+to|onwards?\s+from|from)\s+(?:the\s+)?(?:{_MONTH}[\s,\-]*)?"
+        rf"(?:q[1-4][\s\-/]*)?{_YEAR}\b(?!\s*(?:to|till|until|and|-)\s*\d)",
+    ),
     ("days", rf"\b(?:between|from)\s+{_DAY}\s+(?:and|to|till|until|-)\s+{_DAY}\b"),
     ("days", rf"\b{_DAY}\s*(?:~|to|till|until)\s*{_DAY}\b"),
     ("quarter", rf"\bq([1-4])[\s\-/]*{_YEAR}\b"),
@@ -162,7 +169,7 @@ def find(words: str) -> dict[str, Any] | None:
         text = re.sub(pattern, " ", text)  # a matched phrase is not read again by a later, looser pattern
     if any(p["kind"] == "open" for p in found):
         return None
-    distinct = []
+    distinct: list[dict[str, Any]] = []
     for p in found:
         if not any(same(p, q) for q in distinct):
             distinct.append(p)
@@ -188,7 +195,11 @@ def words(p: dict[str, Any]) -> str:
         return p["start"]
     if (start.month, start.day, end.month, end.day) == (1, 1, 12, 31) and start.year == end.year:
         return str(start.year)
-    if start.day == 1 and start.year == end.year and end == date.fromisoformat(_month_range(end.year, end.month)["end"]):
+    if (
+        start.day == 1
+        and start.year == end.year
+        and end == date.fromisoformat(_month_range(end.year, end.month)["end"])
+    ):
         if start.month == end.month:
             return f"{calendar.month_name[start.month]} {start.year}"
         if start.month % 3 == 1 and end.month == start.month + 2:

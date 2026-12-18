@@ -20,7 +20,9 @@ FOR_THE_MODEL = re.compile(
 )
 _SENTENCE = re.compile(r"(?<=[.!?])\s+(?=[A-Z\"(])")
 # a sentence that tells the AI what to do next ("Ask which slice ...", "Check each argument's type and try again")
-_TO_THE_MODEL = re.compile(r"^\s*(ask|offer|tell|say|call|check each|pick|choose|retry)\b|\b(argument|try again)\b", re.I)
+_TO_THE_MODEL = re.compile(
+    r"^\s*(ask|offer|tell|say|call|check each|pick|choose|retry)\b|\b(argument|try again)\b", re.I
+)
 
 
 def for_user(text: str, fallback: str = "That cannot be done here.") -> str:

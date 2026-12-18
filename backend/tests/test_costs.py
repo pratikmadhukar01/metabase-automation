@@ -8,7 +8,6 @@ from app.ai.agent import Agent, ModelBusy, Turn
 from app.core import pricing
 from app.services.service import ServiceError
 from tests.helpers import FakeModel
-from tests.test_build import mb  # noqa: F401  (a fake dashboard 4 with tables, for ideas)
 
 USAGE = {"input": 10_000, "output": 1_000, "cached": 4_000}
 

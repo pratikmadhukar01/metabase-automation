@@ -12,44 +12,7 @@ from app.integrations.shapes import native_sql
 from app.services.service import public
 from tests import fakes
 from tests.helpers import call, expect, run_agent
-
-FIELDS = [
-    {"id": 72, "name": "id", "base_type": "type/Integer"},
-    {"id": 73, "name": "city", "base_type": "type/Text"},
-    {"id": 74, "name": "payment_mode", "base_type": "type/Text"},
-    {"id": 75, "name": "amount", "base_type": "type/Decimal"},
-    {"id": 76, "name": "created_at", "base_type": "type/Date"},
-]
-SQL = "SELECT SUM(amount) AS revenue FROM orders WHERE 1=1 [[AND city = {{city}}]]"
-CITY_TAG = {"city": {"name": "city", "id": "t1", "type": "text", "display-name": "City"}}
-QB = mbql.build(mbql.check({"metric": "avg", "column": "amount", "group_by": ["city"]}, FIELDS), 9, 2, FIELDS)
-COUNT = {"metric": "count", "group_by": ["payment_mode"]}
-
-
-def sql_card(cid, name, tags=None):
-    dq = {"type": "native", "database": 2, "native": {"query": SQL, "template-tags": copy.deepcopy(tags or {})}}
-    return fakes.card(cid, name, "scalar", dataset_query=dq)
-
-
-@pytest.fixture
-def mb(monkeypatch):
-    cards = {
-        41: sql_card(41, "Revenue", CITY_TAG),
-        42: sql_card(42, "Revenue (no variable)"),
-        50: fakes.card(50, "Avg by city", "bar", dataset_query=copy.deepcopy(QB)),
-    }
-    dashboards = {
-        4: {
-            "id": 4,
-            "name": "Sales",
-            "collection_id": 5,
-            "parameters": [{"id": "pcity", "name": "City", "slug": "city", "type": "string/=", "sectionId": "string"}],
-            "dashcards": [fakes.dashcard(i, cid, row=(i - 1) * 4) for i, cid in ((1, 41), (2, 42), (3, 50))],
-        },
-        6: {"id": 6, "name": "Other", "parameters": [], "dashcards": []},
-    }
-    metadata = {"tables": [{"id": 9, "name": "orders", "fields": FIELDS}]}
-    return fakes.use(monkeypatch, fakes.FakeMetabase(cards, dashboards, metadata=metadata))
+from tests.sales_fixture import CITY_TAG, COUNT, FIELDS, QB, SQL, sql_card  # noqa: F401  (used by other tests)
 
 
 def build(svc, user, tool, **args):
@@ -800,7 +763,8 @@ def test_a_join_by_bare_name_stays_in_the_charts_own_schema(svc, twin_orders, al
 def shop(mb):
     """products is a list (order_items points to it); orders points to customers, so it is an order table."""
     mb.metadata["tables"][0]["fields"] = FIELDS + [
-        {"id": 77, "name": "customer_id", "base_type": "type/Integer", "fk_target_field_id": 80}]
+        {"id": 77, "name": "customer_id", "base_type": "type/Integer", "fk_target_field_id": 80}
+    ]
     mb.metadata["tables"] += [
         {"id": 30, "name": "products", "fields": [
             {"id": 300, "name": "id", "base_type": "type/Integer", "semantic_type": "type/PK"},
@@ -1050,13 +1014,18 @@ def test_new_charts_asked_at_the_top_go_to_the_top_side_by_side(svc, mb, alice):
               **dict(chart, query={"metric": "sum", "column": "amount"}))  # fmt: skip
     svc.approve(alice, q["id"])
     cards = mb.dashboards[4]["dashcards"]
-    new = {dc["card_id"]: (dc["row"], dc["col"]) for dc in cards if dc["card_id"] in (p["new_card_id"], q["new_card_id"])}
+    new = {
+        dc["card_id"]: (dc["row"], dc["col"]) for dc in cards if dc["card_id"] in (p["new_card_id"], q["new_card_id"])
+    }
     assert new[p["new_card_id"]] == (0, 0) and new[q["new_card_id"]] == (0, 12)  # side by side, in order
     others = [dc for dc in cards if dc["card_id"] not in new]
     tall = next(dc["size_y"] for dc in cards if dc["card_id"] == p["new_card_id"])
-    assert tall == 4 and min(dc["row"] for dc in others) >= 4  # as tall as the dashboard's charts; the old ones moved down
+    assert (
+        tall == 4 and min(dc["row"] for dc in others) >= 4
+    )  # as tall as the dashboard's charts; the old ones moved down
     from app.changes.layout import overlaps
-    assert not any(overlaps(a, b) for i, a in enumerate(cards) for b in cards[i + 1:])
+
+    assert not any(overlaps(a, b) for i, a in enumerate(cards) for b in cards[i + 1 :])
 
 
 def test_a_new_dashboard_with_tabs_and_a_filter_on_all_of_it(svc, store, mb, alice):
@@ -1098,7 +1067,10 @@ def test_a_filter_reaches_charts_on_linked_tables_and_names_the_rest(monkeypatch
     state = {"id": 11, "table_id": 1, "name": "state", "base_type": "type/Text", "kind": "text"}
     yes, no = d.linkable(dash, state, why=True)
     assert yes == ["Customers", "Orders", "Joined"]
-    assert no == ["Sellers (its data has no link to the column's table)", "Top SQL (a SQL chart without a {{state}} variable)"]
+    assert no == [
+        "Sellers (its data has no link to the column's table)",
+        "Top SQL (a SQL chart without a {{state}} variable)",
+    ]
     via = d.link_target(dash["dashcards"][1]["card"], state, {})
     assert via[1][2]["source-field"] == 21
     assert d.link_target(dash["dashcards"][3]["card"], state)[1][2]["join-alias"] == "Customers"
@@ -1173,7 +1145,9 @@ def test_a_chart_the_user_said_yes_to_is_not_a_stand_in_for_a_refused_measure(sv
     Breakdown" (also suggested) was blocked as if it replaced revenue."""
     shop.rights = {1: {"view-data": "unrestricted", "create-queries": "query-builder"}}
     store.add_message(alice, 4, "user", "suggest a few more charts")
-    store.add_message(alice, 4, "assistant", "1. Revenue by category\n2. Orders by payment mode\nShall I build any of these?")
+    store.add_message(
+        alice, 4, "assistant", "1. Revenue by category\n2. Orders by payment mode\nShall I build any of these?"
+    )
     joined = {"metric": "sum", "column": "unit_price", "group_by": ["products.category"],
               "joins": [{"table": "products", "left": "product_id", "right": "id"}]}  # fmt: skip
     res, model = run_agent(svc, store, alice, 4, [
@@ -1189,9 +1163,10 @@ def test_a_chart_the_user_said_yes_to_is_not_a_stand_in_for_a_refused_measure(sv
 
 def test_query_parts_written_beside_the_query_are_moved_into_it(svc, mb, alice):
     """Live (BUG-62 run): "joins" and "limit" next to "query" made the call fail as bad arguments."""
-    out = tools.run_tool(svc.context(alice, [4]), "propose_new_chart", {"dashboard_id": 4, "title": "Top 3 cities by revenue", "display": "bar",
-                   "table": "orders", "query": {"metric": "sum", "column": "amount", "group_by": [{"column": "city"}]},
-                   "limit": 3, "sort": {"by": "metric", "direction": "desc"}})  # fmt: skip
+    args = {"dashboard_id": 4, "title": "Top 3 cities by revenue", "display": "bar", "table": "orders",
+            "query": {"metric": "sum", "column": "amount", "group_by": [{"column": "city"}]},
+            "limit": 3, "sort": {"by": "metric", "direction": "desc"}}  # fmt: skip
+    out = tools.run_tool(svc.context(alice, [4]), "propose_new_chart", args)
     assert "error" not in out, out
     assert tools.build.lift_query_keys({"query": {"limit": 5}, "limit": 3})["query"]["limit"] == 5  # inside wins
     assert tools.build.lift_query_keys({"title": "x", "query": {}}) == {"title": "x", "query": {}}
@@ -1242,7 +1217,9 @@ def test_an_offer_gets_the_same_checks_as_building_it(svc, store, shop, alice):
     Product Category" was a sum of quantity alone."""
     ctx = svc.context(alice, [4])
     ctx.said = "any ideas for charts using quantity times unit price by product category?"
-    half = dict(CALC, title="Sales Value by Product Category", query=dict(CALC["query"], formula=None, column="quantity"))
+    half = dict(
+        CALC, title="Sales Value by Product Category", query=dict(CALC["query"], formula=None, column="quantity")
+    )
     out = tools.run_tool(ctx, "offer_charts", {"dashboard_id": 4, "charts": [half, CALC]})
     assert out["can_build"] == ["Item value by category"] and out["cannot_build"][0]["title"].startswith("Sales Value")
 
@@ -1260,8 +1237,8 @@ def test_a_tab_plan_is_shown_as_written_and_a_yes_builds_those_tabs(svc, store, 
     assert not any(s["tool"] == "check_offer" for s in res["steps"]) and res["usage"]["model_calls"] == 1
     store.add_message(alice, 4, "assistant", res["reply"])
     res, _ = run_agent(svc, store, alice, 4, [
-        Turn(calls=[{"name": "propose_add_tab", "args": {"name": "Averages", "chart_ids": [50],
-                                                          "first_tab_name": "Revenue"}}]), Turn(text="ok"),
+        Turn(calls=[{"name": "propose_add_tab",
+                     "args": {"name": "Averages", "chart_ids": [50], "first_tab_name": "Revenue"}}]), Turn(text="ok"),
     ], "yes please")  # fmt: skip
     assert public(res["proposal"])["new"].startswith("Tabs: Revenue (the other charts), Averages (with Avg by city")
 
@@ -1297,18 +1274,23 @@ def test_new_tabs_that_take_every_chart_leave_no_empty_first_tab(svc, store, mb,
     store.add_message(alice, 4, "user", "Suggest how to group these charts into 3 tabs")
     store.add_message(alice, 4, "assistant", "1. **Totals**: Revenue\n2. **Plain**: Revenue (no variable)\n"
                       "3. **Avgs**: Avg by city\n\nShall I create these 3 tabs and move the charts onto them?")  # fmt: skip
-    calls = [{"name": "propose_add_tab", "args": {"name": n, "chart_ids": [c], "first_tab_name": "Overview"}}
-             for n, c in (("Avgs", 50), ("Totals", 41), ("Plain", 42))]  # live: the default named, never said; and
+    calls = [
+        {"name": "propose_add_tab", "args": {"name": n, "chart_ids": [c], "first_tab_name": "Overview"}}
+        for n, c in (("Avgs", 50), ("Totals", 41), ("Plain", 42))
+    ]  # live: the default named, never said; and
     # the calls in another order than the plan
     res, _ = run_agent(svc, store, alice, 4, [Turn(calls=calls), Turn(text="ok")], "yes please")
     p = res["proposal"]
-    assert "Overview" not in p["new"] and p["new"].startswith("New tab: \"No tabs\" -> \"Tabs: Totals (the other charts)")
+    assert "Overview" not in p["new"] and p["new"].startswith('New tab: "No tabs" -> "Tabs: Totals (the other charts)')
     svc.approve(alice, p["id"])
     tabs = {t["id"]: t["name"] for t in mb.dashboards[4]["tabs"]}
-    assert [t["name"] for t in sorted(mb.dashboards[4]["tabs"], key=lambda t: t["position"])] == ["Totals", "Plain", "Avgs"]
+    assert [t["name"] for t in sorted(mb.dashboards[4]["tabs"], key=lambda t: t["position"])] == [
+        "Totals",
+        "Plain",
+        "Avgs",
+    ]
     on = {dc["card_id"]: tabs[dc["dashboard_tab_id"]] for dc in mb.dashboards[4]["dashcards"]}
     assert on == {41: "Totals", 42: "Plain", 50: "Avgs"}
-
 
 
 def test_the_apps_own_notes_are_not_what_a_yes_agrees_to(svc, store, mb, alice):
@@ -1325,7 +1307,6 @@ def test_the_apps_own_notes_are_not_what_a_yes_agrees_to(svc, store, mb, alice):
     assert res["proposal"]["edit"].get("keep") is None
 
 
-
 def test_a_yes_to_a_tab_plan_keeps_the_plans_order_whichever_group_the_model_left_in_place(svc, store, mb, alice):
     """Live (282): the model kept the plan's second group where it was (first_tab_name = its name): that tab came first."""
     store.add_message(alice, 4, "user", "Suggest how to group these charts into 3 tabs")
@@ -1339,8 +1320,10 @@ def test_a_yes_to_a_tab_plan_keeps_the_plans_order_whichever_group_the_model_lef
     assert [t["name"] for t in tabs] == ["Totals", "Plain", "Avgs"]
     name = {t["id"]: t["name"] for t in tabs}
     assert {dc["card_id"]: name[dc["dashboard_tab_id"]] for dc in mb.dashboards[4]["dashcards"]} == {
-        41: "Totals", 42: "Plain", 50: "Avgs"}
-
+        41: "Totals",
+        42: "Plain",
+        50: "Avgs",
+    }
 
 
 @pytest.mark.parametrize("ending", ["Shall I build it? You can also tell me what to change.",
@@ -1373,7 +1356,10 @@ def test_the_plus_button_makes_an_empty_dashboard_with_empty_tabs(svc, store, mb
     svc.undo(alice, p["id"])
     assert did not in mb.dashboards and set(mb.cards) == {41, 42, 50}
     q = svc.propose_empty_dashboard(alice, 4, "Plain", [])
-    assert mb.dashboards[q["new_dashboard_id"]].get("tabs") in (None, []) and public(q)["new"] == 'An empty dashboard "Plain"'
+    assert (
+        mb.dashboards[q["new_dashboard_id"]].get("tabs") in (None, [])
+        and public(q)["new"] == 'An empty dashboard "Plain"'
+    )
 
 
 @pytest.mark.parametrize("name, tabs, words", [

@@ -345,12 +345,14 @@ def test_a_size_the_user_asks_for_is_kept(svc, store, mb, alice):
 def test_exact_sizes_half_width_and_twice_as_tall():
     """BUG-40: "both half width" made each a third (8 of 24); "twice as tall" made 6 rows 8."""
     from app.changes.layout import apply_layout
+
     cards = [{"id": 1, "card_id": 11, "row": 0, "col": 0, "size_x": 8, "size_y": 6},
              {"id": 2, "card_id": 12, "row": 0, "col": 8, "size_x": 8, "size_y": 6}]  # fmt: skip
     out = apply_layout(cards, 1, "set_size", {"size_x": 12})
     out = apply_layout(out, 2, "set_size", {"size_x": 12})
     assert [(c["col"], c["size_x"]) for c in out] in ([(0, 12), (8, 12)], [(0, 12), (12, 12)]) or all(
-        c["size_x"] == 12 for c in out)
+        c["size_x"] == 12 for c in out
+    )
     out = apply_layout(cards, 1, "set_size", {"size_y": 12})
     assert out[0]["size_y"] == 12
 
@@ -358,6 +360,7 @@ def test_exact_sizes_half_width_and_twice_as_tall():
 def test_several_charts_to_the_top_side_by_side_in_order():
     """BUG-17: both number charts were set to column 1, row 1 (one under the other); now one row, in order."""
     from app.changes.layout import apply_layout, overlaps
+
     cards = [{"id": 1, "card_id": 11, "row": 0, "col": 0, "size_x": 12, "size_y": 6},
              {"id": 2, "card_id": 12, "row": 0, "col": 12, "size_x": 12, "size_y": 6},
              {"id": 3, "card_id": 13, "row": 6, "col": 0, "size_x": 12, "size_y": 4},
@@ -370,18 +373,33 @@ def test_several_charts_to_the_top_side_by_side_in_order():
 
 def test_charts_named_in_the_order_said():
     from app.ai.tools.layout import charts_named
-    dash = {"dashcards": [{"card": {"id": i, "name": n}} for i, n in (
-        (1, "Count by City"), (2, "Customers by Segment"), (3, "Customers by City"), (4, "Customers by Signup Date"))]}
+
+    dash = {
+        "dashcards": [
+            {"card": {"id": i, "name": n}}
+            for i, n in (
+                (1, "Count by City"),
+                (2, "Customers by Segment"),
+                (3, "Customers by City"),
+                (4, "Customers by Signup Date"),
+            )
+        ]
+    }
     assert charts_named(dash, "move Customers by Segment and Count by City to the top") == [
-        (2, "Customers by Segment"), (1, "Count by City")]
+        (2, "Customers by Segment"),
+        (1, "Count by City"),
+    ]
     assert [c for c, _ in charts_named(dash, "the signup chart and the segment chart to the top")] == [4, 2]
 
 
 def test_two_charts_asked_at_the_top_must_move_together(svc, mb, alice):
     """BUG-17 live: "move X and Y to the top, side by side" moved only X."""
     from app.ai import tools
+
     ctx = svc.context(alice, [4])
-    names = {(dc.get("card") or {}).get("name"): (dc.get("card") or {}).get("id") for dc in ctx.dashboard(4)["dashcards"]}
+    names = {
+        (dc.get("card") or {}).get("name"): (dc.get("card") or {}).get("id") for dc in ctx.dashboard(4)["dashcards"]
+    }
     a, b = [n for n in names if n][-2:]
     ctx.said = f"move {a} and {b} to the top, side by side"
     err = tools.run_tool(ctx, "propose_layout", {"chart_id": names[a], "action": "move_to_top"})
@@ -404,12 +422,12 @@ def test_moving_two_charts_to_the_top_previews_and_applies(svc, mb, alice):
 def test_full_width_charts_moved_to_the_top_together_share_the_row():
     """BUG-17 live: two full-width charts "side by side" at the top would still sit one under the other."""
     from app.changes.layout import apply_layout
+
     cards = [{"id": i, "card_id": 10 + i, "row": 6 * i, "col": 0, "size_x": 24, "size_y": 6} for i in range(1, 4)]
     out = {c["id"]: c for c in apply_layout(cards, 3, "move_to_top", None, [2])}
     assert (out[3]["row"], out[3]["col"], out[3]["size_x"]) == (0, 0, 12)
     assert (out[2]["row"], out[2]["col"], out[2]["size_x"]) == (0, 12, 12)
     assert out[1]["row"] >= 6 and out[1]["size_x"] == 24
-
 
 
 # ---------------------------------------------------------------- beside a chart / into row N (live, 18 Dec)
@@ -501,7 +519,9 @@ def test_number_tiles_named_as_a_group_are_moved_not_the_whole_layout(svc, store
     # live (fix re-test): moved one tile at a time, each push moved the others out of the row
     for script in ([call("propose_layout", chart_id=43, action="move_to_top")],
                    [call("propose_layout", chart_id=40, action="place_beside", beside=43)]):  # fmt: skip
-        res, model = run_agent(svc, store, alice, 4, [*script, Turn(text="ok")], "Move the number tiles to the top, all in one row")
+        res, model = run_agent(
+            svc, store, alice, 4, [*script, Turn(text="ok")], "Move the number tiles to the top, all in one row"
+        )
         err = model.results[0][0]["response"]["error"]
         assert "ONE call" in err and "together_with" in err and not res.get("proposal")
 

@@ -231,8 +231,10 @@ def test_a_refusal_reaches_people_without_the_words_for_the_ai():
     from app.main import on_service_error
     from app.services.service import ServiceError
 
-    text = ("Metabase does not let this user write SQL on Sales, so no SQL can be written or changed there. "
-            "A Metabase admin can give access. Say so plainly. Charts built without SQL (propose_new_chart) still work.")
+    text = (
+        "Metabase does not let this user write SQL on Sales, so no SQL can be written or changed there. "
+        "A Metabase admin can give access. Say so plainly. Charts built without SQL (propose_new_chart) still work."
+    )
     out = asyncio.run(on_service_error(None, ServiceError(400, text))).body.decode()
     assert "admin can give access" in out and "propose_" not in out and "Say so" not in out
 

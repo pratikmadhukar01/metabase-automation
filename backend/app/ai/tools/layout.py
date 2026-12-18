@@ -24,7 +24,6 @@ from app.changes.layout import (
 from app.core.types import JsonDict, ToolResult
 from app.integrations.shapes import dashcard_for_chart
 
-
 _GENERIC_WORDS = {"the", "and", "by", "of", "for", "per", "chart", "charts", "count", "total", "number"}
 
 
@@ -35,10 +34,10 @@ def _words(text: Any) -> list[str]:
 def charts_named(dash: JsonDict, said: str) -> list[tuple[int, str]]:
     """(chart id, name) of the charts the user's words name, in the order they are named: by full name, or by a
     word only that chart's name has ("the signup chart")."""
-    charts = [((dc.get("card") or {}).get("id"), str((dc.get("card") or {}).get("name") or ""))
+    charts = [(int((dc.get("card") or {})["id"]), str((dc.get("card") or {}).get("name") or ""))
               for dc in dash.get("dashcards", []) if (dc.get("card") or {}).get("id")]  # fmt: skip
     low, said_words = said.lower(), _words(said)
-    found = []
+    found: list[tuple[int, int, str]] = []
     for cid, name in charts:
         others = {w for c, n in charts if c != cid for w in _words(n)}
         own = [w for w in _words(name) if w not in others]
@@ -104,7 +103,7 @@ def placement_asked(dash: JsonDict, said: str, chart_id: int) -> tuple[str, Any]
     said = said or ""
     hit = _BESIDE.search(said)
     if hit:
-        after = [c for c, _ in charts_named(dash, said[hit.end():]) if c != chart_id]
+        after = [c for c, _ in charts_named(dash, said[hit.end() :]) if c != chart_id]
         if after:
             return "place_beside", after[0]
     row = _ROW_N.search(said)
@@ -160,7 +159,6 @@ def propose_layout(
     if action == "move_to_top" and ctx.said:
         named = charts_named(dash, ctx.said)
         if len(named) >= 2 and chart_id in [c for c, _ in named]:
-            want = [c for c, _ in named if c != chart_id]
             got = [int(c) for c in together_with or [] if str(c).isdigit()]
             if chart_id != named[0][0] or got != [c for c, _ in named[1:]]:  # BUG-17: "X and Y to the top" moved
                 # only X, or put Y first
@@ -170,8 +168,8 @@ def propose_layout(
                                  f"{[c for c, _ in named[1:]]} (side by side, in the order asked)."}  # fmt: skip
     group = kind_group(ctx, dashboard_id, dash, dc, action)
     if group:
-        got = {int(c) for c in together_with or [] if str(c).isdigit()} | {chart_id}
-        if action != "move_to_top" or got != {c for c, _ in group}:  # live (fix re-test): the 3 number tiles moved
+        moved = {int(c) for c in together_with or [] if str(c).isdigit()} | {chart_id}
+        if action != "move_to_top" or moved != {c for c, _ in group}:  # live (fix re-test): the 3 number tiles moved
             names_ = ", ".join(f"{n} ({c})" for c, n in group)  # one at a time pushed each other out of the row
             return {"error": f"The user asked to move all these charts together: {names_}. Move them in ONE call: "
                              f"propose_layout move_to_top, chart_id {group[0][0]} with together_with "
@@ -332,18 +330,29 @@ DECLARATIONS = [  # what Gemini is told about these tools
             "properties": {
                 "chart_id": {"type": "integer"},
                 "action": {"type": "string", "enum": list(LAYOUT_ACTIONS)},
-                "width": {"type": "string", "description": "For an exact width (action set_size, or with "
-                          "move_to_top): full, half, third, two_thirds, quarter, three_quarters, or columns (of "
-                          f"{GRID}). \"Both half width\" = half for each."},
+                "width": {
+                    "type": "string",
+                    "description": "For an exact width (action set_size, or with "
+                    "move_to_top): full, half, third, two_thirds, quarter, three_quarters, or columns (of "
+                    f'{GRID}). "Both half width" = half for each.',
+                },
                 "height": {"type": "integer", "description": "Exact height in rows (set_size)."},
-                "times": {"type": "number", "description": "Height as a multiple of the current one: twice as "
-                          "tall = 2, half as tall = 0.5 (set_size)."},
-                "beside": {"type": "integer", "description": "place_beside: the chart id to put it next to (that "
-                           "chart stays where it is)."},
+                "times": {
+                    "type": "number",
+                    "description": "Height as a multiple of the current one: twice as "
+                    "tall = 2, half as tall = 0.5 (set_size).",
+                },
+                "beside": {
+                    "type": "integer",
+                    "description": "place_beside: the chart id to put it next to (that " "chart stays where it is).",
+                },
                 "row": {"type": "integer", "description": "move_to_row: 1 = first row of charts, 2 = second ..."},
-                "together_with": {"type": "array", "items": {"type": "integer"},
-                                  "description": "move_to_top only: more chart ids that go to the top with this "
-                                  "one, side by side in this order (one call, never one per chart)."},
+                "together_with": {
+                    "type": "array",
+                    "items": {"type": "integer"},
+                    "description": "move_to_top only: more chart ids that go to the top with this "
+                    "one, side by side in this order (one call, never one per chart).",
+                },
             },
             "required": ["chart_id", "action"],
         },

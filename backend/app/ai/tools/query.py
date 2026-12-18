@@ -7,14 +7,20 @@ import uuid
 
 from app.ai.tools import tables as _tables
 from app.ai.tools.build import (
-    chart_period_error, dropped_part, every_measure_sum, missing_measure, query_fields, top_n_flip, unasked_formula,
+    chart_period_error,
+    dropped_part,
+    every_measure_sum,
+    missing_measure,
+    query_fields,
+    top_n_flip,
+    unasked_formula,
     unpicked_condition,
 )
 from app.ai.tools.context import Context, asks_bar_stack, mentioned
+from app.ai.tools.values import match_values
 from app.changes import query as query_changes
 from app.changes.query import table_fields
 from app.core.types import JsonDict, ToolResult
-from app.ai.tools.values import match_values
 from app.integrations import mbql
 from app.integrations import metabase as m
 from app.integrations.shapes import database_of, native_sql
@@ -134,7 +140,7 @@ def stack_split_error(said: str, old: JsonDict, new: JsonDict) -> str | None:
     QA T155: "stacked by status" on a chart already by status became "count by month and status"."""
     og = [g["column"] for g in old.get("group_by") or []]
     ng = [g["column"] for g in new.get("group_by") or []]
-    added = ng[len(og):]
+    added = ng[len(og) :]
     rest = ("metric", "column", "filters", "sort", "limit", "more")
 
     def link(j: JsonDict) -> tuple:
@@ -167,13 +173,20 @@ _QUERY_SCHEMA = {
     "properties": {
         "metric": {"type": "string", "enum": list(mbql.METRICS), "description": "rows = no summary, list the rows."},
         "column": {"type": "string", "description": "Column the metric uses (not for count or rows)."},
-        "formula": {"type": "string", "description": "Instead of column, a calculation of number columns: "
-                    "+ - * / and brackets, e.g. \"quantity * unit_price\" (revenue when only a unit price is stored) "
-                    "or \"price + freight_value\". With sum, avg, min or max. No SQL needed."},
-        "label": {"type": "string", "description": "Name shown for a formula measure, e.g. \"Revenue\"."},
+        "formula": {
+            "type": "string",
+            "description": "Instead of column, a calculation of number columns: "
+            '+ - * / and brackets, e.g. "quantity * unit_price" (revenue when only a unit price is stored) '
+            'or "price + freight_value". With sum, avg, min or max. No SQL needed.',
+        },
+        "label": {"type": "string", "description": 'Name shown for a formula measure, e.g. "Revenue".'},
         "group_by": {
             "type": "array",
-            "description": "0 to 2 columns. unit only for date columns: hour, day, week, month, quarter, year; or a part of the date, all of one kind together: day-of-week (weekday), hour-of-day, month-of-year, day-of-month, week-of-year, quarter-of-year.",
+            "description": (
+                "0 to 2 columns. unit only for date columns: hour, day, week, month, quarter, year; or a part of the "
+                "date, all of one kind together: day-of-week (weekday), hour-of-day, month-of-year, day-of-month, "
+                "week-of-year, quarter-of-year."
+            ),
             "items": {
                 "type": "object",
                 "properties": {"column": {"type": "string"}, "unit": {"type": "string"}},
@@ -203,7 +216,7 @@ _QUERY_SCHEMA = {
         "more": {
             "type": "array",
             "description": "More measures in the SAME chart, when the user asks for two or three in one chart "
-            "(\"orders and revenue per month\"): [{metric, column, as}]. The first measure is metric/column above. "
+            '("orders and revenue per month"): [{metric, column, as}]. The first measure is metric/column above. '
             "as = bar, line or area: with display 'combo' each measure is drawn that way (orders as bars, revenue "
             "as a line). Never drop a measure the user asked for, and never title a chart with one it does not build.",
             "items": {
@@ -213,10 +226,17 @@ _QUERY_SCHEMA = {
                 "required": ["metric"],
             },
         },
-        "as": {"type": "string", "description": "With display 'combo': how the first measure is drawn (bar/line/area)."},
+        "as": {
+            "type": "string",
+            "description": "With display 'combo': how the first measure is drawn (bar/line/area).",
+        },
         "limit": {"type": "integer", "description": "Show only this many rows (for example 5 for a top 5)."},
-        "then_sort": {"type": "string", "enum": ["asc", "desc"], "description": "With sort by the metric and a "
-                      "limit: keep that top N and show it in this order (a top 10 shown lowest first)."},
+        "then_sort": {
+            "type": "string",
+            "enum": ["asc", "desc"],
+            "description": "With sort by the metric and a "
+            "limit: keep that top N and show it in this order (a top 10 shown lowest first).",
+        },
         "joins": {
             "type": "array",
             "description": "Other tables to bring in (left join, at most 3), e.g. the customer's name for "

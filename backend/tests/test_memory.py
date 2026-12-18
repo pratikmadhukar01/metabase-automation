@@ -219,7 +219,10 @@ def test_preferences_list_and_who_may_remove(svc, store, mb, alice, viewer):
     seen = svc.preferences(viewer, 4)
     assert seen["dashboard"] == [{"id": rule["id"], "text": "3 charts per row", "how": "said by alice@example.test",
                                   "active": True, "can_remove": False}]  # fmt: skip
-    assert [(r["text"], r["active"]) for r in seen["mine"]] == [("bar charts in red", True), ("charts 8 rows tall", False)]
+    assert [(r["text"], r["active"]) for r in seen["mine"]] == [
+        ("bar charts in red", True),
+        ("charts 8 rows tall", False),
+    ]
     assert "seen once" in seen["mine"][1]["how"]
     expect(403, svc.forget_preference, viewer, 4, rule["id"])  # a viewer cannot remove the dashboard's rule
     expect(404, svc.forget_preference, alice, 4, seen["mine"][0]["id"])  # nor anyone another user's habit
@@ -231,7 +234,6 @@ def test_learning_never_breaks_an_approve(svc, store, mb, alice, monkeypatch):
     monkeypatch.setattr(memory, "learn", lambda *a: 1 / 0)
     p = arrange(svc, alice, 4, 2)
     assert svc.approve(alice, p["id"])["status"] == "applied"
-
 
 
 def test_a_new_chart_goes_to_the_top_only_when_asked(svc, store, mb, alice):

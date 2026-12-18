@@ -21,12 +21,12 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware.sessions import SessionMiddleware
 
 from app.ai import agent
+from app.ai.plain import for_user
 from app.core import config, tracing
 from app.core.logs import request_id, setup_logging
 from app.core.types import JsonDict
 from app.db.store import Store
 from app.integrations import metabase as m
-from app.ai.plain import for_user
 from app.services.service import ConfirmFirst, Service, ServiceError, public
 
 setup_logging()

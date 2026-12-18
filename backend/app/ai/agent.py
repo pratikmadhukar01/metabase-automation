@@ -14,16 +14,14 @@ no provider and is tested with a fake model.
 import inspect
 import logging
 import re
-
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Any, Protocol
 
-from app.ai import contexts, llm, tools
-from app.ai import plain
+from app.ai import contexts, llm, plain, tools
+from app.ai.llm import ModelBusy, ModelQuota, ModelTimeout, ModelUnavailable, classify  # noqa: F401  (used by others)
 from app.ai.plain import FOR_THE_MODEL
 from app.ai.tools import tables
-from app.ai.llm import ModelBusy, ModelQuota, ModelTimeout, ModelUnavailable, classify  # noqa: F401  (used by others)
 from app.ai.tools.context import agrees, asks_bar_stack, mentioned, words
 from app.core import pricing, tracing
 from app.core.types import JsonDict
@@ -71,9 +69,11 @@ def scrub_reply(text: str | None, charts: list[JsonDict]) -> str:
 
 
 # a reply that says a change is ready or done: only true when a proposal was made (our code writes that message)
-_DONE = (r"(changed|updated|added|applied|set up|made|created|built|included|generated|designed|combined|swapped|"
-         r"replaced|inserted|coloured|colored|moved|renamed|removed|deleted|resized|sorted|filtered|fixed|put|proposed|"
-         r"drafted|put together|assembled|configured|arranged|laid out|organi[sz]ed|prepped)")
+_DONE = (
+    r"(changed|updated|added|applied|set up|made|created|built|included|generated|designed|combined|swapped|"
+    r"replaced|inserted|coloured|colored|moved|renamed|removed|deleted|resized|sorted|filtered|fixed|put|proposed|"
+    r"drafted|put together|assembled|configured|arranged|laid out|organi[sz]ed|prepped)"
+)
 CHECK_DATA_NOTE = (
     "NOTE FROM THE APP (not the user): your answer says some data is not available. Check it first with check_data "
     "(the raw data needed, in plain words), then answer: build or offer the chart when it is there; when it is not, "
@@ -81,12 +81,13 @@ CHECK_DATA_NOTE = (
 )
 HISTORY_ECHO = re.compile(r"^\s*\[proposed:", re.I)
 ECHO_NOTE = (
-    "NOTE FROM THE APP (not the user): you answered with a \"[proposed: ...]\" line. Those lines in the chat history are "
+    'NOTE FROM THE APP (not the user): you answered with a "[proposed: ...]" line. Those lines in the chat history are '
     "the app's record of EARLIER previews; writing one makes nothing. Do what the user's latest message asks: call "
     "the propose tool for it now, or ask one short question if it is unclear."
 )
 _CLAIMS_CHANGE = re.compile(
-    r"(^\s*\[proposed:|\bI(?:'ve|’ve| have) prepared\b|\bprepared (a|an|the|your)\b|\b(look at|check|see|review|open) the preview\b|"
+    r"(^\s*\[proposed:|\bI(?:'ve|’ve| have) prepared\b|\bprepared (a|an|the|your)\b|"
+    r"\b(look at|check|see|review|open) the preview\b|"
     r"\bthe preview (is|shows|has)\b|preview (is )?ready|approve or reject|compare before and after|"
     # v3 live: "I've built the new dashboard ... I've included an order count instead" when nothing was prepared
     rf"\bI(?:'ve|’ve| have)?(?: (?:just|now|already|also|gone ahead and))? {_DONE}\b|"
@@ -97,19 +98,26 @@ _CLAIMS_CHANGE = re.compile(
 
 _SQL_WORDS = re.compile(
     r"\b(CASE\s+WHEN|SELECT\s+\S+.*?\bFROM|GROUP\s+BY|ORDER\s+BY|LEFT\s+JOIN|INNER\s+JOIN|DATEDIFF|DATE_PART|"
-    r"COALESCE|EXTRACT\s*\(|INTERVAL\s+'|WHERE\s+\w+\s*[=<>])", re.S
+    r"COALESCE|EXTRACT\s*\(|INTERVAL\s+'|WHERE\s+\w+\s*[=<>])",
+    re.S,
 )
 PLAIN_NOTE = (
     "NOTE FROM THE APP (not the user): your answer uses technical words (SQL, the query builder, joins, schemas, or "
     "table and column code names). The user is a business reader who knows none of that: answer again in plain "
     "business words. Never say how a chart is made: just say what it shows and offer it (or build it). Name data the "
-    "way a person would (\"order date\", not order_purchase_timestamp)."
+    'way a person would ("order date", not order_purchase_timestamp).'
 )
-_TECH_WORDS = re.compile(r"\b(SQL|query[- ]builder|MBQL|native query|schema|joins?|joined|joining)\b|`[^`\n]+`"
-                         r"|\b[a-z][a-z0-9]*_[a-z0-9_]+\b", re.I)
+_TECH_WORDS = re.compile(
+    r"\b(SQL|query[- ]builder|MBQL|native query|schema|joins?|joined|joining)\b|`[^`\n]+`"
+    r"|\b[a-z][a-z0-9]*_[a-z0-9_]+\b",
+    re.I,
+)
 _YES_FIRST = re.compile(r"^\s*(yes|yep|yeah|absolutely|sure|of course|definitely|certainly)\b[^.!?\n]*[.!?]\s*", re.I)
-_CANNOT = re.compile(r"\b(cannot|can't|can not|can’t|not possible|isn't possible|is not possible|unable to|"
-                     r"not able to|no way to|doesn't support|does not support)\b", re.I)
+_CANNOT = re.compile(
+    r"\b(cannot|can't|can not|can’t|not possible|isn't possible|is not possible|unable to|"
+    r"not able to|no way to|doesn't support|does not support)\b",
+    re.I,
+)
 
 
 def technical(said: str) -> bool:
@@ -127,8 +135,8 @@ def sql_jargon(reply: str, said: str) -> bool:
 def no_false_yes(text: str) -> str:
     """BUG-26: "Yes, I can!" and then why it cannot: the opening yes goes, the honest rest stays."""
     head = _YES_FIRST.match(text or "")
-    if head and _CANNOT.search(text[head.end():]) and not _CANNOT.search(head.group(0)):
-        rest = text[head.end():].lstrip()
+    if head and _CANNOT.search(text[head.end() :]) and not _CANNOT.search(head.group(0)):
+        rest = text[head.end() :].lstrip()
         return rest[:1].upper() + rest[1:] if rest else text
     return text
 
@@ -156,9 +164,10 @@ def without_app_notes(reply: str) -> str:
     """The assistant's reply without the lines the app added to it: what a "yes" agrees to is the reply itself (live:
     the "also" in the suggestions note read as "keep the charts on both tabs")."""
     return _APP_NOTES.sub("", reply or "").strip()
+
+
 _BUILD_TOO = re.compile(
-    r"^\s*(please\s+|yes\W+|ok\W+)?(add|build|create|make|put|draw)\b|"
-    r"\b(and|then)\s+(add|build|create|make)\b",
+    r"^\s*(please\s+|yes\W+|ok\W+)?(add|build|create|make|put|draw)\b|" r"\b(and|then)\s+(add|build|create|make)\b",
     re.I,
 )
 
@@ -193,8 +202,10 @@ def last_reply_in_full(service: Any, user_id: int, dashboard_id: int) -> str:
 
 
 _SQL_OFFER = re.compile(r"[^.!?\n]*\bSQL\b[^.!?\n]*\?", re.I)
-NO_SQL_HERE = ("This chart needs a calculation your data access does not allow here, so it cannot be built. Your "
-               "admin can allow it.")
+NO_SQL_HERE = (
+    "This chart needs a calculation your data access does not allow here, so it cannot be built. Your "
+    "admin can allow it."
+)
 
 
 def offers_sql(text: str) -> bool:
@@ -206,7 +217,6 @@ def can_make_sql(ctx: Any, dashboard_id: int) -> bool:
     from app.ai.tools.build import sql_home
 
     return sql_home(ctx, dashboard_id) is not None
-
 
 
 def without_sql_offer(text: str) -> str:
@@ -254,12 +264,18 @@ _FOR_THE_MODEL = FOR_THE_MODEL  # one list of what marks a sentence written for 
 def stopped_reason(steps: list[JsonDict]) -> str | None:
     """The last refusal of this turn, in words a user can read: the chart question, else its first sentence when that
     sentence is about the dashboard (not an instruction written for the model)."""
-    errors = [str(st["error"]) for st in steps if st.get("error") and (st.get("tool") in PROPOSERS or st["tool"] == "preview")]
+    errors = [
+        str(st["error"]) for st in steps if st.get("error") and (st.get("tool") in PROPOSERS or st["tool"] == "preview")
+    ]
     for err in reversed(errors):
         which = _WHICH_CHART.search(err)
         if which:
             names = which.group(1).split(", ")
-            return "Which chart do you mean: " + (", ".join(names[:-1]) + " or " + names[-1] if len(names) > 1 else names[0]) + "?"
+            return (
+                "Which chart do you mean: "
+                + (", ".join(names[:-1]) + " or " + names[-1] if len(names) > 1 else names[0])
+                + "?"
+            )
     if not errors:
         return None
     first = re.sub(r'^"[^"]{1,80}":\s*', "", errors[-1]).split(". ")[0].strip().rstrip(".")
@@ -398,9 +414,10 @@ def in_plan(title: str, plan: list[str], said: str) -> bool:
     mine = _words(title)
     if not mine:
         return True
-    return (
-        any(mine <= _words(t) or _words(t) <= mine or _all_of(title, t) for t in plan if _words(t))
-        or mine <= _words(said)
+    return any(
+        mine <= _words(t) or _words(t) <= mine or _all_of(title, t) for t in plan if _words(t)
+    ) or mine <= _words(
+        said
     )  # "Payment Types Breakdown" is the offered "Top 5 Payment Types"
 
 
@@ -430,11 +447,57 @@ def off_plan(call: str, args: JsonDict, plan: list[str], said: str) -> str | Non
 
 # ---------------------------------------------------------------- the charts a request lists (BUG-18)
 _GENERIC = {"order", "count", "numbe", "total", "avera", "sum", "chart", "value", "amoun", "graph", "breakdown"}
-_LOOKS = {"stack", "bars", "bar", "pie", "donut", "line", "lines", "area", "table", "colou", "color", "side", "top",
-          "full", "width", "wide", "small", "big", "large", "green", "red", "blue", "orang", "purpl", "yello", "label",
-          "legen", "perce", "shown", "show", "displ", "style", "chart", "graph", "visua", "each", "a", "as", "in", "with",
-          # "together in one chart", "combined", "both in the same chart": how to draw it, not another chart (v3 live)
-          "toget", "one", "singl", "same", "combi", "both", "merge", "overl"}
+_LOOKS = {
+    "stack",
+    "bars",
+    "bar",
+    "pie",
+    "donut",
+    "line",
+    "lines",
+    "area",
+    "table",
+    "colou",
+    "color",
+    "side",
+    "top",
+    "full",
+    "width",
+    "wide",
+    "small",
+    "big",
+    "large",
+    "green",
+    "red",
+    "blue",
+    "orang",
+    "purpl",
+    "yello",
+    "label",
+    "legen",
+    "perce",
+    "shown",
+    "show",
+    "displ",
+    "style",
+    "chart",
+    "graph",
+    "visua",
+    "each",
+    "a",
+    "as",
+    "in",
+    "with",
+    # "together in one chart", "combined", "both in the same chart": how to draw it, not another chart (v3 live)
+    "toget",
+    "one",
+    "singl",
+    "same",
+    "combi",
+    "both",
+    "merge",
+    "overl",
+}
 
 
 def _stems(text: str) -> set[str]:
@@ -478,24 +541,36 @@ def undo_target(call: str, args: JsonDict, said: str, recent: str, charts: list[
     if call not in PROPOSERS or "chart_id" not in args or not _UNDO_PART.search(said):
         return None
     parts = approved_parts(recent)
-    for words, mark in _PART_KINDS:  # "undo just the colour change": only the colour parts
-        if words.search(_KEEP.split(said)[0]) and (kind := [p for p in parts if mark in p.lower()]):
+    for asked, mark in _PART_KINDS:  # "undo just the colour change": only the colour parts
+        if asked.search(_KEEP.split(said)[0]) and (kind := [p for p in parts if mark in p.lower()]):
             parts = kind
             break
     names = {c.get("id"): str(c.get("name") or "") for c in charts}
     name = names.get(args["chart_id"]) or names.get(_int(args["chart_id"]))
     touched = {p.split(":", 1)[0].strip().lower() for p in parts} | {  # a renamed chart goes by its new title now
-        t.lower() for p in parts for t in re.findall(r'title "[^"]*" -> "([^"]*)"', p)}
+        t.lower() for p in parts for t in re.findall(r'title "[^"]*" -> "([^"]*)"', p)
+    }
     olds = [t for p in approved_parts(recent) for t in re.findall(r'title "([^"]*)" -> "', p)]
     new = str(args.get("new_value") or "")
-    if (call == "propose_change" and args.get("field") == "name" and olds and new not in olds
-            and new.lower() not in said.lower()):  # "put the old title back" -> an invented "Monthly Orders"
-        return (f'"{new}" is not the old title. The approved renames, old title first: '
-                + "; ".join(p for p in approved_parts(recent) if "title " in p) + ". Use the old title exactly.")
+    if (
+        call == "propose_change"
+        and args.get("field") == "name"
+        and olds
+        and new not in olds
+        and new.lower() not in said.lower()
+    ):  # "put the old title back" -> an invented "Monthly Orders"
+        return (
+            f'"{new}" is not the old title. The approved renames, old title first: '
+            + "; ".join(p for p in approved_parts(recent) if "title " in p)
+            + ". Use the old title exactly."
+        )
     if not parts or not name or name.lower() in touched or name.lower() in said.lower():
         return None
-    return (f'"{name}" was not changed by the approved changes the user means. The parts that can be undone: '
-            + "; ".join(parts[:10]) + ". Propose the reverse of the part they named, on that chart.")
+    return (
+        f'"{name}" was not changed by the approved changes the user means. The parts that can be undone: '
+        + "; ".join(parts[:10])
+        + ". Propose the reverse of the part they named, on that chart."
+    )
 
 
 def _int(x: Any) -> Any:
@@ -517,14 +592,20 @@ def undo_reverse(said: str, recent: str, charts: list[JsonDict]) -> JsonDict | N
         return None
     parts = approved_parts(recent)
     said = _KEEP.split(said)[0]  # "undo only the rename, keep the colour": the colour stays
-    kinds = [kind for words, mark in _PART_KINDS if words.search(said) and (kind := [p for p in parts if mark in p.lower()])]
+    kinds = [
+        kind for words, mark in _PART_KINDS if words.search(said) and (kind := [p for p in parts if mark in p.lower()])
+    ]
     if len(kinds) != 1 or len(kinds[0]) != 1:
         return None
     part = kinds[0][0]
     ids = {str(c.get("name") or "").lower(): c.get("id") for c in charts}
     if m := _TITLE_PART.match(part):
         cid = ids.get(m["new"].lower())
-        return {"name": "propose_change", "args": {"chart_id": cid, "field": "name", "new_value": m["old"]}} if cid else None
+        return (
+            {"name": "propose_change", "args": {"chart_id": cid, "field": "name", "new_value": m["old"]}}
+            if cid
+            else None
+        )
     if m := _COLOUR_PART.match(part):
         renamed = {t["old"].lower(): t["new"].lower() for p in parts if (t := _TITLE_PART.match(p))}
         cid = ids.get(m["chart"].lower()) or ids.get(renamed.get(m["chart"].lower(), ""))  # renamed in the same change
@@ -565,8 +646,12 @@ def request_thread(history: list[tuple[str, str]]) -> str:
     return " ".join(reversed(out))
 
 
-_PLACED = re.compile(r"\s+(?:on|in|under|to)\s+(?:the\s+)?(?:(?:[A-Z][\w&-]*\s*)+(?:tab)?|[\w&-]+(?:\s+[\w&-]+)?\s+tab)$")
-_NOT_A_CHART = re.compile(r"\b(filters?|tabs?|heading|title)\b\s*$|^\s*(a|an|one|two|three|\d+)?\s*\w*\s*filters?\b", re.I)
+_PLACED = re.compile(
+    r"\s+(?:on|in|under|to)\s+(?:the\s+)?(?:(?:[A-Z][\w&-]*\s*)+(?:tab)?|[\w&-]+(?:\s+[\w&-]+)?\s+tab)$"
+)
+_NOT_A_CHART = re.compile(
+    r"\b(filters?|tabs?|heading|title)\b\s*$|^\s*(a|an|one|two|three|\d+)?\s*\w*\s*filters?\b", re.I
+)
 
 
 def listed_items(said: str) -> list[str]:
@@ -600,15 +685,38 @@ def _covers(title: str, item: str) -> bool:
 def matches_item(title: str, items: list[str]) -> bool:
     """A chart title is one of the listed items: it covers at least half of the item's own words (not "orders",
     "count"), and both sides of a comparison ("review score vs late delivery" is not "Review Scores")."""
-    return any(_covers(title, i) and all(_covers(title, side) for side in _VERSUS.split(i) if _stems(side)) for i in items)
+    return any(
+        _covers(title, i) and all(_covers(title, side) for side in _VERSUS.split(i) if _stems(side)) for i in items
+    )
 
 
 # words for the same thing in a request and in a chart's data ("revenue" is a sum of amount; "monthly" a date unit)
 _SAME_THING = [
-    ({"reven", "sales", "sale", "turno", "incom", "earni", "amoun", "price", "value", "payme", "spend", "gmv"}, "$money"),
-    ({"trend", "daily", "weekl", "month", "quart", "year", "yearl", "date", "creat", "time", "times", "timel",
-      "purch", "histo"}, "$time"),
-    ({"avg"}, "avera"), ({"distinct"}, "numbe"),
+    (
+        {"reven", "sales", "sale", "turno", "incom", "earni", "amoun", "price", "value", "payme", "spend", "gmv"},
+        "$money",
+    ),
+    (
+        {
+            "trend",
+            "daily",
+            "weekl",
+            "month",
+            "quart",
+            "year",
+            "yearl",
+            "date",
+            "creat",
+            "time",
+            "times",
+            "timel",
+            "purch",
+            "histo",
+        },
+        "$time",
+    ),
+    ({"avg"}, "avera"),
+    ({"distinct"}, "numbe"),
 ]
 
 
@@ -658,15 +766,22 @@ def off_list(call: str, args: JsonDict, items: list[str]) -> str | None:
 _HELD = r"\b(data|columns?|fields?|information|records?|stor(e|es|ed)|track(s|ed)?|record(s|ed)?)\b"
 _NAMED = r"\b(data|columns?|fields?|information|records?|dates?|tables?)\b"
 _SAYS_NO_DATA = re.compile(  # about the DATA, never what a chart can do ("the builder cannot compare two dates")
-    r"\b(don'?t|do not|doesn'?t|does not|isn'?t|is not|aren'?t|are not|no|not|without|lacks?)\b[^.?!]{0,60}" + _HELD
-    + r"|\b(don'?t|do not|doesn'?t|does not|has no|have no)\s+(have|contain|include|hold)?[^.?!]{0,60}" + _NAMED
-    + r"|\b(can'?t|cannot|can not|unable to)\s+(see|find|access|locate)\b[^.?!]{0,60}" + _NAMED
-    + r"|" + _NAMED + r"\s+(is|are)\s+(not|n't)\s+(available|there|stored|recorded|kept)\b",
+    r"\b(don'?t|do not|doesn'?t|does not|isn'?t|is not|aren'?t|are not|no|not|without|lacks?)\b[^.?!]{0,60}"
+    + _HELD
+    + r"|\b(don'?t|do not|doesn'?t|does not|has no|have no)\s+(have|contain|include|hold)?[^.?!]{0,60}"
+    + _NAMED
+    + r"|\b(can'?t|cannot|can not|unable to)\s+(see|find|access|locate)\b[^.?!]{0,60}"
+    + _NAMED
+    + r"|"
+    + _NAMED
+    + r"\s+(is|are)\s+(not|n't)\s+(available|there|stored|recorded|kept)\b",
     re.I,
 )
 _NOT_ABOUT_DATA = re.compile(  # access rights, and "I can't see the numbers themselves" (no live look-ups)
     r"\b(data\s+)?(access|permissions?|rights)\b|\bthe\s+(actual\s+|live\s+)?(data|numbers|results|figures)\s+"
-    r"(itself|themselves|directly)\b", re.I)
+    r"(itself|themselves|directly)\b",
+    re.I,
+)
 
 
 def says_no_data(text: str) -> bool:
@@ -676,9 +791,9 @@ def says_no_data(text: str) -> bool:
     return bool(_SAYS_NO_DATA.search(_NOT_ABOUT_DATA.sub("", text or "")))
 
 
-
-
-_NEW_DASHBOARD = re.compile(r"\b(new|another|separate|second)\s+dashboard\b|\b(create|make|build)\s+(me\s+)?a\s+dashboard\b", re.I)
+_NEW_DASHBOARD = re.compile(
+    r"\b(new|another|separate|second)\s+dashboard\b|\b(create|make|build)\s+(me\s+)?a\s+dashboard\b", re.I
+)
 STACK_TOOLS = ("propose_chart_format", "propose_query", "propose_new_chart", "propose_new_dashboard")
 _CORRECTION = re.compile(
     r"\b(it|its|those|these|them|they|that|this|the bars|the new (one|chart)|i wanted|i meant|instead|not what i)\b",
@@ -692,8 +807,9 @@ DATA_REWRITES = ("propose_sql", "propose_query")  # they replace what an existin
 # Live: "How many orders were placed each month in 2017?" rewrote and renamed "Revenue by Month".
 _ASKS_RENAME = re.compile(r"\b(re-?name|title|name|call(ed)?|label|heading)\b", re.I)
 _ASKS_NEW = re.compile(r"\b(new|add|create|build|another|extra)\b", re.I)
-_ASKS_INFO = re.compile(r"^\s*(how|what|which|who|when|where|why|is|are|do|does|did|can|could|tell|give|list|show me)\b|\?\s*$",
-                        re.I)
+_ASKS_INFO = re.compile(
+    r"^\s*(how|what|which|who|when|where|why|is|are|do|does|did|can|could|tell|give|list|show me)\b|\?\s*$", re.I
+)
 _CHART_KIND_WORDS = {"bar": "bar", "line": "line", "area": "area", "pie": "pie", "scalar": "number", "table": "table",
                      "row": "bar", "combo": "combo", "funnel": "funnel", "progress": "progress", "gauge": "gauge"}  # fmt: skip
 
@@ -714,7 +830,9 @@ def unasked_chart(ctx: Any, target: Any, said: str, charts: list[JsonDict]) -> s
             or (kind and re.search(rf"\b(the|that|this|those|these|my)\s+{kind}s?\b", said_l))
             or re.search(r"\b(all|every)\b.{0,20}\b(charts?|graphs?)\b", said_l)):  # fmt: skip
         return None
-    if (mentioned(name, said) or _stems(name) & _stems(said)) and not (_ASKS_NEW.search(said) or _ASKS_INFO.search(said)):
+    if (mentioned(name, said) or _stems(name) & _stems(said)) and not (
+        _ASKS_NEW.search(said) or _ASKS_INFO.search(said)
+    ):
         return None  # a word of its name, not in a question or a request for a new chart ("revenue only for 2017")
     last_reply, last_ask = getattr(ctx, "last_reply", "") or "", getattr(ctx, "last_ask", "") or ""
     if (agrees(said) or "?" in last_reply) and (mentioned(name, last_reply) or mentioned(name, last_ask)):
@@ -724,7 +842,7 @@ def unasked_chart(ctx: Any, target: Any, said: str, charts: list[JsonDict]) -> s
         return None  # "make it ...": the chart of the last exchange (not any chart named somewhere before)
     return (
         f'The user did not ask to change "{name}": nothing in their message points to that chart (a shared word such '
-        "as \"month\" is not enough; a question or a request for something new never changes an existing chart). "
+        'as "month" is not enough; a question or a request for something new never changes an existing chart). '
         "Never rewrite or rename a chart they did not ask about, and never build something else in place of what "
         "they asked. Answer with a NEW chart: propose_new_chart, or propose_new_sql_chart when the query builder "
         "cannot do it. If it cannot be built at all, say so plainly and ask."
@@ -754,8 +872,11 @@ def off_intent(ctx: Any, call: str, args: JsonDict, said: str, charts: list[Json
             "be built, say so and ask."
         )
     target = args.get("chart_id")
-    renames = (call == "propose_change" and str(args.get("field") or "").lower() in ("name", "title")
-               and not _ASKS_RENAME.search(said))  # a title change nobody asked for (live: with an unasked rewrite)
+    renames = (
+        call == "propose_change"
+        and str(args.get("field") or "").lower() in ("name", "title")
+        and not _ASKS_RENAME.search(said)
+    )  # a title change nobody asked for (live: with an unasked rewrite)
     if (call in DATA_REWRITES or renames) and target is not None and ctx.said:
         refused = unasked_chart(ctx, target, said, charts)
         if refused:
@@ -805,6 +926,7 @@ _UNKNOWN_COLUMN = re.compile(r"Unknown column '([^']+)'")
 
 def already_prepared(call: str, args: JsonDict, prepared: list[JsonDict]) -> bool:
     """The same tool with the same arguments is already in this preview (the explanation aside)."""
+
     def same(a: JsonDict) -> JsonDict:
         return {k: v for k, v in (a or {}).items() if k not in ("explain", "reason")}
 
@@ -931,9 +1053,10 @@ class Agent:
         # the user's previous message only: the assistant's own replies ("12 of 24 columns wide", "the City filter")
         # must not switch the guards on or off
         ctx.last_ask = next((text for role, text in reversed(built.history[:-1]) if role == "user"), "")
-        ctx.last_reply = without_app_notes(last_reply_in_full(service, user_id, dashboard_id) or next(
-            (text for role, text in reversed(built.history[:-1]) if role == "model"), ""
-        ))  # whole: the history the model gets is cut short in some context versions (a long offer lost its items)
+        ctx.last_reply = without_app_notes(
+            last_reply_in_full(service, user_id, dashboard_id)
+            or next((text for role, text in reversed(built.history[:-1]) if role == "model"), "")
+        )  # whole: the history the model gets is cut short in some context versions (a long offer lost its items)
         recent = contexts.recent_changes(service, user_id, dashboard_id)  # in code for every context version
         ctx.earlier = " ".join(text for _, text in built.history[:-1]) + " " + recent
         ctx.thread = request_thread(built.history[:-1])
@@ -1174,11 +1297,13 @@ class Agent:
                 if call["name"] == "offer_charts" and plan:  # live: "yes, please" got the same offer again
                     unclear = (f"The user said yes to: {'; '.join(plan)}. Build them now with propose_new_chart "
                                "(nothing to offer again).")  # fmt: skip
-                unclear = unclear or off_plan(call["name"], args, plan, message) or off_list(
-                    call["name"], args, listed
-                ) or off_intent(
-                    ctx, call["name"], args, message, charts
-                ) or undo_target(call["name"], args, message, recent, charts)
+                unclear = (
+                    unclear
+                    or off_plan(call["name"], args, plan, message)
+                    or off_list(call["name"], args, listed)
+                    or off_intent(ctx, call["name"], args, message, charts)
+                    or undo_target(call["name"], args, message, recent, charts)
+                )
                 with tracing.span(
                     call["name"], tracing.TOOL, {"tool.name": call["name"], "input.value": args if traced else None}
                 ) as ts:
@@ -1188,7 +1313,11 @@ class Agent:
                         tracing.failed(ts, str(response["error"]))
                 if call["name"] not in PROPOSERS:
                     read_ids.add(args.get("chart_id") or call["name"])  # what Gemini asked to look at
-                if call["name"] in PROPOSERS and "error" not in response and already_prepared(call["name"], args, prepared):
+                if (
+                    call["name"] in PROPOSERS
+                    and "error" not in response
+                    and already_prepared(call["name"], args, prepared)
+                ):
                     response = {  # live (BUG-62 run): resent after another call failed, it was in the preview twice
                         "status": "prepared",
                         "note": "This exact change is already prepared; it is not added twice. Nothing has changed yet.",

@@ -21,6 +21,7 @@ from app.integrations import metabase  # noqa: E402
 from app.services.access import GrantsAccess  # noqa: E402
 from app.services.service import Service  # noqa: E402
 from tests import fakes  # noqa: E402
+from tests.sales_fixture import mb  # noqa: F401  (the fake Sales dashboard 4, for every test file)
 
 
 def pytest_addoption(parser):

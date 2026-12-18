@@ -3,7 +3,7 @@ with 20 charts on a dashboard the change had to be found by scrolling)."""
 
 from app.services.service import public
 from tests.helpers import run_agent
-from tests.test_build import COUNT, build, mb  # noqa: F401  (the same fake Sales dashboard 4)
+from tests.test_build import COUNT, build
 from tests.test_bundle import FOUR, calls
 
 
@@ -66,6 +66,8 @@ def test_more_than_four_changed_charts_show_the_whole_dashboard(svc, store, mb, 
         mb.cards[60 + i] = dict(mb.cards[50], id=60 + i, name=f"Chart {i}")
         mb.dashboards[4]["dashcards"].append(dict(mb.dashboards[4]["dashcards"][2], id=10 + i, card_id=60 + i,
                                                   card=mb.cards[60 + i], row=20 + 4 * i))  # fmt: skip
-    five = calls(*[("propose_change", {"chart_id": c, "field": "name", "new_value": f"N{c}"}) for c in (41, 50, 60, 61, 62)])
+    five = calls(
+        *[("propose_change", {"chart_id": c, "field": "name", "new_value": f"N{c}"}) for c in (41, 50, 60, 61, 62)]
+    )
     out, _ = run_agent(svc, store, alice, 4, [five], "rename these five")
     assert out["proposal"]["kind"] == "bundle" and out["proposal"]["focus"] is None

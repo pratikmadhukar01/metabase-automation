@@ -8,7 +8,11 @@ FIELDS = [{"id": 73, "name": "payment_mode", "base_type": "type/Text"},
 
 
 def spec(*vals, op="="):
-    return {"metric": "sum", "column": "amount", "filters": [{"column": "payment_mode", "op": op, "values": list(vals)}]}
+    return {
+        "metric": "sum",
+        "column": "amount",
+        "filters": [{"column": "payment_mode", "op": op, "values": list(vals)}],
+    }
 
 
 def test_the_case_is_fixed_to_the_real_value(monkeypatch):

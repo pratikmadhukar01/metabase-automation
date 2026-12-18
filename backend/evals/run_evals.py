@@ -183,8 +183,11 @@ def proposal_problems(exp, full):
             )
     edit = full.get("edit") or {}
     ops = full.get("ops") or []
-    sql = full.get("new_sql") if proposal_kind(full) in ("duplicate_chart", "new_chart") and full.get("new_sql") \
+    sql = (
+        full.get("new_sql")
+        if proposal_kind(full) in ("duplicate_chart", "new_chart") and full.get("new_sql")
         else full.get("new")
+    )
     checks = [
         ("kind", lambda v: proposal_kind(full) == v, lambda: proposal_kind(full)),
         ("chart_id", lambda v: full.get("chart_id") == v, lambda: full.get("chart_id")),

@@ -194,7 +194,8 @@ def test_last_12_months_is_never_saved_as_last_year(svc, store, mb, alice):
     """Reported (QA T85, T155): "default the last 12 months" became "lastyear", twice."""
     res, model = run_agent(svc, store, alice, 4, [
         Turn(calls=[{"name": "propose_filter", "args": {"dashboard_id": 4, "filter_name": "Date", "new_value": "lastyear"}}]),
-        Turn(calls=[{"name": "propose_filter", "args": {"dashboard_id": 4, "filter_name": "Date", "new_value": "past 12 months"}}]),
+        Turn(calls=[{"name": "propose_filter",
+                     "args": {"dashboard_id": 4, "filter_name": "Date", "new_value": "past 12 months"}}]),
         Turn(text="ok"),
     ], "set the date filter default to the last 12 months")  # fmt: skip
     err = model.results[0][0]["response"]["error"]

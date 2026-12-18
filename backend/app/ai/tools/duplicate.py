@@ -3,12 +3,12 @@
 import json
 import uuid
 
+from app.ai.tools import tables as _tables
 from app.ai.tools.context import Context
-from app.ai.tools.values import match_values
 from app.ai.tools.sql import QB_NEW_CHART, _sql_twin, engine_of, sql_rules
+from app.ai.tools.values import match_values
 from app.changes.charts import ALLOWED_DISPLAY, display_warnings
 from app.changes.layout import signature
-from app.ai.tools import tables as _tables
 from app.core.types import JsonDict, ToolResult
 from app.integrations import mbql
 from app.integrations import metabase as m

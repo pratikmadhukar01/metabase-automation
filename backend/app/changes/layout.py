@@ -162,7 +162,9 @@ def _beside(t: JsonDict, anchor: JsonDict, others: list[JsonDict]) -> None:
     band = [o for o in others if o is not anchor and o["row"] < anchor["row"] + anchor["size_y"]
             and anchor["row"] < o["row"] + o["size_y"]]  # fmt: skip
     right = _free_run(band, anchor["col"] + anchor["size_x"])
-    left_free = anchor["col"] - max([o["col"] + o["size_x"] for o in band if o["col"] + o["size_x"] <= anchor["col"]] + [0])
+    left_free = anchor["col"] - max(
+        [o["col"] + o["size_x"] for o in band if o["col"] + o["size_x"] <= anchor["col"]] + [0]
+    )
     t["row"], t["size_y"] = anchor["row"], anchor["size_y"]
     if right >= 2:
         t["col"], t["size_x"] = anchor["col"] + anchor["size_x"], min(t["size_x"], right)

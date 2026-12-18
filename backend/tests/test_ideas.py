@@ -7,7 +7,6 @@ from app.ai.agent import Turn
 from app.services.service import ServiceError
 from tests import fakes
 from tests.helpers import FakeModel
-from tests.test_build import mb  # noqa: F401  (fake Sales dashboard 4: SQL charts 41, 42, query-builder 50)
 
 DATE = {"name": "month", "base_type": "type/Date"}
 TEXT = {"name": "city", "base_type": "type/Text"}
@@ -55,8 +54,13 @@ def test_filter_tips(monkeypatch):
                          {"id": 8, "fields": [{"id": 5, "name": "name", "base_type": "type/Text"}]}]}  # fmt: skip
     monkeypatch.setattr(m, "db_metadata", lambda db: tables)
     other = chart(4, "bar", [TEXT, NUM], name="Elsewhere")  # another table: the City filter cannot reach it
+
     def stage(table):
-        return {"lib/type": "mbql/query", "database": 2, "stages": [{"lib/type": "mbql.stage/mbql", "source-table": table}]}
+        return {
+            "lib/type": "mbql/query",
+            "database": 2,
+            "stages": [{"lib/type": "mbql.stage/mbql", "source-table": table}],
+        }
 
     other["card"]["dataset_query"] = stage(8)
     d = dash(
@@ -352,8 +356,8 @@ def test_a_suggested_chart_that_cannot_be_built_is_never_shown(svc, store, mb, a
     good = dict(IDEA, chart={"table": "orders", "display": "bar",
                              "query": {"metric": "sum", "column": "amount", "group_by": ["city"]}})  # fmt: skip
     no_column = dict(IDEA, title="Revenue by region", prompt="Add revenue by region",
-                     chart={"table": "orders", "display": "bar", "query": {"metric": "sum", "column": "amount",
-                                                                         "group_by": ["region"]}})  # fmt: skip
+                     chart={"table": "orders", "display": "bar",
+                            "query": {"metric": "sum", "column": "amount", "group_by": ["region"]}})  # fmt: skip
     text_sum = dict(IDEA, title="Sum of cities", prompt="x", chart={"table": "orders", "display": "bar",
                     "query": {"metric": "sum", "column": "city", "group_by": ["payment_mode"]}})  # fmt: skip
     no_table = dict(IDEA, title="Revenue by warehouse", prompt="x", chart={"table": "warehouses", "query": {}})
@@ -376,7 +380,9 @@ def test_next_steps_follow_the_change_just_made(svc, store, mb, alice):
 
 
 def test_suggested_charts_in_the_flat_shape_are_checked_too(svc, store, mb, alice):
-    flat = dict(IDEA, chart={"table": "orders", "display": "bar", "metric": "sum", "column": "amount", "group_by": "city"})
+    flat = dict(
+        IDEA, chart={"table": "orders", "display": "bar", "metric": "sum", "column": "amount", "group_by": "city"}
+    )
     no_column = dict(IDEA, title="Average by city", prompt="x",
                      chart={"table": "orders", "display": "bar", "metric": "avg", "group_by": "city"})  # fmt: skip
     table_inside = dict(IDEA, title="Orders by mode", prompt="y",

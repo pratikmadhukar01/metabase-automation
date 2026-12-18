@@ -134,7 +134,9 @@ def set_focus(p: Proposal, applied: list[Proposal] | None = None) -> None:
         for item, q in zip(p.get("items") or [], applied or []):
             kind = q.get("kind") or "chart"
             if kind in _NEW_CHART and q.get("new_card_id"):
-                changed.append({"name": q.get("new_title") or q.get("chart_name"), "before": None, "after": q["new_card_id"]})
+                changed.append(
+                    {"name": q.get("new_title") or q.get("chart_name"), "before": None, "after": q["new_card_id"]}
+                )
             elif kind in _CHART_LEVEL and q.get("chart_id") and item.get("chart_id"):
                 if all(c["after"] != q["chart_id"] for c in changed):
                     changed.append({"name": q.get("chart_name"), "before": item["chart_id"], "after": q["chart_id"]})
@@ -144,7 +146,10 @@ def set_focus(p: Proposal, applied: list[Proposal] | None = None) -> None:
         return
     draft = m.get_dashboard(p["draft_id"])
     live = m.get_dashboard(p["dashboard_id"]) if any(c["before"] for c in changed) else None
-    if all(_alone_ok(draft, c["after"]) and (c["before"] is None or _alone_ok(live, c["before"])) for c in changed):
+    if all(
+        _alone_ok(draft, c["after"]) and (c["before"] is None or (live is not None and _alone_ok(live, c["before"])))
+        for c in changed
+    ):
         for cid in {i for c in changed for i in (c["before"], c["after"]) if i}:
             m.publish("card", cid)  # shown on its own: a chart embed (as chart previews do)
         p["focus"] = changed

@@ -1,7 +1,7 @@
 """Copies: a chart copied onto the dashboard (also how new charts are made) and whole-dashboard copies."""
 
-from app.changes.drafts import _drop_draft_dashboard, _in_copy, discard_draft, no_backup
 from app.changes import query as query_changes
+from app.changes.drafts import _drop_draft_dashboard, _in_copy, discard_draft, no_backup
 from app.changes.layout import add_dashcard, build_dashboard_layout_payload, signature
 from app.core.types import BackupFn, JsonDict, Proposal
 from app.integrations import metabase as m
@@ -28,12 +28,12 @@ def prepare_duplicate_chart(p: Proposal, live: JsonDict) -> JsonDict:
         fields.update(query_changes._new_card_fields(p, src_card))
     m.update_card(card["id"], fields)
     if p.get("new_query"):
-        ran = m.run_card(card["id"])
+        rows = m.run_card(card["id"])["rows"]
         shown = dict(src_card, display=fields.get("display") or src_card.get("display"))
-        p["warnings"] = list(p.get("warnings") or []) + query_changes.warnings(shown, p["new_query"], ran["rows"])
+        p["warnings"] = list(p.get("warnings") or []) + query_changes.warnings(shown, p["new_query"], rows)
     if p.get("new_sql"):
         try:
-            ran = m.run_card(card["id"])
+            ran: JsonDict | None = m.run_card(card["id"])
         except m.QueryFailed as e:
             if "param" not in str(e).lower() and "required" not in str(e).lower():
                 raise

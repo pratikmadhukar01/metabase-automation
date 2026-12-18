@@ -11,8 +11,8 @@ from typing import Any
 
 from app.changes.dashboard import _link_all, column_info, new_param
 from app.changes.drafts import _drop_draft_dashboard, discard_draft, no_backup
-from app.changes.query import catalog
 from app.changes.layout import GRID, add_dashcard, build_dashboard_layout_payload, signature
+from app.changes.query import catalog
 from app.core.types import BackupFn, JsonDict, Proposal
 from app.integrations import mbql
 from app.integrations import metabase as m
@@ -160,8 +160,13 @@ def prepare_new_chart(p: Proposal, live: JsonDict) -> JsonDict:
     """Make the new chart and test-run it. Sets p["new_card_id"]; the caller deletes it if anything later fails."""
     card, p["warnings"] = make_card(
         {k: p.get(k) for k in ("database_id", "table_id")}
-        | {"title": p["new_title"], "display": p["new_display"], "query": p.get("new_query"), "sql": p.get("new_sql"),
-           "color": (p.get("look") or {}).get("color")},
+        | {
+            "title": p["new_title"],
+            "display": p["new_display"],
+            "query": p.get("new_query"),
+            "sql": p.get("new_sql"),
+            "color": (p.get("look") or {}).get("color"),
+        },
         live.get("collection_id"),
     )
     p["new_card_id"] = card["id"]
@@ -224,7 +229,9 @@ def preview_new_dashboard(p: Proposal) -> JsonDict:
         tab_of = {n.lower(): t["id"] for n, t in zip(names, tabs)}
         groups: dict[Any, list[JsonDict]] = {}
         for item in charts:  # each tab's charts in the order given; no tab named = the first tab
-            groups.setdefault(tab_of.get(str(item.get("tab") or "").lower(), tabs[0]["id"] if tabs else None), []).append(item)
+            groups.setdefault(
+                tab_of.get(str(item.get("tab") or "").lower(), tabs[0]["id"] if tabs else None), []
+            ).append(item)
         n = 0
         for tab_id, items in groups.items():
             row = 0
@@ -234,7 +241,9 @@ def preview_new_dashboard(p: Proposal) -> JsonDict:
             look = p.get("look") or {}  # the user's habits (a new dashboard has no rules or pattern of its own)
             per_row, tall = int(look.get("per_row") or 2), int(look.get("size_y") or CHART_H)
             for i, item in enumerate(items):
-                card, w = make_card(dict(item, color=(look.get("colors") or {}).get(item.get("display"))), collection_id)
+                card, w = make_card(
+                    dict(item, color=(look.get("colors") or {}).get(item.get("display"))), collection_id
+                )
                 made.append(card["id"])
                 warnings += w
                 in_row = min(per_row, len(items) - (i // per_row) * per_row)  # the last row shares the full width
@@ -254,7 +263,9 @@ def preview_new_dashboard(p: Proposal) -> JsonDict:
             prm = new_param(f["name"], col)
             params.append(prm)
             _link_all(dashcards, cards, prm["id"], col)
-        m.update_dashboard(dash["id"], {"dashcards": dashcards, "parameters": params} | ({"tabs": tabs} if tabs else {}))
+        m.update_dashboard(
+            dash["id"], {"dashcards": dashcards, "parameters": params} | ({"tabs": tabs} if tabs else {})
+        )
         m.publish_dashboard(dash["id"])
         p["warnings"] = warnings
     except Exception:

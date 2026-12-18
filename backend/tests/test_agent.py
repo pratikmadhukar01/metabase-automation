@@ -66,8 +66,10 @@ def test_invalid_proposal_reason_goes_back_to_gemini(run):
 
 
 def test_float_chart_id_from_gemini_is_fixed(run):
-    out, _ = run([call("propose_change", chart_id=41.0, field="name", new_value="Revenue by month")],
-                 "rename Monthly Revenue Trend to Revenue by month")
+    out, _ = run(
+        [call("propose_change", chart_id=41.0, field="name", new_value="Revenue by month")],
+        "rename Monthly Revenue Trend to Revenue by month",
+    )
     assert out["proposal"]["chart_id"] == 41 and isinstance(out["proposal"]["chart_id"], int)
 
 
@@ -152,8 +154,10 @@ def test_chart_ids_in_gemini_reply_are_removed_or_named(run):
 
 
 def test_every_tool_call_is_recorded_in_steps(run):
-    out, _ = run([call("get_chart", chart_id=41), call("propose_change", chart_id=41, field="name", new_value="Trend")],
-                 "rename it to Trend")
+    out, _ = run(
+        [call("get_chart", chart_id=41), call("propose_change", chart_id=41, field="name", new_value="Trend")],
+        "rename it to Trend",
+    )
     assert [s["tool"] for s in out["steps"]] == ["get_chart", "propose_change"] and out["steps"][1]["error"] is None
 
 
@@ -213,8 +217,10 @@ def test_out_of_rounds_gives_the_model_answer_in_words_or_the_last_reason(svc, s
 
 def test_a_new_chart_that_failed_never_gets_asked_which_chart():
     """BUG-42 live re-test: a failed new chart (with no reason a user can read) ended in "which chart?"."""
-    steps = [{"tool": "propose_new_chart", "args": {}, "error": "Unknown column 'x' (add \"column\")."},
-             {"tool": "propose_duplicate_chart", "args": {"is_new_chart": True}, "error": None},
-             {"tool": "preview", "args": {}, "error": "Could not build the preview: " + "POST /api/card/1/query " * 20}]
+    steps = [
+        {"tool": "propose_new_chart", "args": {}, "error": "Unknown column 'x' (add \"column\")."},
+        {"tool": "propose_duplicate_chart", "args": {"is_new_chart": True}, "error": None},
+        {"tool": "preview", "args": {}, "error": "Could not build the preview: " + "POST /api/card/1/query " * 20},
+    ]
     reply = A.stopped_reply(steps)
     assert "could not build that chart" in reply and "which chart" not in reply

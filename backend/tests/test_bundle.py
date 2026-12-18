@@ -10,7 +10,6 @@ from app.integrations import metabase as m
 from app.services.service import public
 from tests.fakes import dashcard as fakes_dc
 from tests.helpers import expect, run_agent
-from tests.test_build import mb  # noqa: F401  (the same fake Sales dashboard 4)
 
 
 def calls(*pairs):
@@ -177,8 +176,14 @@ def test_a_failing_part_goes_back_to_gemini_and_the_rest_is_previewed(svc, store
         ("propose_change", {"chart_id": 999, "field": "name", "new_value": "X"}),
         ("propose_change", {"chart_id": 50, "field": "display", "new_value": "line"}),
     )
-    out, model = run_agent(svc, store, alice, 4, [first, Turn(text="Which chart did you mean for the third change?")],
-                           "rename two charts and make one a line chart")
+    out, model = run_agent(
+        svc,
+        store,
+        alice,
+        4,
+        [first, Turn(text="Which chart did you mean for the third change?")],
+        "rename two charts and make one a line chart",
+    )
     p = out["proposal"]
     assert p["kind"] == "bundle" and len(p["items"]) == 2
     assert "Which chart" in out["reply"] and "error" in model.results[0][1]["response"]
@@ -202,7 +207,9 @@ def test_a_new_dashboard_is_previewed_on_its_own_and_the_rest_is_named(svc, stor
             },
         ),
     )
-    out, _ = run_agent(svc, store, alice, 4, [turn], "rename Revenue to Total revenue, and a Marketing one with orders by city")
+    out, _ = run_agent(
+        svc, store, alice, 4, [turn], "rename Revenue to Total revenue, and a Marketing one with orders by city"
+    )
     assert out["proposal"]["kind"] == "new_dashboard"
     assert "left out" in out["reply"] and "Total revenue" in out["reply"] and "after you approve" in out["reply"]
     assert mb.cards[41]["name"] == "Revenue"  # the rename was not done
@@ -303,7 +310,11 @@ def test_gemini_is_told_the_tab_names(svc, store, mb, alice):
         dc["dashboard_tab_id"] = 1
     for version in ("v1", "v2"):
         model = run_agent(svc, store, alice, 4, [Turn(text="Which one?")], version=version)[1]
-        assert '"New Tab" (0 charts): empty' in model.system and '"Tab 1" (' in model.system and '): Revenue' in model.system
+        assert (
+            '"New Tab" (0 charts): empty' in model.system
+            and '"Tab 1" (' in model.system
+            and "): Revenue" in model.system
+        )
 
 
 def test_maximize_every_chart_on_both_tabs(svc, store, mb, alice):
@@ -484,7 +495,7 @@ def test_recent_changes_show_each_part_of_a_bundle_with_its_old_value(svc, store
     p = run_agent(svc, store, alice, 4, [FOUR], FOUR_ASK)[0]["proposal"]
     svc.approve(alice, p["id"])
     text = contexts._recent_changes(svc, alice, 4)
-    assert "4 changes in one -> APPROVED" in text and "Revenue: title \"Revenue\" -> \"Total revenue\"" in text
+    assert "4 changes in one -> APPROVED" in text and 'Revenue: title "Revenue" -> "Total revenue"' in text
     assert "the exact old value" in text
 
 

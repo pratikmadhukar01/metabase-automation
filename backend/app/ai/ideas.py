@@ -235,14 +235,23 @@ IDEAS_DECLARATION = {
                                 "table": {"type": "string", "description": "A table from TABLES, as written."},
                                 "display": {"type": "string", "description": "bar, line, pie, area, scalar, table"},
                                 "metric": {"type": "string", "description": "count, sum, avg, min, max, distinct"},
-                                "column": {"type": "string", "description": "The number column summed or averaged "
-                                           "(not for count)."},
-                                "formula": {"type": "string", "description": "Instead of column, a calculation: "
-                                            "quantity * unit_price."},
+                                "column": {
+                                    "type": "string",
+                                    "description": "The number column summed or averaged " "(not for count).",
+                                },
+                                "formula": {
+                                    "type": "string",
+                                    "description": "Instead of column, a calculation: " "quantity * unit_price.",
+                                },
                                 "group_by": {"type": "string", "description": "The column to split by (or over)."},
-                                "unit": {"type": "string", "description": "For a date group_by: day, week, month (day-of-week for weekdays)."},
-                                "join_table": {"type": "string", "description": "Another table whose column is "
-                                               "used, written table.column."},
+                                "unit": {
+                                    "type": "string",
+                                    "description": "For a date group_by: day, week, month (day-of-week for weekdays).",
+                                },
+                                "join_table": {
+                                    "type": "string",
+                                    "description": "Another table whose column is " "used, written table.column.",
+                                },
                                 "join_left": {"type": "string"},
                                 "join_right": {"type": "string"},
                                 "limit": {"type": "integer"},
@@ -328,7 +337,9 @@ def checked_ideas(found: list[JsonDict], dash: JsonDict, dropped: list[JsonDict]
                 out.append(idea)
                 break
             else:
-                dropped.append({"title": idea["title"], "chart": chart, "why": f"table {table_of_idea(chart)!r} not usable here"})
+                dropped.append(
+                    {"title": idea["title"], "chart": chart, "why": f"table {table_of_idea(chart)!r} not usable here"}
+                )
         except (mbql.QueryError, m.MetabaseError, AttributeError, TypeError) as e:
             dropped.append({"title": idea["title"], "chart": chart, "why": str(e)[:300]})
     return out
@@ -341,11 +352,16 @@ def chart_prompt(title: str, display: str, spec: JsonDict) -> str:
     from app.ai.tools.build import plain_words
     from app.integrations import mbql
 
-    return f'Add a {display} chart "{title}": {plain_words(mbql.describe(spec))[:1].lower()}{plain_words(mbql.describe(spec))[1:]}'
+    shows = plain_words(mbql.describe(spec))
+    return f'Add a {display} chart "{title}": {shows[:1].lower()}{shows[1:]}'
 
 
 def table_of_idea(chart: JsonDict) -> Any:
-    return chart.get("table") or (chart.get("query") or {}).get("table") if isinstance(chart.get("query"), dict) else chart.get("table")
+    return (
+        chart.get("table") or (chart.get("query") or {}).get("table")
+        if isinstance(chart.get("query"), dict)
+        else chart.get("table")
+    )
 
 
 def chart_query(chart: JsonDict) -> JsonDict:
@@ -388,7 +404,6 @@ def _databases(dash: JsonDict) -> list[int]:
 def tables_text(dash: JsonDict) -> str:
     """TABLES for ideas: the tables (and columns) of the dashboard's databases this user may query. Names only."""
     from app.ai.tools import tables as table_rules
-
     from app.integrations import mbql
 
     used = _databases(dash)

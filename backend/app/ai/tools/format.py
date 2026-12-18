@@ -411,10 +411,12 @@ def propose_chart_format(
         if currency and len(str(currency)) != 3:
             return {"error": "currency must be a 3-letter code like INR or USD."}
         if ctx.said and str(unit or "").lower() in INDIAN_UNITS and not indian_asked(ctx.heard(), currency, vs, which):
-            return {"error": (  # live (Q24 "make this dashboard look better"): Brazilian data shown "in lakhs"
-                "Lakhs and crores are Indian units: use them only when the user asks for them or the amounts are "
-                "in rupees (INR). Use thousands or millions instead, or leave unit out."
-            )}
+            return {
+                "error": (  # live (Q24 "make this dashboard look better"): Brazilian data shown "in lakhs"
+                    "Lakhs and crores are Indian units: use them only when the user asks for them or the amounts are "
+                    "in rupees (INR). Use thousands or millions instead, or leave unit out."
+                )
+            }
         if style == "percent":
             err = share_error(card["id"], which, ctx.said)
             if err:
@@ -481,13 +483,13 @@ def propose_chart_format(
         if display != "pie":
             return {"error": f"Percentages and the total in the middle are pie settings; this is a {display}."}
         if pie_percent is not None:
-            want = PIE_PERCENT.get(str(pie_percent).lower())
-            if want is None:
+            shown_as = PIE_PERCENT.get(str(pie_percent).lower())
+            if shown_as is None:
                 return {"error": f"pie_percent must be one of: {', '.join(PIE_PERCENT)}."}
             had = seen_vs.get("pie.percent_visibility") or "legend"
-            if had != want:
-                ops.append(op(vs, ["pie.percent_visibility"], want))
-            lines.append(("percentages", PIE_PERCENT_WORDS[had], PIE_PERCENT_WORDS[want]))
+            if had != shown_as:
+                ops.append(op(vs, ["pie.percent_visibility"], shown_as))
+            lines.append(("percentages", PIE_PERCENT_WORDS[had], PIE_PERCENT_WORDS[shown_as]))
         if pie_total is not None:
             on = str(pie_total).lower() in ("true", "1", "yes")
             had_total = seen_vs.get("pie.show_total", True) is not False
@@ -566,8 +568,10 @@ def propose_chart_format(
         lines.append(("goal line", f"at {_full(vs['graph.goal_value'], scale_before)}", "same amount, in the new unit"))
 
     if not asked:
-        return {"error": "Say what to change: number_style, decimals, unit, prefix, suffix, color, show_values, axis "
-                         "titles, a goal, stacked, or a pie's percentages and total."}
+        return {
+            "error": "Say what to change: number_style, decimals, unit, prefix, suffix, color, show_values, axis "
+            "titles, a goal, stacked, or a pie's percentages and total."
+        }
     return _save(ctx, card, ops, lines, warnings)
 
 
@@ -608,7 +612,8 @@ STACK_WORDS = {"stacked": "stacked", "normalized": "stacked to 100%", None: "sid
 
 
 def _stack_ops(card: JsonDict, display: Any, vs: JsonDict, seen_vs: JsonDict, cols: list[JsonDict],
-               measures: list[str], stacked: str, ops: list[JsonDict], lines: list[tuple[str, str, str]]) -> str | None:  # fmt: skip
+               measures: list[str], stacked: str, ops: list[JsonDict],
+               lines: list[tuple[str, str, str]]) -> str | None:  # fmt: skip
     """Bars (or areas) stacked on top of each other: possible when the chart draws two or more series, either two
     measures or a second split. BUG-14: asked to stack, the AI offered "values shown" instead, as stacking was not
     a tool. A one-series chart has nothing to stack: the data would have to change, so that is the user's call."""
@@ -622,7 +627,8 @@ def _stack_ops(card: JsonDict, display: Any, vs: JsonDict, seen_vs: JsonDict, co
         dims = [c["name"] for c in cols if c["name"] not in measures]
     if len(measures) < 2 and len(dims) < 2:
         return (
-            f'"{card.get("name")}" draws one series ({", ".join(measures) or "one measure"} by {", ".join(dims) or "one column"}), '
+            f'"{card.get("name")}" draws one series ({", ".join(measures) or "one measure"} by '
+            f'{", ".join(dims) or "one column"}), '
             "so there is nothing to stack. Stacking needs a second split (for example by segment or status) or a "
             "second measure, which changes the chart's data: tell the user and ASK which split they want before "
             "proposing it. Never offer a different change in its place."
@@ -1204,7 +1210,7 @@ DECLARATIONS = [
                 "color": {
                     "type": "string",
                     "description": "One colour for the whole chart (every series): any colour name (blue, white, "
-                    "navy ...) or #hex. Only a colour the user said, as they said it. \"default\": back to Metabase's "
+                    'navy ...) or #hex. Only a colour the user said, as they said it. "default": back to Metabase\'s '
                     "own colour (when the user asks to undo, reset or remove a colour).",
                 },
                 "colors": {
@@ -1221,12 +1227,21 @@ DECLARATIONS = [
                     },
                 },
                 "show_values": {"type": "boolean", "description": "Print each value on the bars or line."},
-                "prefix": {"type": "string", "description": "Text before each number (any chart, number tiles "
-                           "too), e.g. \"₹\" or \"Total: \". Empty string removes it."},
-                "suffix": {"type": "string", "description": "Text after each number, e.g. \" orders\". Never "
-                           "\"%\" to make counts a share of the total: that needs a pie or a 100% stack."},
-                "pie_percent": {"type": "string", "enum": ["legend", "inside", "both", "off"],
-                                "description": "Pie: where the percentages show."},
+                "prefix": {
+                    "type": "string",
+                    "description": "Text before each number (any chart, number tiles "
+                    'too), e.g. "₹" or "Total: ". Empty string removes it.',
+                },
+                "suffix": {
+                    "type": "string",
+                    "description": 'Text after each number, e.g. " orders". Never '
+                    '"%" to make counts a share of the total: that needs a pie or a 100% stack.',
+                },
+                "pie_percent": {
+                    "type": "string",
+                    "enum": ["legend", "inside", "both", "off"],
+                    "description": "Pie: where the percentages show.",
+                },
                 "pie_total": {"type": "boolean", "description": "Pie: the total in the middle of the donut."},
                 "stacked": {
                     "type": "string",

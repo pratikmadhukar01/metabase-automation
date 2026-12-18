@@ -521,11 +521,23 @@ def test_a_join_of_two_unrelated_ids_is_refused_and_real_links_pass():
     with pytest.raises(mbql.QueryError, match="do not belong together.*product_id"):
         mbql.check(spec("products", "id", "id", "products.category"), orders, tables.get, "orders")
     # one points to the other (either way round), or both point to the same key: fine
-    mbql.check(dict(spec("order_items", "id", "order_id", "order_items.product_id"), metric="distinct", column="id"),
-               orders, tables.get, "orders")  # fmt: skip  (a sum of orders.amount here would repeat it: refused)
+    mbql.check(
+        dict(spec("order_items", "id", "order_id", "order_items.product_id"), metric="distinct", column="id"),
+        orders,
+        tables.get,
+        "orders",
+    )  # fmt: skip  (a sum of orders.amount here would repeat it: refused)
     items = tables["order_items"]["fields"]
-    mbql.check({"metric": "count", "group_by": ["products.category"],
-                "joins": [{"table": "products", "left": "product_id", "right": "id"}]}, items, tables.get, "order_items")
+    mbql.check(
+        {
+            "metric": "count",
+            "group_by": ["products.category"],
+            "joins": [{"table": "products", "left": "product_id", "right": "id"}],
+        },
+        items,
+        tables.get,
+        "order_items",
+    )
     mbql.check({"metric": "count", "joins": [{"table": "payments", "left": "order_id", "right": "order_id"}]},
                items, tables.get, "order_items")  # fmt: skip
     # Metabase knows no keys on one side (text codes, plain numbers): left to the model
@@ -550,11 +562,15 @@ def test_two_measures_are_built_read_back_and_described():
     spec = mbql.check({"metric": "count", "group_by": [{"column": "created_at", "unit": "month"}],
                        "more": [{"metric": "sum", "column": "amount", "as": "line"}]}, ORDERS_PK)  # fmt: skip
     assert mbql.describe(spec) == "Count of rows and Sum of amount (as line) by created_at (month)"
-    assert mbql.result_columns(spec) == (["created_at"], ["count", "sum"]) and mbql.series_shapes(spec) == {"sum": "line"}
+    assert mbql.result_columns(spec) == (["created_at"], ["count", "sum"]) and mbql.series_shapes(spec) == {
+        "sum": "line"
+    }
     q = mbql.build(spec, 9, 2, ORDERS_PK)
     assert [a[0] for a in q["stages"][0]["aggregation"]] == ["count", "sum"]
     back = mbql.read(q, ORDERS_PK)
-    assert back["more"] == [{"metric": "sum", "column": "amount"}] and back["metric"] == "count"  # "as" lives in the chart's settings
+    assert (
+        back["more"] == [{"metric": "sum", "column": "amount"}] and back["metric"] == "count"
+    )  # "as" lives in the chart's settings
     # two sums are named as Metabase names them
     two = mbql.check({"metric": "sum", "column": "amount", "group_by": ["city"],
                       "more": [{"metric": "sum", "column": "id"}]}, ORDERS_PK)  # fmt: skip
@@ -609,8 +625,10 @@ def test_distinct_of_an_amount_is_never_a_count_of_things():
 
 
 # ---------------------------------------------------------------- calculated measures (formula)
-NUM = [{"id": 1, "name": "quantity", "base_type": "type/Integer"}, {"id": 2, "name": "unit_price", "base_type": "type/Decimal"},
-       {"id": 3, "name": "city", "base_type": "type/Text"}, {"id": 4, "name": "discount", "base_type": "type/Decimal"}]  # fmt: skip
+NUM = [{"id": 1, "name": "quantity", "base_type": "type/Integer"},
+       {"id": 2, "name": "unit_price", "base_type": "type/Decimal"},
+       {"id": 3, "name": "city", "base_type": "type/Text"},
+       {"id": 4, "name": "discount", "base_type": "type/Decimal"}]  # fmt: skip
 
 
 @pytest.mark.parametrize("given, kept", [
@@ -645,7 +663,9 @@ def test_formula_mistakes_are_explained(bad, words):
 
 
 def test_a_second_measure_can_be_a_formula_too():
-    spec = mbql.check({"metric": "count", "group_by": ["city"], "more": [{"metric": "sum", "formula": "quantity * unit_price"}]}, NUM)
+    spec = mbql.check(
+        {"metric": "count", "group_by": ["city"], "more": [{"metric": "sum", "formula": "quantity * unit_price"}]}, NUM
+    )
     assert spec["more"][0]["formula"] == "quantity * unit_price"
     assert mbql.read(mbql.build(spec, 10, 1, NUM), NUM)["more"][0]["formula"] == "quantity * unit_price"
 
@@ -698,7 +718,9 @@ def test_a_part_of_a_calculation_no_column_holds_is_said_not_skipped():
 
 
 # ---------------------------------------------------------------- a copy with other data (BUG-74)
-Y2017 = dict(mbql.read(LIVE_QUERY, FIELDS), filters=[{"column": "created_at", "op": "=", "unit": "year", "values": ["2017"]}])
+Y2017 = dict(
+    mbql.read(LIVE_QUERY, FIELDS), filters=[{"column": "created_at", "op": "=", "unit": "year", "values": ["2017"]}]
+)
 
 
 def test_a_copy_of_a_query_builder_chart_gets_its_own_query_and_the_original_stays(svc, mb, alice):
@@ -719,7 +741,9 @@ def test_a_copy_that_would_be_empty_says_so(svc, mb, alice):
 def test_a_copy_query_is_checked_and_points_back_to_the_charts_own_query(svc, mb, alice):
     err = expect(400, svc.propose_duplicate_chart, alice, 4, 50, "x", new_query={"metric": "sum"})
     assert "column" in err and "start from it" in err
-    assert "same query" in expect(400, svc.propose_duplicate_chart, alice, 4, 50, "x", new_query=mbql.read(LIVE_QUERY, FIELDS))
+    assert "same query" in expect(
+        400, svc.propose_duplicate_chart, alice, 4, 50, "x", new_query=mbql.read(LIVE_QUERY, FIELDS)
+    )
     assert "new_sql" in expect(400, svc.propose_duplicate_chart, alice, 4, 51, "x", new_query=TOP2)  # a SQL chart
     assert set(mb.cards) == BASE
 

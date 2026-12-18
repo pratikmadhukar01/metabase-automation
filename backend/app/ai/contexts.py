@@ -20,18 +20,18 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from app.ai import tools
+from app.ai.tools import tables as table_rules
 from app.ai.tools.charts import list_charts
 from app.ai.tools.context import Context
 from app.ai.tools.format import as_drawn, look_words
-from app.ai.tools import tables as table_rules
 from app.ai.tools.sql import engine_of
-from app.services import memory
 from app.changes.charts import column_kind
 from app.changes.dashboard import picks_several, text_boxes, type_name
 from app.changes.filters import DATE_HELP, default_text, is_date, is_number
 from app.core.types import JsonDict
 from app.integrations import metabase as m
 from app.integrations.shapes import database_of, native_sql
+from app.services import memory
 
 if TYPE_CHECKING:  # only for type hints: service.py itself imports the ai package
     from app.services.service import Service
@@ -174,10 +174,17 @@ How to work:
 
 Charts on this dashboard:
 {chr(10).join(lines) if lines else "(none)"}"""
-        + (f"\n\nHow many charts (the dashboard as it is now: a rejected or unapproved preview adds nothing; give these "
-           f"numbers as they are, never count yourself): {count}"
-           if count else "")
-        + (f"\n\nTabs on this dashboard (tab name (how many charts, of which type): what is on it):\n{tabs}" if tabs else "")
+        + (
+            f"\n\nHow many charts (the dashboard as it is now: a rejected or unapproved preview adds nothing; give these "
+            f"numbers as they are, never count yourself): {count}"
+            if count
+            else ""
+        )
+        + (
+            f"\n\nTabs on this dashboard (tab name (how many charts, of which type): what is on it):\n{tabs}"
+            if tabs
+            else ""
+        )
         + (f"\n\nHeadings and text boxes (id | style | tab | text):\n{texts}" if texts else "")
     )
 
@@ -188,7 +195,10 @@ def build_v1(service: Service, user_id: int, dashboard_id: int, ctx: Context) ->
     return Built(
         "v1",
         v1_system_prompt(
-            name, charts, tab_text(ctx.dashboard(dashboard_id)), texts_text(ctx.dashboard(dashboard_id)),
+            name,
+            charts,
+            tab_text(ctx.dashboard(dashboard_id)),
+            texts_text(ctx.dashboard(dashboard_id)),
             count_text(ctx.dashboard(dashboard_id)),
         ),
         chat_history(service, user_id, dashboard_id, V1_HISTORY),
@@ -322,7 +332,7 @@ V2_DESCRIPTIONS = {
     "propose_new_dashboard": "Propose a NEW dashboard with up to 6 new charts, optional tabs, filters and heading.",
     "propose_query": "Propose the complete new query (same shape as get_query) for one query-builder chart.",
     "offer_charts": "Check charts you want to SUGGEST (nothing is built); the app lists the ones that can be built. sql instead of table and query for one the query builder cannot make.",
-    "check_data": "Before saying some data is not available: check the raw data needed (\"delivery date\", \"cost\") against every table.",
+    "check_data": 'Before saying some data is not available: check the raw data needed ("delivery date", "cost") against every table.',
 }
 
 
@@ -565,9 +575,16 @@ def _recent_changes(service: Service, user_id: int, dashboard_id: int) -> str:
                 lines.append(f"    - {clean(part['summary'], 200)}")
         else:
             lines.append(f"- {clean(public(p)['summary'], 300)} -> {status}")
-    return RECENT_HEADER + ("\n".join(lines) if lines else "(none)") + (
-        "\nTo undo ONE part of an approved change, propose the reverse of that part with the exact old value above "
-        "(the rest stays). A whole change is undone with Undo in History: tell the user where." if lines else "")
+    return (
+        RECENT_HEADER
+        + ("\n".join(lines) if lines else "(none)")
+        + (
+            "\nTo undo ONE part of an approved change, propose the reverse of that part with the exact old value above "
+            "(the rest stays). A whole change is undone with Undo in History: tell the user where."
+            if lines
+            else ""
+        )
+    )
 
 
 _PREVIEW = re.compile(r"^I've prepared a preview\. (.*?)\.? Compare Before and After, then Approve or Reject\.$", re.S)

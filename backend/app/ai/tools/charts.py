@@ -39,9 +39,16 @@ def get_chart(ctx: Context, chart_id: int) -> ToolResult:
 
 # the words a user names each chart type with
 TYPE_WORDS = {
-    "bar": r"bars?|column|vertical", "line": r"lines?|trend\s*line", "area": r"area", "pie": r"pie|donut|doughnut",
-    "row": r"rows?|horizontal", "table": r"table|grid", "scalar": r"number|scalar|kpi|single\s+value|big\s+number",
-    "scatter": r"scatter|dots?", "combo": r"combo|combined|bars?\s+and\s+(a\s+)?line", "funnel": r"funnel",
+    "bar": r"bars?|column|vertical",
+    "line": r"lines?|trend\s*line",
+    "area": r"area",
+    "pie": r"pie|donut|doughnut",
+    "row": r"rows?|horizontal",
+    "table": r"table|grid",
+    "scalar": r"number|scalar|kpi|single\s+value|big\s+number",
+    "scatter": r"scatter|dots?",
+    "combo": r"combo|combined|bars?\s+and\s+(a\s+)?line",
+    "funnel": r"funnel",
     "waterfall": r"waterfall",
 }
 _ANY_TYPE = re.compile(r"\b(" + "|".join(TYPE_WORDS.values()) + r")\b", re.I)
@@ -59,7 +66,9 @@ def type_unnamed(ctx: Context, display: str) -> bool:
     from app.ai.tools.context import agrees
 
     picked = agrees(ctx.said) or bool(_PICK.search(ctx.said))
-    return not (picked and re.search(rf"\b({TYPE_WORDS.get(display, re.escape(display))})\b", ctx.last_reply or "", re.I))
+    return not (
+        picked and re.search(rf"\b({TYPE_WORDS.get(display, re.escape(display))})\b", ctx.last_reply or "", re.I)
+    )
 
 
 def propose_change(ctx: Context, chart_id: int, field: str, new_value: str | None) -> ToolResult:
@@ -76,11 +85,13 @@ def propose_change(ctx: Context, chart_id: int, field: str, new_value: str | Non
             }
         if type_unnamed(ctx, new_value):
             now = m.get_card(chart_id).get("display")
-            return {"error": "The user did not say which chart type they want. Change nothing and do not pick one: ask "
-                             f'ONE short question offering 2 or 3 OTHER types (it is a "{now}" chart now: never offer '
-                             "that one, a donut is a pie too) that suit this chart's data, each with a few "
-                             "words on what it shows best (for example: pie for each part's share, horizontal bar to "
-                             "compare values, table for exact numbers; line only for a trend over time)."}
+            return {
+                "error": "The user did not say which chart type they want. Change nothing and do not pick one: ask "
+                f'ONE short question offering 2 or 3 OTHER types (it is a "{now}" chart now: never offer '
+                "that one, a donut is a pie too) that suit this chart's data, each with a few "
+                "words on what it shows best (for example: pie for each part's share, horizontal bar to "
+                "compare values, table for exact numbers; line only for a trend over time)."
+            }
     if field == "name" and not new_value:
         return {"error": "A chart title cannot be empty."}
     if field == "name" and new_value not in ctx.said:  # a title put back is the exact old one, not a re-cased copy
@@ -99,10 +110,16 @@ def propose_change(ctx: Context, chart_id: int, field: str, new_value: str | Non
             return on_tile
     old = card.get(field)
     if old == new_value:
-        was = re.findall(rf'title "([^"\n]{{1,120}})" -> "{re.escape(str(new_value))}"', ctx.earlier) if field == "name" else []
+        was = (
+            re.findall(rf'title "([^"\n]{{1,120}})" -> "{re.escape(str(new_value))}"', ctx.earlier)
+            if field == "name"
+            else []
+        )
         back = f' It was "{was[0]}" before: to undo that rename, propose new_value "{was[0]}".' if was else ""
-        return {"error": f"The chart's {field} is already '{new_value}'.{back} To undo an earlier change, use the old "
-                         "value shown for it in RECENT CHANGES (or tell the user to Undo it in History)."}
+        return {
+            "error": f"The chart's {field} is already '{new_value}'.{back} To undo an earlier change, use the old "
+            "value shown for it in RECENT CHANGES (or tell the user to Undo it in History)."
+        }
     pid = uuid.uuid4().hex[:8]
     warnings = display_warnings(card, new_value) if field == "display" else []
     ctx.proposals[pid] = {

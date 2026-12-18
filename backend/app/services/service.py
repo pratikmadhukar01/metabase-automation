@@ -92,6 +92,10 @@ def _writes_sql(p: Proposal) -> bool:
     return any(i.get("kind") == "sql" or i.get("new_sql") for i in (p.get("items") or [p]))
 
 
+def _chart_label(p: Proposal) -> str:
+    return str(p.get("chart_name") or "Chart " + str(p["chart_id"]))
+
+
 def public(p: Proposal) -> JsonDict:
     """What the front end is allowed to see about a proposal, in business words (no code names, no SQL). A bundle also
     lists its changes ("items")."""
@@ -142,15 +146,18 @@ def _public_one(p: Proposal) -> JsonDict:
             if p.get("kind") == "sql"
             # a copy leaves its source as it is: "Monthly orders and revenue: A new chart ..." read as that chart
             # changing (v3 live)
-            else f'{p["new"]} (based on "{p.get("chart_name")}", which stays as it is)'
-            if p.get("kind") == "duplicate_chart" and p.get("chart_name")
             else (
-                f'{p.get("chart_name")}: {p["new"]}'
-                if p.get("kind") in ("duplicate_chart", "duplicate_dashboard", "query", "new_chart", "new_dashboard")
+                f'{p["new"]} (based on "{p.get("chart_name")}", which stays as it is)'
+                if p.get("kind") == "duplicate_chart" and p.get("chart_name")
                 else (
-                    f'{p.get("chart_name")}: {shown(p["old"])} -> {shown(p["new"])}'
-                    if p.get("kind") in ("filter", "layout", "dashboard_edit", "format")
-                    else f'{p.get("chart_name") or "Chart " + str(p["chart_id"])}: {label} {shown(p["old"])} -> {shown(p["new"])}'
+                    f'{p.get("chart_name")}: {p["new"]}'
+                    if p.get("kind")
+                    in ("duplicate_chart", "duplicate_dashboard", "query", "new_chart", "new_dashboard")
+                    else (
+                        f'{p.get("chart_name")}: {shown(p["old"])} -> {shown(p["new"])}'
+                        if p.get("kind") in ("filter", "layout", "dashboard_edit", "format")
+                        else f'{_chart_label(p)}: {label} {shown(p["old"])} -> {shown(p["new"])}'
+                    )
                 )
             )
         ),
@@ -286,7 +293,9 @@ class Service:
         saved = self.store.saved_ideas(dashboard_id)
         fresh = idea_rules.is_fresh(saved, fingerprint)
         ideas = [  # made for another state of the dashboard: out of date, so not shown
-            i for i in (saved or {}).get("ideas") or [] if fresh and i["key"] not in hidden and i["title"].lower() not in names
+            i
+            for i in (saved or {}).get("ideas") or []
+            if fresh and i["key"] not in hidden and i["title"].lower() not in names
         ]
         tips = [t for t in idea_rules.tips(dash, tables) if t["key"] not in hidden]
         chips, seen = [], set()
@@ -474,9 +483,7 @@ class Service:
             if (
                 ("chart", entity_id) not in self.store.pending_drafts(user_id)
                 and entity_id not in self.store.pending_focus(user_id)  # a changed chart of a preview, shown alone
-            ) and not self._ask(
-                lambda: self.access.can_read_card(user_id, entity_id)
-            ):
+            ) and not self._ask(lambda: self.access.can_read_card(user_id, entity_id)):
                 raise ServiceError(403, "You do not have access to that chart.")
             return m.sign_token("question", entity_id)
         raise ServiceError(400, "Unknown entityType.")
@@ -643,7 +650,12 @@ class Service:
         return self._start_preview(user_id, dashboard_id, ctx.proposals[res["proposal_id"]], request_text)
 
     def start_changes(
-        self, user_id: int, dashboard_id: int, items: list[Proposal], request_text: str = "", keep_waiting: bool = True,
+        self,
+        user_id: int,
+        dashboard_id: int,
+        items: list[Proposal],
+        request_text: str = "",
+        keep_waiting: bool = True,
         plan_text: str = "",
     ) -> Proposal:
         """Preview the changes the AI prepared from one message: one change as before, several as one bundle."""
@@ -661,7 +673,11 @@ class Service:
             raise ServiceError(400, f"At most {bundles.MAX_ITEMS} changes at once. Ask for the rest afterwards.")
         alone = next((i for i in items if i.get("kind") in bundles.NOT_IN_BUNDLE), None)
         if alone is not None:  # a new or copied dashboard goes on its own: preview it, say what was left out
-            rest = [_public_one(dict(i, id="", status="pending", dashboard_id=dashboard_id))["summary"] for i in items if i is not alone]
+            rest = [
+                _public_one(dict(i, id="", status="pending", dashboard_id=dashboard_id))["summary"]
+                for i in items
+                if i is not alone
+            ]
             p = self._start_preview(user_id, dashboard_id, alone, request_text)
             p["left_out"] = rest
             return p
@@ -677,14 +693,18 @@ class Service:
             "chart_name": f"{len(items)} changes",
             "items": [{k: i.get(k) for k in bundles.ITEM_KEYS} for i in items],
             "old": "",
-            "new": "; ".join(_public_one(dict(i, id="", status="pending", dashboard_id=dashboard_id))["summary"] for i in items),
+            "new": "; ".join(
+                _public_one(dict(i, id="", status="pending", dashboard_id=dashboard_id))["summary"] for i in items
+            ),
             "warnings": [f"Still in this preview from before, not yet approved: {'; '.join(kept_text)}. "
                          "Reject it to drop everything, or approve all of it."] if kept_text else [],  # fmt: skip
             "status": "pending",
         }
         return self._start_preview(user_id, dashboard_id, p, request_text)
 
-    def _tabs_as_planned(self, user_id: int, dashboard_id: int, items: list[Proposal], plan_text: str) -> list[Proposal]:
+    def _tabs_as_planned(
+        self, user_id: int, dashboard_id: int, items: list[Proposal], plan_text: str
+    ) -> list[Proposal]:
         """New tabs for a dashboard without tabs (several at once): worked out again from which charts end up on which
         tab, so the tabs come in the order of the plan the user said yes to (`plan_text`), and no first tab is left
         empty. Live: "yes" to 3 suggested tabs made an empty "Overview" before them, or put the plan's second tab
@@ -727,9 +747,11 @@ class Service:
             return []
         kept: list[Proposal] = []
         for older in self.store.pending_for(user_id, dashboard_id):
-            for part in older.get("items") if older.get("kind") == "bundle" else [older]:
-                if part.get("tool") and part.get("kind") not in bundles.NOT_IN_BUNDLE and not any(
-                    _same_target(part, i) for i in items
+            for part in (older.get("items") or []) if older.get("kind") == "bundle" else [older]:
+                if (
+                    part.get("tool")
+                    and part.get("kind") not in bundles.NOT_IN_BUNDLE
+                    and not any(_same_target(part, i) for i in items)
                 ):
                     kept.append({k: part.get(k) for k in bundles.ITEM_KEYS} | {"kept": True})
         return kept
@@ -999,7 +1021,7 @@ class Service:
             (r["scope"] == "user" and r["target"] == user_id)
             or (r["scope"] == "dashboard" and r["target"] == dashboard_id)
         )
-        if not ok:
+        if not ok or r is None:
             raise ServiceError(404, "That preference is not here any more.")
         if r["scope"] == "dashboard":
             self.require_dashboard(user_id, dashboard_id, write=True)

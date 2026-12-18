@@ -298,7 +298,9 @@ class Store:
         rows = self._all(newest if limit is None else newest.limit(limit))
         if limit is not None:
             seen = {r.id for r in rows}
-            rows += [r for r in self._all(newest.where(change_proposals.c.status == "applied")) if r.id not in seen]
+            rows = list(rows) + [
+                r for r in self._all(newest.where(change_proposals.c.status == "applied")) if r.id not in seen
+            ]
         out = [_to_proposal(r) for r in rows]
         made = select(change_proposals).where(  # BUG-22: the change that made this dashboard is undone from it too
             change_proposals.c.user_id == user_id, change_proposals.c.metabase_dashboard_id != dashboard_id,

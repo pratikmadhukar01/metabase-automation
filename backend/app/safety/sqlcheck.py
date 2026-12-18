@@ -137,8 +137,23 @@ def builder_could_do(sql: str, engine: str = "postgres") -> bool:
         return False  # a subquery, CTE or UNION
     if len(list(tree.find_all(exp.Table))) != 1:
         return False
-    for kind in ("Join", "Case", "Window", "Add", "Sub", "Mul", "Div", "Cast", "Extract", "DateDiff", "DateSub",
-                 "DateAdd", "Coalesce", "If", "Distinct"):
+    for kind in (
+        "Join",
+        "Case",
+        "Window",
+        "Add",
+        "Sub",
+        "Mul",
+        "Div",
+        "Cast",
+        "Extract",
+        "DateDiff",
+        "DateSub",
+        "DateAdd",
+        "Coalesce",
+        "If",
+        "Distinct",
+    ):
         cls = getattr(exp, kind, None)
         if cls is not None and tree.find(cls) is not None:
             return False
@@ -190,7 +205,7 @@ def check(new_sql: str, old_sql: str, allowed_tables: set[str], engine: str = "p
             return (
                 f'"{t.name}" is quoted as one name, but it is schema {schema} and table {table}: write '
                 f'{schema}.{table} (or "{schema}"."{table}"), with nothing in front, and the same for its columns '
-                f'({table}.column or an alias).'
+                f"({table}.column or an alias)."
             )
         key = f"{t.db}.{t.name}".lower() if t.db else t.name.lower()
         if key not in allowed:

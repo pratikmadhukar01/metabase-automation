@@ -19,7 +19,9 @@ QB_NEW_CHART = (
 )
 
 
-_LAST_ORDER = re.compile(r"\border\s+by\s+(.+?)(?:\s+(asc|desc))?(?:\s+nulls\s+\w+)?\s+limit\s+(\d+)\s*;?\s*$", re.I | re.S)
+_LAST_ORDER = re.compile(
+    r"\border\s+by\s+(.+?)(?:\s+(asc|desc))?(?:\s+nulls\s+\w+)?\s+limit\s+(\d+)\s*;?\s*$", re.I | re.S
+)
 
 
 def sql_top_n_flip(said: str, old: str, new: str, title: str) -> str | None:
@@ -96,7 +98,9 @@ def get_schema(ctx: Context, dashboard_id: int, tables: list[Any] | None = None)
         return {"error": "The user does not have access to that dashboard."}
     dbs = sql_databases(ctx, dashboard_id)
     if not dbs:
-        return {"error": "No database to write SQL on here: new charts are built with get_tables and propose_new_chart."}
+        return {
+            "error": "No database to write SQL on here: new charts are built with get_tables and propose_new_chart."
+        }
     writable = [db for db in dbs if _tables.can_write_sql(ctx, db)]
     if not writable:
         return {"error": _tables.no_sql_message(ctx, dbs[0])}
@@ -130,7 +134,9 @@ def propose_sql(ctx: Context, chart_id: int, new_sql: str | None, explain: str |
     db = database_of(card)
     allowed, err = sql_rules(ctx, db)
     err = (
-        err or sqlcheck.check(new_sql, old, allowed, engine_of(db)) or _sql_twin(ctx, dashboard_id, db, new_sql)
+        err
+        or sqlcheck.check(new_sql, old, allowed, engine_of(db))
+        or _sql_twin(ctx, dashboard_id, db, new_sql)
         or sql_top_n_flip(ctx.said, old, new_sql, str(card.get("name") or ""))
     )
     if err:

@@ -8,7 +8,6 @@ import pytest
 from app.ai import agent as A
 from app.ai.agent import Turn, honest_reply, in_plan, plan_items
 from tests.helpers import run_agent
-from tests.test_build import mb  # noqa: F401  (the same fake Sales dashboard 4)
 
 
 def calls(*pairs):
@@ -16,7 +15,7 @@ def calls(*pairs):
 
 
 # ---------------------------------------------------------------- no preview claimed without one
-def test_a_preview_claimed_without_a_proposal_is_replaced(svc, store, mb, alice):  # noqa: F811
+def test_a_preview_claimed_without_a_proposal_is_replaced(svc, store, mb, alice):
     failing = calls(("propose_change", {"chart_id": 999, "field": "display", "new_value": "line"}))
     lie = Turn(text="I've prepared a preview of the line chart. Compare Before and After, then Approve or Reject.")
     out, _ = run_agent(svc, store, alice, 4, [failing, lie], "make it a line")
@@ -51,7 +50,7 @@ def chart(title, column):
     return {"title": title, "display": "bar", "table": "orders", "query": {"metric": "count", "group_by": [column]}}
 
 
-def test_a_chart_swapped_in_for_a_planned_one_is_refused(svc, store, mb, alice):  # noqa: F811
+def test_a_chart_swapped_in_for_a_planned_one_is_refused(svc, store, mb, alice):
     store.add_message(alice, 4, "user", "add new charts")
     store.add_message(alice, 4, "assistant", PLAN.replace("Customers by Segment", "Orders by City"))
     swapped = calls(("propose_new_chart", chart("Orders by City", "city")),
@@ -63,7 +62,7 @@ def test_a_chart_swapped_in_for_a_planned_one_is_refused(svc, store, mb, alice):
     assert out["proposal"] and "Not in this preview from what you said yes to: Total Revenue by Segment" in out["reply"]
 
 
-def test_a_chart_the_user_adds_with_their_yes_is_allowed(svc, store, mb, alice):  # noqa: F811
+def test_a_chart_the_user_adds_with_their_yes_is_allowed(svc, store, mb, alice):
     store.add_message(alice, 4, "user", "add a chart")
     store.add_message(alice, 4, "assistant", "Here is my plan:\n1. Orders by City: count by city\n\nShall I build it?")
     both = calls(("propose_new_chart", chart("Orders by City", "city")),
@@ -122,7 +121,7 @@ def test_same_chart_other_words_is_in_the_offer_another_chart_is_not():
         assert not in_plan(title, offer, "yes")
 
 
-def test_an_offered_chart_that_cannot_be_built_is_not_swapped_and_the_reply_says_why(svc, store, mb, alice):  # noqa: F811
+def test_an_offered_chart_that_cannot_be_built_is_not_swapped_and_the_reply_says_why(svc, store, mb, alice):
     """Live (dashboard 302): "Monthly New Customers" needs a sign-up date the table lacks; "Customers by State" was
     built instead, without a word."""
     store.add_message(alice, 4, "user", "can you suggest me few more charts?")
@@ -140,7 +139,7 @@ def test_an_offered_chart_that_cannot_be_built_is_not_swapped_and_the_reply_says
     assert "Top 5 Payment Modes" in out["reply"]  # not tried at all: still named
 
 
-def test_the_same_change_sent_twice_is_in_the_preview_once(svc, store, mb, alice):  # noqa: F811
+def test_the_same_change_sent_twice_is_in_the_preview_once(svc, store, mb, alice):
     """Live (BUG-62 run): after another chart failed, the model sent a prepared chart again; it was shown twice."""
     same = ("propose_new_chart", chart("Orders by City", "city"))
     out, _ = run_agent(svc, store, alice, 4, [calls(same), calls(same), Turn(text="ok")], "add orders by city", "v3")
@@ -156,7 +155,7 @@ def test_why_not_built_names_only_the_column():
     assert why_not_built("Orders by City", steps) == ""
 
 
-def test_a_column_in_another_table_is_named_not_called_missing(svc, mb, alice):  # noqa: F811
+def test_a_column_in_another_table_is_named_not_called_missing(svc, mb, alice):
     """Live: "Revenue by Order Status (the data has no order status column)" while the orders table has it."""
     from app.ai.agent import table_with, why_not_built
 
@@ -179,7 +178,7 @@ MODES = {"title": "Orders by payment mode", "display": "pie", "table": "orders",
          "query": {"metric": "count", "group_by": [{"column": "payment_mode"}]}}  # fmt: skip
 
 
-def test_offer_charts_keeps_only_what_can_be_built(svc, mb, alice):  # noqa: F811
+def test_offer_charts_keeps_only_what_can_be_built(svc, mb, alice):
     from app.ai import tools
 
     ctx = svc.context(alice, [4])
@@ -191,7 +190,7 @@ def test_offer_charts_keeps_only_what_can_be_built(svc, mb, alice):  # noqa: F81
     assert tools.run_tool(ctx, "offer_charts", {"dashboard_id": 4, "charts": []}).get("error")
 
 
-def test_suggested_charts_are_listed_by_the_app_only_when_they_can_be_built(svc, store, mb, alice):  # noqa: F811
+def test_suggested_charts_are_listed_by_the_app_only_when_they_can_be_built(svc, store, mb, alice):
     out, _ = run_agent(svc, store, alice, 4, [calls(("offer_charts", {"charts": [GOOD, NO_COLUMN, MODES]})),
                                               Turn(text="Here you go.")],
                        "can you suggest me few more charts?", "v3")  # fmt: skip
@@ -207,7 +206,7 @@ WORDS_ONLY = ("Here are 2 charts you could add:\n1. **Monthly New Customers**: s
               "2. **Revenue by city**: sales per city\nWould you like me to add any of these?")  # fmt: skip
 
 
-def test_charts_suggested_in_words_only_are_sent_back_to_be_checked(svc, store, mb, alice):  # noqa: F811
+def test_charts_suggested_in_words_only_are_sent_back_to_be_checked(svc, store, mb, alice):
     out, model = run_agent(svc, store, alice, 4, [Turn(text=WORDS_ONLY), calls(("offer_charts", {"charts": [GOOD]})),
                                                   Turn(text="ok")], "any ideas for more charts?", "v3")  # fmt: skip
     assert "offer_charts" in str(model.history) or any("offer_charts" in str(r) for r in model.results)
@@ -215,12 +214,12 @@ def test_charts_suggested_in_words_only_are_sent_back_to_be_checked(svc, store, 
     assert "Would you like me to add it?" in out["reply"]
 
 
-def test_sent_back_once_only(svc, store, mb, alice):  # noqa: F811
+def test_sent_back_once_only(svc, store, mb, alice):
     out, _ = run_agent(svc, store, alice, 4, [Turn(text=WORDS_ONLY), Turn(text=WORDS_ONLY)], "any ideas?", "v3")
     assert "Revenue by city" in out["reply"]  # not checked, but the user still gets an answer
 
 
-def test_a_yes_to_an_offer_builds_it_and_is_never_offered_again(svc, store, mb, alice):  # noqa: F811
+def test_a_yes_to_an_offer_builds_it_and_is_never_offered_again(svc, store, mb, alice):
     """Live: "yes, please" to one offered chart got the same offer back instead of a preview."""
     store.add_message(alice, 4, "user", "suggest a chart about revenue")
     store.add_message(alice, 4, "assistant", A.offer_reply([{"title": "Revenue by city", "display": "bar",
@@ -249,7 +248,7 @@ def test_a_request_for_suggestions_is_not_a_request_to_build(said, only):
     assert A.only_suggestions(said) is only
 
 
-def test_asked_for_suggestions_nothing_is_built(svc, store, mb, alice):  # noqa: F811
+def test_asked_for_suggestions_nothing_is_built(svc, store, mb, alice):
     """Live (First Sales): "suggest 2 charts showing order line value ..." came back as a preview of one chart."""
     script = [calls(("offer_charts", {"charts": [GOOD]})), calls(("propose_new_chart", GOOD)), Turn(text="ok")]
     out, model = run_agent(svc, store, alice, 4, script, "suggest 2 charts about revenue", "v3")
@@ -261,7 +260,7 @@ SQL_OFFER = ("The order_items table stores order ids as numbers while the review
              "joined in the query builder. Would you like me to build this chart using a SQL query instead?")  # fmt: skip
 
 
-def test_sql_is_never_offered_where_no_sql_chart_can_be_made(svc, store, mb, alice):  # noqa: F811
+def test_sql_is_never_offered_where_no_sql_chart_can_be_made(svc, store, mb, alice):
     """Live (dashboard 320): SQL was offered; the "yes" ended in "cannot be done". Now a SQL chart can be made on any
     dashboard where the user may write SQL, so the offer is withheld only where Metabase does not let them."""
     mb.dashboards[4]["dashcards"] = [dc for dc in mb.dashboards[4]["dashcards"] if dc.get("card_id") == 50]
@@ -270,7 +269,7 @@ def test_sql_is_never_offered_where_no_sql_chart_can_be_made(svc, store, mb, ali
     assert "SQL" not in out["reply"] and out["reply"].endswith(A.NO_SQL_HERE)
 
 
-def test_the_way_a_chart_is_made_is_never_offered_to_the_user(svc, store, mb, alice):  # noqa: F811
+def test_the_way_a_chart_is_made_is_never_offered_to_the_user(svc, store, mb, alice):
     # the user knows nothing of SQL or the query builder: "shall I use SQL?" goes back once for plain words
     mb.dashboards[4]["dashcards"] = [dc for dc in mb.dashboards[4]["dashcards"] if dc.get("card_id") == 50]
     plain = "Would you like me to add a chart of the average review score for each category?"
@@ -284,7 +283,10 @@ def test_the_way_a_chart_is_made_is_never_offered_to_the_user(svc, store, mb, al
 def test_ids_of_different_kinds_are_called_unlinkable_even_with_sql():
     from app.integrations import mbql
 
-    fields = [{"id": 1, "name": "order_id", "base_type": "type/Integer"}, {"id": 2, "name": "x", "base_type": "type/Integer"}]
+    fields = [
+        {"id": 1, "name": "order_id", "base_type": "type/Integer"},
+        {"id": 2, "name": "x", "base_type": "type/Integer"},
+    ]
     other = {"name": "reviews", "table_id": 9, "fields": [{"id": 3, "name": "order_id", "base_type": "type/Text"},
              {"id": 4, "name": "score", "base_type": "type/Integer"}]}  # fmt: skip
     with pytest.raises(mbql.QueryError, match="with SQL either"):

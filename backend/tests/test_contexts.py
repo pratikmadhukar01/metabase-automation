@@ -54,7 +54,9 @@ def test_snapshot_has_chart_kinds_columns_filters_tables_and_sql(svc, store, ali
         and "app_users" not in s  # hidden in Metabase: never shown
     )
     assert "OTHER TABLES the user may see in Metabase" in s
-    assert "\ncustomers, products, order_items, kaggle.orders, kaggle.order_items, kaggle.sellers\n" in s  # schema.table
+    assert (
+        "\ncustomers, products, order_items, kaggle.orders, kaggle.order_items, kaggle.sellers\n" in s
+    )  # schema.table
     assert "42: SELECT payment_mode, COUNT(*)" in s and "{{city}}" in s
 
 
@@ -125,7 +127,9 @@ def test_agent_uses_the_chosen_version_and_counts_tokens(svc, store, alice):
     store.add_message(alice, 4, "user", "hi")
     model = FakeModel([Turn(text="Hello", usage={"input": 100, "output": 5, "cached": 60})])
     out = Agent(model, "v2").handle(svc, alice, 4, "hi")
-    assert "DATA START" in model.system and len(model.declarations) == 30  # offer_charts, propose_new_sql_chart, check_data added
+    assert (
+        "DATA START" in model.system and len(model.declarations) == 30
+    )  # offer_charts, propose_new_sql_chart, check_data added
     assert out["usage"] == {
         "context_version": "v2",
         "prompt_version": contexts.prompt_version("v2"),
@@ -201,7 +205,7 @@ def test_counts_are_worked_out_and_each_chart_names_its_tab(svc, store, alice):
         assert '"Sales" (3 charts: 2 scalar, 1 bar): Total Revenue, Average Order Value, ' + long in s
         assert '"Payments" (3 charts: 2 bar, 1 pie): Sales by Payment Mode, Orders by City, ' + long in s
         if version != "v1":
-            assert f'41 | {long} | bar |' in s and '| tab: "Sales"' in s and '| tab: "Payments"' in s
+            assert f"41 | {long} | bar |" in s and '| tab: "Sales"' in s and '| tab: "Payments"' in s
 
 
 def test_no_tabs_still_gets_the_count_and_no_tab_column(svc, store, alice):

@@ -634,7 +634,9 @@ def test_undo_only_the_colour_puts_the_default_colour_back(svc, mb, alice):
     svc.approve(alice, build(svc, alice, "propose_chart_format", chart_id=40, color="orange")["id"])
     ctx = svc.context(alice, [4])
     ctx.said = "make it purple"  # the default colour only when the user asks to undo, reset or remove one
-    assert "default colour" in tools.run_tool(ctx, "propose_chart_format", {"chart_id": 40, "color": "default"})["error"]
+    assert (
+        "default colour" in tools.run_tool(ctx, "propose_chart_format", {"chart_id": 40, "color": "default"})["error"]
+    )
     ctx.said = "undo just the colour change from my last change"
     out = tools.run_tool(ctx, "propose_chart_format", {"chart_id": 40, "color": "default"})
     ops = ctx.proposals[out["proposal_id"]]["ops"]

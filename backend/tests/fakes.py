@@ -133,8 +133,17 @@ class FakeMetabase:
         d = self.dashboards.get(card.get("dashboard_id"))
         if d is not None:
             d.setdefault("dashcards", []).append(
-                {"id": self._new("id"), "card_id": card["id"], "row": 99, "col": 0, "size_x": 6, "size_y": 4,
-                 "dashboard_tab_id": None, "parameter_mappings": [], "visualization_settings": {}}
+                {
+                    "id": self._new("id"),
+                    "card_id": card["id"],
+                    "row": 99,
+                    "col": 0,
+                    "size_x": 6,
+                    "size_y": 4,
+                    "dashboard_tab_id": None,
+                    "parameter_mappings": [],
+                    "visualization_settings": {},
+                }
             )
 
     def _card(self, method, cid, action, j):

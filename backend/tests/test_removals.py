@@ -4,7 +4,6 @@ from app.ai.agent import Turn
 from app.changes import removals
 from app.services.service import public
 from tests.helpers import run_agent
-from tests.test_build import mb  # noqa: F401  (the same fake Sales dashboard 4: charts 41, 42 and 50)
 
 
 def remove(*ids, extra=()):

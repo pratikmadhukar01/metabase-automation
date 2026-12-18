@@ -4,7 +4,6 @@ following chart: payment methods" became a pie, then a row chart)."""
 from app.ai.tools.charts import type_unnamed
 from tests.helpers import run_agent
 from tests.test_bundle import calls
-from tests.test_build import mb  # noqa: F401  (the same fake Sales dashboard 4)
 
 
 class Ctx:
@@ -39,6 +38,6 @@ def test_the_agent_asks_instead_of_picking(svc, store, mb, alice):
     out, model = run_agent(svc, store, alice, 4, [pick], "change the chart type of avg by city to another type")
     assert out["proposal"] is None
     err = model.results[0][0]["response"]["error"]
-    assert "did not say which chart type" in err and "it is a \"bar\" chart now" in err
+    assert "did not say which chart type" in err and 'it is a "bar" chart now' in err
     out, _ = run_agent(svc, store, alice, 4, [pick], "make avg by city a pie chart")
     assert out["proposal"] and out["proposal"]["new"] == "pie"

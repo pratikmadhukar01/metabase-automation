@@ -118,7 +118,7 @@ def test_each_preview_in_the_chat_says_what_became_of_it(svc, store, alice):
             getattr(svc, result)(alice, p["id"])
     store.add_message(alice, 4, "user", "group these charts into tabs")
     said = [t for role, t in build(svc, alice, "v3").history if role == "model"]
-    assert said[0].endswith("-> REJECTED, not on the dashboard]") and said[0].startswith("[proposed: ")
+    assert said[0].endswith("-> rejected, not on the dashboard]") and said[0].startswith("[proposed: ")
     assert said[1].endswith("-> approved, on the dashboard]") and said[2].endswith("-> waiting for Approve or Reject]")
 
 

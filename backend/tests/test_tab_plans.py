@@ -100,3 +100,31 @@ def test_the_reader_is_you_not_the_analyst():
         == "I see you have asked twice; it is your call."
     )
     assert A.to_you("Filter by the user id.") == "Filter by the user id."
+
+
+def test_a_rejection_never_stops_what_the_user_asks_for_now(svc, store, mb, alice):
+    """BUG-91 (live): "Add a bar chart of orders by hour of the day" got "this chart was also recently rejected"."""
+    refusal = Turn(text='Adding this chart ("Orders by Hour of Day") was also recently rejected. Is there another one?')
+    built = Turn(text="Here you go.")
+    res, model = run_agent(svc, store, alice, 4, [refusal, built], "Add a bar chart of orders by hour of the day")
+    assert "build_asked" in str(res["steps"]) and "recently rejected" not in res["reply"]
+    assert any("asking for this NOW" in str(r) for r in model.results)
+    assert A.refuses_for_a_rejection("Could you please add it back?", "You rejected it earlier.")
+    assert not A.refuses_for_a_rejection("Why didn't you add it?", "You rejected it earlier, so I left it out.")
+    assert not A.refuses_for_a_rejection("Add a pie of sales by city", "Which city field should I use?")
+
+
+def test_app_notes_and_other_people_are_not_in_the_reply():
+    said = plain.say(
+        "As noted in recent changes, that chart was rejected by you or someone else, so I left it out.", {}
+    )
+    assert said == "That chart was rejected by you, so I left it out."
+    for said, plain_said in (
+        (
+            "Because the recent changes showed that chart had been rejected, I asked.",
+            "Because that chart had been rejected, I asked.",
+        ),
+        ("I saw in the recent activity that this chart had been rejected.", "I saw that this chart had been rejected."),
+        ("I noticed in our recent history that you had rejected it.", "I noticed that you had rejected it."),
+    ):
+        assert plain.say(said, {}) == plain_said

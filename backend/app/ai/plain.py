@@ -8,6 +8,7 @@ code name ("order_purchase_timestamp"); Metabase's own display names stand in ("
 works for any schema."""
 
 import re
+from collections.abc import Callable
 from typing import Any
 
 from app.ai.tools import tables as _tables
@@ -37,17 +38,37 @@ _CODE_NAME = re.compile(r"`?\b([A-Za-z][A-Za-z0-9]*(?:[._][A-Za-z0-9]+)+)\b`?")
 _BACKTICK = re.compile(r"`([^`\n]{1,80})`")
 _JOIN = re.compile(r",?\s*joining\s+([\w.]+)\s+on\s+[\w.]+\s*=\s*[\w.]+", re.I)
 _METHOD_SENTENCE = re.compile(r"[^.!?\n]*\b(query[- ]builder|MBQL|native query)\b[^.!?\n]*[.!?]?\s*", re.I)
-_SQL_PHRASES = [  # our own wording and the model's: the chart is what matters, not how it is made
-    (re.compile(r",?\s*with its own SQL\b", re.I), ""),
-    (re.compile(r"\bthe SQL query changes\b", re.I), "what the chart shows changes"),
-    (re.compile(r"\b(a|an)\s+(custom\s+|new\s+)?SQL(-based)?\s+(chart|query|version)\b", re.I), r"a \2chart"),
-    (re.compile(r"\b(the|this|its)\s+SQL(\s+query)?\b", re.I), r"\1 chart"),
-    (re.compile(r",?\s*\b(using|with|in|via|through)\s+(a\s+)?(custom\s+)?SQL(\s+query)?\b", re.I), ""),
-    (re.compile(r"\bSQL\s+(charts?)\b", re.I), r"\1"),
-    (re.compile(r"\bscalar\b", re.I), "number"),  # Metabase's name for a number tile
-    (re.compile(r"\bCount of rows\b"), "Number of records"),  # the query's own words for a count
-    (re.compile(r"\bcount of rows\b"), "number of records"),
-]
+_SQL_PHRASES: list[tuple[re.Pattern[str], str | Callable[[re.Match[str]], str]]] = (
+    [  # our own wording and the model's: the chart is what matters, not how it is made
+        (
+            re.compile(
+                r"\b(?:as (?:noted|shown|listed|mentioned) in (?:the )?recent changes|according to (?:the )?recent "
+                r"changes),?\s*(\w?)",
+                re.I,
+            ),  # the app's notes are not something the user sees
+            lambda mt: mt[1].upper() if mt.start() == 0 or mt.string[: mt.start()].rstrip()[-1:] in ".!?\n" else mt[1],
+        ),
+        (
+            re.compile(
+                r"\b(?:the |our |my )?recent (?:changes|activity|history)(?: notes)? (?:showed|said|listed|noted|"
+                r"says|shows|lists) (?:that (?=(?:you|it|this|these|the|a|an|they|we|i)\b))?",
+                re.I,
+            ),
+            "",
+        ),  # "the recent changes showed that X" -> "X"
+        (re.compile(r" (?:in|from) (?:the |our |my )?recent (?:changes|activity|history)(?: notes)?\b", re.I), ""),
+        (re.compile(r"\b(by )?you or someone else\b", re.I), r"\1you"),  # the chat and its changes are this user's own
+        (re.compile(r",?\s*with its own SQL\b", re.I), ""),
+        (re.compile(r"\bthe SQL query changes\b", re.I), "what the chart shows changes"),
+        (re.compile(r"\b(a|an)\s+(custom\s+|new\s+)?SQL(-based)?\s+(chart|query|version)\b", re.I), r"a \2chart"),
+        (re.compile(r"\b(the|this|its)\s+SQL(\s+query)?\b", re.I), r"\1 chart"),
+        (re.compile(r",?\s*\b(using|with|in|via|through)\s+(a\s+)?(custom\s+)?SQL(\s+query)?\b", re.I), ""),
+        (re.compile(r"\bSQL\s+(charts?)\b", re.I), r"\1"),
+        (re.compile(r"\bscalar\b", re.I), "number"),  # Metabase's name for a number tile
+        (re.compile(r"\bCount of rows\b"), "Number of records"),  # the query's own words for a count
+        (re.compile(r"\bcount of rows\b"), "number of records"),
+    ]
+)
 
 
 def names() -> dict[str, str]:

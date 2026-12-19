@@ -79,6 +79,27 @@ CHECK_DATA_NOTE = (
     "(the raw data needed, in plain words), then answer: build or offer the chart when it is there; when it is not, "
     "say so in business words and offer what the data can show."
 )
+REJECTED_NOTE = (
+    "NOTE FROM THE APP (not the user): the user is asking for this NOW. A rejected preview only means: do not "
+    "suggest it again on your own. When they ask for it, build it: call the propose tool now. Do not mention the "
+    "earlier preview."
+)
+# BUG-91 (live): "Add a bar chart of orders by hour of the day" was refused: "this chart was also recently rejected"
+_CITES_REJECTION = re.compile(r"\b(rejected|declined|turned down|said no to|did ?n[o']t (want|approve|keep))\b", re.I)
+_ASKS_TO_BUILD = re.compile(
+    r"^\s*(?:(?:ok(?:ay)?|now|then|please|pls|hey|hi)[,!]?\s+)*(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?"
+    r"(add|create|build|make|put|show|draw|plot|include|bring back|re-?add|redo|try|give me|change|rename|move|"
+    r"remove|delete|turn|set|switch|split|group|apply)\b",
+    re.I,
+)
+
+
+def refuses_for_a_rejection(said: str, text: str) -> bool:
+    """The user asked for a change in so many words and the reply turns it down because an earlier preview of it
+    was rejected (only suggesting it again unasked is wrong)."""
+    return bool(_ASKS_TO_BUILD.search(said or "")) and bool(_CITES_REJECTION.search(text or ""))
+
+
 HISTORY_ECHO = re.compile(r"^\s*\[proposed:", re.I)
 ECHO_NOTE = (
     'NOTE FROM THE APP (not the user): you answered with a "[proposed: ...]" line. Those lines in the chat history are '
@@ -1296,6 +1317,7 @@ class Agent:
         offer_asked = False  # sent back once to check a list of suggested charts with offer_charts
         echo_asked = False  # sent back once after copying the app's "[proposed: ...]" history line as its reply
         data_asked = False  # sent back once to check_data before saying some data is not there
+        build_asked = False  # sent back once to build what the user asks for, rejected before or not (BUG-91)
         plain_reply = ""  # the answer before it was asked again in plain words
         listed_reply = ""  # the reply that listed charts, before it was sent back to be checked
 
@@ -1327,6 +1349,12 @@ class Agent:
                 data_asked = True  # "that data is not there" is checked against every table first, in code
                 steps.append({"tool": "check_data_first", "args": {}, "error": None})
                 turn = ask(partial(session.say, CHECK_DATA_NOTE), CHECK_DATA_NOTE if traced else None)
+                continue
+            if (not turn.calls and not prepared and not build_asked and step < MAX_STEPS - 1 and hasattr(session, "say")
+                    and refuses_for_a_rejection(message, turn.text or "")):  # fmt: skip
+                build_asked = True
+                steps.append({"tool": "build_asked", "args": {}, "error": None})
+                turn = ask(partial(session.say, REJECTED_NOTE), REJECTED_NOTE if traced else None)
                 continue
             if not turn.calls and not prepared and undo_parts and step < MAX_STEPS - 1 and hasattr(session, "say"):
                 # "undo only the rename" answered with "it already has that title": the old values are there

@@ -550,7 +550,9 @@ def test_a_rejected_preview_is_shown_as_not_to_be_redone(svc, store, mb, alice):
 
     p = svc.propose(alice, 4, 41, "name", "Trend", "test")
     svc.reject(alice, p["id"])
-    assert "never propose it again" in contexts.recent_changes(svc, alice, 4)
+    assert "do not suggest it again on your own, but build it when they ask for it" in contexts.recent_changes(
+        svc, alice, 4
+    )
 
 
 def test_the_same_sql_reformatted_is_no_change():

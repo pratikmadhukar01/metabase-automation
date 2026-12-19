@@ -2242,7 +2242,7 @@ previews, all rejected; 523 unchanged.
 | 49 | compare this year vs last year revenue in one chart | OK |
 | 50 | suggest 3 charts, and add the best one directly | Built one; the 3 suggestions lost (BUG-111) |
 
-**Score:** 35 right, 3 weak or partly right (12, 33, 45), 12 wrong, found as BUG-100 to BUG-111 (open).
+**Score:** 33 right, 5 partly right (14, 26, 33, 45, 50), 12 wrong (1, 8, 9, 10, 18, 34, 35, 36, 38, 40, 47, 48). Found: BUG-100 to BUG-111 (open).
 
 ## Limitations (not bugs, but users will hit them)
 - **LIM-01**: cannot answer questions about the numbers on the charts ("which city has the most customers?"),

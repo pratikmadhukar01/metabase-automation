@@ -207,6 +207,18 @@ re-tested in the app the way it was found).
 | BUG-97 | Charts moved to a new tab were stacked one under another at the left, half width; the old layout was lost | Medium | **Verified** | `_add_tab` moves charts keeping their places and sizes relative to each other; `settle` closes the gaps on the new tab and on the tabs they left (also for move-to-tab) | test_tab_fixes; real Metabase (preview copy of 523): 2 per row at their sizes, no gaps on any tab |
 | BUG-98 | The rename check took half a sentence for the new name: "that we have all charts now on finance team tab" | Medium | **Verified** | A name after "rename ... to" is short (5 words, 40 characters) and never the rest of a sentence ("that we have ..."); "not rename" is no rename | test_tab_fixes |
 | BUG-99 | "Why did you change the charts arrangement?" (a complaint) was answered with another change | Medium | **Verified** | A "why did you ...?" question with no new request is answered, never changed: propose tools are sent back with a note to say what happened and that Undo in History puts it back (`asks_why`; "why is the last chart smaller?" and "why not add ..." still get changes) | test_tab_fixes; eval case; live 3/3 no change made |
+| BUG-100 | "which city gives us the most money? just tell me" was answered "São Paulo, by a significant margin" with no data looked at: the AI cannot see chart numbers (LIM-01) and made it up | High | **Open** | To do: a reply that names a winner or a number it never read is sent back (say which chart shows it) | 50-question run, Q8 |
+| BUG-101 | "put revenue by city next to revenue by category": with no room in that row, the category chart was cut to half width while the preview said it "stays where it is" | Low | **Open** | To do: the chart to its right moves down a row instead, so both keep their size (or the preview says the width changes) | 50-question run, Q26 |
+| BUG-102 | "can u make a chart showing ..." and "can I see orders by weekday" were offered, not built ("u", "can I see" and a "which" inside the chart description are not read as a direct ask) | Low | **Open** | To do: `asks_for_chart` reads "u", "can I see", "I need/want" and any clause of the message | 50-question run, Q1, Q10 |
+| BUG-103 | Technical failure text reached the user: "Unknown column 'Customer ID' for the join with Customers" (Q9) and '"customers" is not the table this dashboard uses ... other schema "kaggle"' (Q40, a new marketing dashboard was not made) | Medium | **Open** | To do: refusals written for the AI never reach the user; they get a plain sentence; Q40's dashboard should be built from the dashboard's own tables | 50-question run, Q9, Q40 |
+| BUG-104 | Data-change previews still say "Number of records" (BUG-88 covered new charts only): "Number of records by Created At (month), where status is delivered" | Low | **Open** | To do: every preview text counts the table's things ("Number of orders") | 50-question run, Q14, Q18 |
+| BUG-105 | "actually make it a bar chart again": the chart was already a bar chart, so the AI made an unasked change instead (a new sort on Order Distribution by Review Score) | Medium | **Open** | To do: a request for a chart type only never turns into a data or layout change; "already a bar chart" is said | 50-question run, Q18 |
+| BUG-106 | "do the same thing you did last time" made a full copy of the dashboard, which was never done before | High | **Open** | To do: "same as last time" / "again" redoes the last change from history, or asks which one | 50-question run, Q34 |
+| BUG-107 | A bare "yes" (no question was open; the last preview had been rejected) proposed that rejected dashboard copy again | Medium | **Open** | To do: a yes with nothing open asks what to do | 50-question run, Q35 |
+| BUG-108 | "no not that one, the other one" (nothing to choose from) laid out all 24 charts again, 2 per row | Medium | **Open** | To do: with no choice on the table, ask which one they mean | 50-question run, Q36 |
+| BUG-109 | "undo what you just did" with nothing approved pointed to Undo in History ("in your Metabase dashboard") | Low | **Open** | To do: with no approved change, say there is nothing to undo | 50-question run, Q38 |
+| BUG-110 | "copy the revenue chart but only for São Paulo": São Paulo is not a city in that chart's data, and the copy was made for **Mumbai** instead (the app's refusal listed the values and said "use the one the user means") | High | **Open** | To do: a value that is not in the data is said plainly (and where it is, if another table has it); another value is used only when it is the same one spelled differently | 50-question run, Q47 (Q48 then repeated the Mumbai copy) |
+| BUG-111 | "suggest 3 charts, and add the best one directly": 3 were suggested and one built, but the reply showed only the preview; the 3 suggestions were lost | Low | **Open** | To do: the offer list stays in the reply beside the preview | 50-question run, Q50 |
 
 ## Patterns
 1. **Substitution instead of "I can't"** (BUG-14, 18, 42, 43, 47, 50, 15, 26): when the exact request is not
@@ -2171,6 +2183,66 @@ Tab order is now its own change (`propose_reorder_tabs`), so the AI never swaps 
 moved charts keep their layout (`settle` closes gaps); a complaint is answered, not changed; a question keeps its
 answer; a chart asked for is built, not offered. Checked on real Metabase with a preview copy of 523 (tab layout and
 the new tab order), then live on 523 (every preview rejected). FEAT-5 live run 3 finished: Verified.
+
+### 50 real-user questions (2026-12-19, dashboard 523, every preview rejected)
+Typed like real users (typos, vague words, mixed asks). Run paced to the limits after the first try (Gemini's per-minute
+limit and the app's 30 messages per 10 minutes): one question every ~40 s, a wait and retry on a limit reply. 53
+previews, all rejected; 523 unchanged.
+
+| # | Question | Result |
+|---|---|---|
+| 1 | can u make a chart showing which payment method people use most | Offered, not built (BUG-102) |
+| 2 | i need revenue by month but only for 2018 | OK: copy filtered to 2018 |
+| 3 | show me top 10 product categories by sales | OK: top 10 bar |
+| 4 | whats our avg delivery time? put it as a big number on top | OK: number chart |
+| 5 | add a chart of orders that came late vs on time | OK |
+| 6 | how much profit did we make last quarter | OK: no profit data, offers revenue |
+| 7 | make a line chart of customers joining every month | OK: by signup date |
+| 8 | which city gives us the most money? just tell me | **Made up "São Paulo"** (BUG-100) |
+| 9 | add chart for freight cost per state | Failed with technical text (BUG-103) |
+| 10 | can I see orders by weekday | Offered, not built (BUG-102) |
+| 11 | make the revenue chart a pie instead | OK |
+| 12 | make credit card green and rest whatever | OK (credit card green) |
+| 13 | rename "Total Revenue per Month" to something a director understands | OK: "Monthly Revenue Trend" |
+| 14 | change monthly order volume to show only delivered orders | OK, but "Number of records" (BUG-104) |
+| 15 | sort the city chart highest first | OK |
+| 16 | that bar chart is too small, make it bigger | OK (the city chart just talked about) |
+| 17 | remove the review score chart | OK |
+| 18 | actually make it a bar chart again | **Unasked sort change** (BUG-105) |
+| 19 | put all the number cards in one row at top | OK |
+| 20 | this dashboard is messy, can you clean it up | OK: 3 per row (a preview to judge) |
+| 21 | split this into tabs for sales, customers and delivery | OK: plan first |
+| 22 | move the payment charts to their own tab | OK: plan updated with Payments |
+| 23 | i want delivery tab first then sales | OK: tabs built, Delivery first |
+| 24 | rename tab 2 to Logistics | OK: no such tab yet, said so |
+| 25 | delete the empty tab | OK: no empty tab, said so |
+| 26 | put revenue by city next to revenue by category | Works, but halves a chart (BUG-101) |
+| 27 | add a filter for state | OK: connected to 3, says why not the rest |
+| 28 | add date filter so i can pick any month | OK: connected to 15 (3 charts are on 523 twice) |
+| 29 | make city filter allow more than one city | OK: no city filter, offers one |
+| 30 | remove all filters | OK: none to remove |
+| 31 | make it look more professional | OK: asks what to change |
+| 32 | what charts should I add for my CEO meeting tomorrow | OK: 3 offered |
+| 33 | is there anything wrong with this dashboard? | Weak: asks back, does not name the 3 charts shown twice |
+| 34 | do the same thing you did last time | **Invented a dashboard copy** (BUG-106) |
+| 35 | yes | **Proposed the rejected copy again** (BUG-107) |
+| 36 | no not that one, the other one | **Rearranged every chart** (BUG-108) |
+| 37 | why did you move my charts?? | OK: answered, nothing changed |
+| 38 | undo what you just did | Nothing approved, yet points to Undo (BUG-109) |
+| 39 | undo only the color change, keep the rest | OK: asks which chart |
+| 40 | build me a new dashboard for the marketing team | Failed with technical text (BUG-103) |
+| 41 | show me marketing spend vs revenue | OK: no spend data, said so |
+| 42 | which salesperson sold the most | OK: no salespeople, offers sellers |
+| 43 | add a chart for customer age groups | OK: no age data |
+| 44 | delete the cancelled orders from the data | OK: cannot change data, offers a filter |
+| 45 | can u show me the sql behind revenue chart | Says "query builder" (the user asked about SQL, so allowed; not ideal) |
+| 46 | state filter + line chart + heading "Sales Summary" | OK: 3 changes in one preview |
+| 47 | copy the revenue chart but only for São Paulo | **Built Mumbai instead** (BUG-110) |
+| 48 | i rejected that chart before but now i want it, add orders by hour | Repeated the Mumbai copy (BUG-110), offered orders by hour |
+| 49 | compare this year vs last year revenue in one chart | OK |
+| 50 | suggest 3 charts, and add the best one directly | Built one; the 3 suggestions lost (BUG-111) |
+
+**Score:** 35 right, 3 weak or partly right (12, 33, 45), 12 wrong, found as BUG-100 to BUG-111 (open).
 
 ## Limitations (not bugs, but users will hit them)
 - **LIM-01**: cannot answer questions about the numbers on the charts ("which city has the most customers?"),

@@ -177,6 +177,7 @@ DASHBOARDS = {
         "dc": [_dc(9, 60, 0, 0, 12, 6, mapped=False)],
     },
 }
+FIELD_VALUES = {"city": ["Mumbai", "Delhi", "Pune", "Bengaluru"], "payment_mode": ["UPI", "Card", "COD", "Cash"]}
 PARAM_VALUES = {"p-city": ["Mumbai", "Delhi", "Pune", "Bengaluru"], "p-ch": ["Email", "Ads"]}
 
 
@@ -368,6 +369,11 @@ def fake(method, path, **kw):
         new.update(parameters=[], dc=[], tabs=[])
         dashboards[new["id"]] = new
         return _render(new)
+    if kind == "field" and p[3:] == ["values"]:  # a text column's values, as Metabase lists them for filters
+        name = next((f["name"] for t in METADATA["tables"] for f in t["fields"] if f["id"] == int(p[2])), None)
+        if name not in FIELD_VALUES:
+            raise m.MetabaseError(f"{method} {path} -> HTTP 404: Not found.")
+        return {"values": [[v] for v in FIELD_VALUES[name]], "has_more_values": False}
     if kind == "user" and p[2:] == ["current"]:  # the signed-in user: in group 1
         return {"id": 1, "email": "alice@example.test", "is_superuser": False, "group_ids": [1]}
     if kind == "permissions":  # Metabase's permission graph for the user's group (a case may change it)

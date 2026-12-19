@@ -71,6 +71,7 @@ PROPOSAL_FIELDS = (
     "fingerprint",
     "ops",  # a chart's look: each setting it sets or removes (app/changes/format.py)
     "look",  # a new chart's size and colour: the dashboard's rules, its own pattern, the user's habits
+    "counted",  # what a count of rows counts ("orders"): previews say "Number of orders" (BUG-104)
     "tiles",  # the same look on visualizer tiles of that chart (their own settings win over the chart's)
 )
 

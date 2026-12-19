@@ -112,6 +112,7 @@ def _public(p: Proposal) -> JsonDict:
         out = _public_one(p)
         out["items"] = [
             {k: i[k] for k in ("kind", "chart_id", "chart_name", "field_label", "old", "new", "explain", "summary")}
+            | {"counted": i.get("counted")}
             for i in items
         ]
         out["summary"] = f"{len(items)} changes: " + "; ".join(i["summary"].rstrip(". ") for i in items)
@@ -139,6 +140,7 @@ def _public_one(p: Proposal) -> JsonDict:
         "new_dashboard_id": p.get("new_dashboard_id"),
         "explain": p.get("explain"),
         "new_sql": p.get("new_sql"),
+        "counted": p.get("counted"),  # what a count counts ("orders"): shown as "Number of orders" (BUG-104)
         "idea_key": p.get("idea_key"),  # the suggestion this change came from
         "focus": p.get("focus") if p.get("status") == "pending" else None,  # the changed charts, previewed alone
         "summary": (

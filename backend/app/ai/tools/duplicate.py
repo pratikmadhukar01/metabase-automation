@@ -39,12 +39,14 @@ def propose_duplicate_chart(
     display = new_display or card.get("display")
     new_sql = (new_sql or "").strip() or None
     spec = None
+    counted = None
     if new_query:  # live: "copy Total Revenue per Month and make the copy show only 2017" had no way to be built
         if new_sql:
             return {"error": "Give the copy new_sql (a SQL chart) or new_query (a query-builder chart), not both."}
         spec = _copy_query(ctx, chart_id, new_query)
         if "error" in spec:
             return spec
+        counted = spec.pop("_counted", None)
     if is_new_chart and not new_sql and spec is None:
         return {
             "error": (
@@ -73,6 +75,7 @@ def propose_duplicate_chart(
         "field": "duplicate",
         "dashboard_id": dashboard_id,
         "chart_name": card.get("name"),
+        "counted": counted,
         "new_title": title,
         "new_display": display,
         "old_sig": signature(dash["dashcards"]),
@@ -109,12 +112,13 @@ def _copy_query(ctx: Context, chart_id: int, query: dict) -> JsonDict:
     except mbql.QueryError as e:
         return {"error": f"{e} This chart's own query is {json.dumps(old)}: start from it and change only what "
                 "the user asked.", "columns": _columns(fields, query, lookup)}  # fmt: skip
-    bad = match_values(spec, fields)
+    bad = match_values(spec, fields, ctx)
     if bad:
         return {"error": bad}
     if mbql.describe(spec) == mbql.describe(old):
         return {"error": "That is the same query the chart has: leave new_query out for a plain copy."}
-    return spec
+    base = lookup(table_id)
+    return dict(spec, _counted=_tables.things(base)) if base else spec
 
 
 def propose_duplicate_dashboard(

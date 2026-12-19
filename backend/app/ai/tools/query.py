@@ -89,7 +89,7 @@ def propose_query(ctx: Context, chart_id: int, query: dict | None, explain: str 
         return {"error": str(e), "columns": _columns(fields, query if isinstance(query, dict) else None, lookup)}
     base = lookup(table_id)
     name = str(card.get("name") or "")
-    bad = match_values(new, fields)
+    bad = match_values(new, fields, ctx)
     if bad:
         return {"error": bad}
     wrong = (
@@ -122,6 +122,7 @@ def propose_query(ctx: Context, chart_id: int, query: dict | None, explain: str 
         "chart_name": card.get("name"),
         "old": old_text,
         "new": new_text,
+        "counted": _tables.things(base) if base else None,
         "old_query": old,
         "new_query": new,
         "explain": (explain or "").strip()[:300],

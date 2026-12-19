@@ -389,11 +389,41 @@ BUILD_NOT_OFFER = ("The user asked for this chart directly: build it now with pr
                    "ideas.")  # fmt: skip
 
 
+_OFFERS_INSTEAD = re.compile(
+    r"\bhere is my plan\b|\b(shall|should) i (build|add|create|make) (it|this|that|them|these)\b|\bwould you like me to "
+    r"(build|add|create|make) (it|this|that|them|these|one|a)\b|\bwant me to (build|add|create|make)\b",
+    re.I,
+)
+
+
+def offers_instead(text: str) -> bool:
+    """A reply that asks to build what was asked for, rather than building it."""
+    return bool(_OFFERS_INSTEAD.search(text or ""))
+
+
+_DIRECT_ASK = re.compile(
+    r"^\s*(?:(?:ok(?:ay)?|now|then|please|pls|hey|hi|so|also)[,!]?\s+)*(?:(?:can|could|would|will)\s+(?:you|u)\s+)?"
+    r"(?:please\s+|pls\s+)?(?:add|create|build|make|put|show|draw|plot|include|give me|get me)\b"
+    r"|^\s*(?:can|could|may)\s+i\s+(?:see|get|have)\b|^\s*i\s+(?:need|want|would like)\s+(?:a|an|the|to see|some)\b",
+    re.I,
+)
+_SEVERAL = re.compile(r"\b(dashboards?|charts|graphs|tabs?|few|several|some|multiple|\d+ (charts|graphs))\b", re.I)
+_CHART_WORD = re.compile(r"\b(charts?|graphs?|bar|line|pie|plot|kpi|card|tile|visual)\b", re.I)
+
+
 def asks_for_chart(said: str) -> bool:
-    """ "Show average freight value by category" / "add a chart of ...": one chart asked for, not ideas."""
-    if _ASKS_NUMBERS.search(said or ""):  # "can you show me how many orders arrive late?": a question about the data
+    """ "Show average freight value by category", "can u make a chart showing which ...", "can I see orders by
+    weekday": one chart asked for, not ideas (BUG-93, BUG-102). Each part of the message counts."""
+    if only_suggestions(said) or _ASKS_IDEAS.search(said or ""):
         return False
-    return bool(_ASKS_TO_BUILD.search(said or "")) and not only_suggestions(said) and not _ASKS_IDEAS.search(said or "")
+    for part in re.split(r"[,;.!?]+|\bbut(?: now)?\b|\band then\b", said or ""):
+        if not _DIRECT_ASK.search(part) or _SEVERAL.search(part):
+            continue  # a dashboard or several charts are planned first (BUG-102 re-test: "build me a new dashboard")
+        # "can you show me how many orders arrive late?": a question about the data, unless a chart is named
+        if _ASKS_NUMBERS.search(part) and not _CHART_WORD.search(part):
+            continue
+        return True
+    return False
 
 
 _ASKS_NUMBERS = re.compile(r"\b(how many|how much|what (is|are|was|were)|which|who|when)\b", re.I)
@@ -407,6 +437,13 @@ WHY_NOTE = ("The user is asking WHY (a question or complaint about what happened
 # the last thing that stopped the turn, for when the model gives no usable answer (BUG-07: never a bare "say it again")
 _WHICH_CHART = re.compile(r"ask them which one \((.+?)\)\.?$")
 _FOR_THE_MODEL = FOR_THE_MODEL  # one list of what marks a sentence written for the model (BUG-44)
+
+
+_TECH_IN_ERROR = re.compile(
+    r"\b(joins?|columns?|schemas?|tables?|fields?|query|queries|sql|mbql|metric|group_by|unknown|database|syntax|"
+    r"null|type error|[a-z]+_[a-z_]+|[a-z]+\.[a-z_]+)\b",
+    re.I,
+)
 
 
 def stopped_reason(steps: list[JsonDict]) -> str | None:
@@ -427,8 +464,8 @@ def stopped_reason(steps: list[JsonDict]) -> str | None:
     if not errors:
         return None
     first = re.sub(r'^"[^"]{1,80}":\s*', "", errors[-1]).split(". ")[0].strip().rstrip(".")
-    if not first or len(first) > 220 or _FOR_THE_MODEL.search(first):
-        return None
+    if not first or len(first) > 220 or _FOR_THE_MODEL.search(first) or _TECH_IN_ERROR.search(first):
+        return None  # BUG-103 (live): "Unknown column 'Customer ID' for the join with Customers" reached the user
     return first[0].upper() + first[1:] + "."
 
 
@@ -968,6 +1005,134 @@ _NOT_ABOUT_DATA = re.compile(  # access rights, and "I can't see the numbers the
 )
 
 
+# BUG-100 (live): "which city gives us the most money? just tell me" -> "São Paulo, by a significant margin", with no
+# data read: the assistant sees the dashboard's design and the tables' columns, never the numbers
+_DATA_QUESTION = re.compile(
+    r"\b(which|what|who|how much|how many|tell me|is it|are we|did we|do we)\b.{0,80}\b(most|least|highest|lowest|top|"
+    r"best|worst|biggest|smallest|more|less|total|average|number|count|growth|grew|trend|money|revenue|sales|orders?)\b",
+    re.I,
+)
+_NAMES_A_RESULT = re.compile(
+    r"\b(the (most|highest|largest|biggest|lowest|least|best|worst|top)\b|tops\b|leads\b|by a (wide|significant|large|"
+    r"clear|big) margin|ranks? (first|highest)|number one|came (first|top)|accounts? for \d|\d[\d,.]*\s*(%|percent|"
+    r"orders|customers|sales)|(₹|R\$|\$|€|£|rs\.?)\s?\d)",
+    re.I,
+)
+NUMBERS_NOTE = (
+    "NOTE FROM THE APP (not the user): you named a result (which is highest, a total, a figure), but you cannot see "
+    "the numbers: only the dashboard's design and the tables' columns. Never name a winner or a figure. Say plainly "
+    "that you cannot see the numbers, and which chart on the dashboard shows it (or offer to add one)."
+)
+NO_NUMBERS_REPLY = ("I can't see the numbers behind the charts, so I can't say which one is highest. The dashboard's "
+                    "charts show it; I can also add a chart that answers it directly.")  # fmt: skip
+
+
+def names_a_result(said: str, text: str) -> bool:
+    """A question about the data answered with a result the assistant cannot know."""
+    return bool(_DATA_QUESTION.search(said or "")) and bool(_NAMES_A_RESULT.search(text or ""))
+
+
+def without_results(text: str) -> str:
+    """The reply without its sentences that name a result; the fixed reply when nothing is left."""
+    parts = re.split(r"(?<=[.!?])\s+", (text or "").strip())
+    kept = " ".join(x for x in parts if x and not _NAMES_A_RESULT.search(x)).strip()
+    return kept if len(re.sub(r"\W", "", kept)) >= 30 else NO_NUMBERS_REPLY
+
+
+_UNDO = re.compile(
+    r"^\s*(please\s+)?(undo|revert|reverse|roll ?back)\b|\b(undo|revert) (it|that|this|what|the last|my|everything|"
+    r"all)\b|\bput (it|them|everything) back\b|\bchange it back\b",
+    re.I,
+)
+_BARE_YES = re.compile(
+    r"^\s*(yes|yep|yeah|yup|ok(ay)?|sure|go ahead|do it|please do|yes please|ok do it|fine)[\s.!]*$", re.I
+)
+_OTHER_ONE = re.compile(r"\b(the other one|not (that|this) one|a different one)\b", re.I)
+_SAYS_WHAT = re.compile(r"\b(make|change|rename|move|add|remove|delete|put|show|colou?r|type|line|bar|pie|title|filter|"
+                        r"tab|size|bigger|smaller|sort|top)\b", re.I)  # fmt: skip
+_HAS_CHOICES = re.compile(r"(^\s*\d+[.)]\s|\bor\b[^.?!\n]*\?)", re.M | re.I)
+_APP_PREVIEW = re.compile(r"^I've prepared a preview\b")
+
+
+def context_reply(said: str, last_reply: str, history: list[JsonDict], pending: list[JsonDict],
+                  charts: list[JsonDict]) -> str | None:  # fmt: skip
+    """Messages that only make sense against what happened, answered from it (no model call):
+    - "undo what you just did" with nothing approved (BUG-109: pointed to Undo in History),
+    - a bare "yes" when nothing waits for one (BUG-107: the rejected preview was proposed again),
+    - "no not that one, the other one" with nothing to choose from (BUG-108: every chart was laid out again)."""
+    approved = [p for p in history if p.get("status") == "applied"]
+    newest = max(history, key=lambda p: p.get("created_at") or 0, default={})
+    if _UNDO.search(said or "") and not pending and newest.get("status") != "applied":
+        if not approved:
+            return ("Nothing has been approved yet, so there is nothing to undo: a preview you reject never changes "
+                    "the dashboard. Tell me what you would like to change.")  # fmt: skip
+        return ("Your last preview was not approved, so it never changed the dashboard and there is nothing to undo "
+                "from it. To take back an earlier approved change, use Undo on it in History.")  # fmt: skip
+    closed = newest.get("status") in ("rejected", "superseded", "expired", "stale")
+    if _BARE_YES.match(said or "") and _APP_PREVIEW.match(last_reply or "") and not pending and closed:
+        how = "was rejected" if newest.get("status") == "rejected" else "is no longer open"
+        return (f"That preview {how}, so nothing is waiting for a yes. Tell me what you would like to change, or ask "
+                "for it again.")  # fmt: skip
+    bare_other = _OTHER_ONE.search(said or "") and not _SAYS_WHAT.search(said or "") and len((said or "").split()) <= 8
+    if bare_other and not _HAS_CHOICES.search(last_reply or ""):
+        named = [c for c in charts if str(c.get("name", "")).lower() in (said or "").lower()]
+        if not named:
+            return "Which one do you mean? Tell me the chart (or tab, or filter) by its name, and what to change."
+    return None
+
+
+_TYPE_ASK = re.compile(
+    r"\b(make|turn|change|switch|convert|show)\b[^.?!]{0,40}?\b(into |to |as )?(a |an )?(bar|line|pie|area|row|donut|"
+    r"doughnut|scatter|funnel|combo|number|scalar|table)( chart| graph)?\b",
+    re.I,
+)
+_MORE_THAN_TYPE = re.compile(
+    r"\b(filter|only|sort|top|bottom|per|where|group|by|month|week|year|day|colou?r|title|rename|call it|size|bigger|"
+    r"smaller|wider|move|tab|limit|exclude|include|between|sum|average|count|total|copy|duplicate|new|another|second|"
+    r"add|create|build)\b",
+    re.I,
+)
+OTHER_THAN_TYPE = ("propose_query", "propose_sql", "propose_layout", "propose_arrange", "propose_chart_format",
+                   "propose_highlight", "propose_table_columns", "propose_new_chart", "propose_new_sql_chart",
+                   "propose_duplicate_chart", "propose_new_dashboard")  # fmt: skip
+TYPE_ONLY_NOTE = ("The user asked only for a chart type of a chart on the dashboard. Use propose_change with field "
+                  "display. If the chart already has that type, tell them so in one sentence; never make a new chart "
+                  "or change anything else instead.")  # fmt: skip
+
+
+def asks_type_only(said: str) -> bool:
+    """ "actually make it a bar chart again": the chart type and nothing else."""
+    return bool(_TYPE_ASK.search(said or "")) and not _MORE_THAN_TYPE.search(said or "")
+
+
+_REDO = re.compile(
+    r"\b(same (thing|change|again|as (last time|before))|(like|as) (last time|before)|you did (last time|before)|"
+    r"do (it|that) again|repeat (it|that|the last))\b",
+    re.I,
+)
+
+
+def asks_redo(said: str) -> bool:
+    """ "Do the same thing you did last time": the last change again, nothing new."""
+    return bool(_REDO.search(said or ""))
+
+
+def redo_mismatch(made: JsonDict, last: JsonDict | None) -> str | None:
+    """An error when a "same as last time" change is not the last change (another kind or another dashboard edit)."""
+    if not last:
+        return ("There is no earlier change in this chat. Ask the user what they would like done; never guess a "
+                "change.")  # fmt: skip
+    said = public(last)["summary"].rstrip(". ")
+    status = {"applied": "approved", "rejected": "rejected", "undone": "undone"}.get(str(last.get("status")), "")
+    edit_type = lambda p: (p.get("edit") or {}).get("type")  # noqa: E731
+    if (made.get("kind") or "chart") == (last.get("kind") or "chart") and edit_type(made) == edit_type(last):
+        return None
+    return (
+        f'The user means the LAST change: "{said}"{" (" + status + ")" if status else ""}. Propose exactly that '
+        "again, or ask which change they mean. Never make a different change."
+    )
+
+
 def says_no_data(text: str) -> bool:
     """The reply says some data is not there ("there is no cost column", "I can't see the delivery dates"): the app
     then has it checked against every table (check_data) before the user hears it. Not a refusal about access rights,
@@ -1348,6 +1513,11 @@ class Agent:
                     f"{extra} A copied or new dashboard is made on its own, so I left out: {'; '.join(left_out)}. "
                     "Ask for it again after you approve this one."
                 ).strip()
+            built_titles = {n.strip().lower() for n in names if n and n != "None"}
+            still = [o for o in ctx.offered if str(o.get("title", "")).strip().lower() not in built_titles]
+            if still:  # BUG-111 (live): "suggest 3 charts, and add the best one" lost the 3 suggestions
+                service.remember_offer(user_id, dashboard_id, still)
+                extra = f"{extra}\n\n{offer_reply(still)}".strip()
             return done(reply=f"{head} {extra}".strip(), proposal=p)
 
         def final_answer(pending: list[JsonDict] | None) -> str | None:
@@ -1376,6 +1546,7 @@ class Agent:
         echo_asked = False  # sent back once after copying the app's "[proposed: ...]" history line as its reply
         data_asked = False  # sent back once to check_data before saying some data is not there
         build_asked = False  # sent back once to build what the user asks for, rejected before or not (BUG-91)
+        numbers_asked = False  # sent back once after naming a result it cannot see (BUG-100)
         plain_reply = ""  # the answer before it was asked again in plain words
         listed_reply = ""  # the reply that listed charts, before it was sent back to be checked
 
@@ -1398,6 +1569,15 @@ class Agent:
                     log.info("saved offer not previewed: %s", e.message)
                     steps.append({"tool": "preview", "args": {}, "error": e.message})
             prepared.clear()  # not all of them went through: the model builds them, told why
+        last_change = max(service.store.history(user_id, dashboard_id, 20), key=lambda p: p.get("created_at") or 0,
+                          default=None)  # fmt: skip
+        if last_change and asks_redo(message):  # "the same as last time": the last change's words count as said
+            ctx.said = f"{message} ({public(last_change)['summary']})"
+        settled = context_reply(message, ctx.last_reply, service.store.history(user_id, dashboard_id, 20),
+                                service.store.pending_for(user_id, dashboard_id), charts)  # fmt: skip
+        if settled:  # BUG-107 to 109 (live): answered from what happened, never a guess at a change
+            steps.append({"tool": "answered_from_history", "args": {}, "error": None})
+            return done(reply=settled, proposal=None)
         turn = ask(session.first, {"system": built.system, "history": built.history} if traced else None)
 
         for step in range(MAX_STEPS):
@@ -1407,6 +1587,21 @@ class Agent:
                 data_asked = True  # "that data is not there" is checked against every table first, in code
                 steps.append({"tool": "check_data_first", "args": {}, "error": None})
                 turn = ask(partial(session.say, CHECK_DATA_NOTE), CHECK_DATA_NOTE if traced else None)
+                continue
+            if (not turn.calls and not prepared and step < MAX_STEPS - 1 and hasattr(session, "say")
+                    and not ctx.offered and names_a_result(message, turn.text or "")):  # fmt: skip
+                if numbers_asked:  # said again: the sentences that name it go
+                    turn = Turn(text=without_results(turn.text or ""), calls=[], usage=turn.usage)
+                else:
+                    numbers_asked = True
+                    steps.append({"tool": "numbers_unseen", "args": {}, "error": None})
+                    turn = ask(partial(session.say, NUMBERS_NOTE), NUMBERS_NOTE if traced else None)
+                    continue
+            if (not turn.calls and not prepared and not build_asked and not plan and step < MAX_STEPS - 1
+                    and hasattr(session, "say") and asks_for_chart(message) and offers_instead(turn.text or "")):  # fmt: skip
+                build_asked = True  # BUG-102 (live): "can I see orders by weekday" got a one-chart plan to say yes to
+                steps.append({"tool": "build_asked", "args": {}, "error": None})
+                turn = ask(partial(session.say, BUILD_NOT_OFFER), BUILD_NOT_OFFER if traced else None)
                 continue
             if (not turn.calls and not prepared and not build_asked and step < MAX_STEPS - 1 and hasattr(session, "say")
                     and refuses_for_a_rejection(message, turn.text or "")):  # fmt: skip
@@ -1491,6 +1686,8 @@ class Agent:
                                "(nothing to offer again).")  # fmt: skip
                 if call["name"] == "offer_charts" and not plan and asks_for_chart(message):
                     unclear = unclear or BUILD_NOT_OFFER  # BUG-93 (live): "Show average freight value ..." was offered
+                if call["name"] in OTHER_THAN_TYPE and asks_type_only(message):
+                    unclear = unclear or TYPE_ONLY_NOTE  # BUG-105 (live): "make it a bar chart again" got a new sort
                 if call["name"] in PROPOSERS and asks_why(message):  # live (717): a complaint got another change
                     unclear = unclear or WHY_NOTE
                 unclear = (
@@ -1504,6 +1701,12 @@ class Agent:
                     call["name"], tracing.TOOL, {"tool.name": call["name"], "input.value": args if traced else None}
                 ) as ts:
                     response = {"error": unclear} if unclear else tools.run_tool(ctx, call["name"], args)
+                    if call["name"] in PROPOSERS and "error" not in response and asks_redo(message):
+                        made_id = str(response.get("proposal_id"))
+                        wrong = redo_mismatch(ctx.proposals.get(made_id) or {}, last_change)
+                        if wrong:  # BUG-106 (live): "do the same thing you did last time" made a dashboard copy
+                            ctx.proposals.pop(made_id, None)
+                            response = {"error": wrong}
                     tracing.attrs(ts, {"output.value": response if traced else None, "guard": bool(unclear)})
                     if response.get("error"):  # Gemini is told why, so it can fix it or ask the user
                         tracing.failed(ts, str(response["error"]))

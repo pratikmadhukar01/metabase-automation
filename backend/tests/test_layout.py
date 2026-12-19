@@ -439,9 +439,9 @@ def place(out, i):
 def test_beside_a_chart_keeps_that_chart_where_it_is(mb):
     """Live: "add the pie beside Order Count by Status" moved both charts to the top."""
     cards = shapes.clean_dashcards(mb.dashboards[4]["dashcards"])
-    out = layout.apply_layout(cards, 1, "place_beside", anchor=4)  # row 4 is full: they share By City's width
-    assert place(out, 4) == (4, 12, 6, 6) and place(out, 1) == (4, 18, 6, 6)
-    assert place(out, 3) == (4, 0, 12, 6) and place(out, 2) == (0, 6, 18, 4) and no_overlap(out)
+    out = layout.apply_layout(cards, 1, "place_beside", anchor=4)  # row 4 is full: the others move along (BUG-101)
+    assert place(out, 4)[2:] == (12, 6) and place(out, 1)[0] == place(out, 4)[0]  # By City keeps its width
+    assert {place(out, 1)[1], place(out, 4)[1]} == {0, 12} and no_overlap(out)
     room = [dict(c, size_x=6) if c["id"] == 4 else c for c in cards]  # free columns to its right
     out = layout.apply_layout(room, 1, "place_beside", anchor=4)
     assert place(out, 4) == (4, 12, 6, 6) and place(out, 1) == (4, 18, 6, 6) and no_overlap(out)
@@ -476,9 +476,10 @@ def test_beside_is_kept_even_when_the_model_sends_it_to_the_top(svc, store, mb, 
                                                    together_with=[43]), Turn(text="ok")],
                        "can you put Revenue beside By City chart ?")  # fmt: skip
     p = res["proposal"]
-    assert p["layout_action"] == "place_beside" and 'Beside "By City", which stays where it is' in p["new"]
+    assert p["layout_action"] == "place_beside" and 'Beside "By City", which keeps its size' in p["new"]
     svc.approve(alice, p["id"])
-    assert mb.place(4, 43)[:2] == (4, 12) and mb.place(4, 40)[0] == 4 and no_overlap(mb.dashboards[4]["dashcards"])
+    assert mb.place(4, 43)[0] == mb.place(4, 40)[0] and mb.place(4, 43)[2] == 12
+    assert no_overlap(mb.dashboards[4]["dashcards"])
 
 
 # ---------------------------------------------------------------- a new chart fills an empty place (live, 523)

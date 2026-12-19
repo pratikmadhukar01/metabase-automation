@@ -177,6 +177,67 @@ def _beside(t: JsonDict, anchor: JsonDict, others: list[JsonDict]) -> None:
         anchor["size_x"] = half
 
 
+def _insert_after(t: JsonDict, anchor: JsonDict, others: list[JsonDict]) -> bool:
+    """BUG-101 (live): "put revenue by city next to revenue by category" cut the category chart to half width while
+    the preview said it "stays where it is". When the anchor's row has no room, t goes right beside the anchor (to
+    its right, else to its left when the anchor ends at the right edge) and the chart that was there moves on with
+    the rest, in reading order, as words do when one is inserted: every chart keeps its size, the anchor keeps its
+    place, and no hole is left where t was. False when the anchor is full width (then the two share its width) or
+    the row already has room (t just goes there)."""
+    band = [o for o in others if o is not anchor and o["row"] < anchor["row"] + anchor["size_y"]
+            and anchor["row"] < o["row"] + o["size_y"]]  # fmt: skip
+    a_end = anchor["col"] + anchor["size_x"]
+    if anchor["size_x"] + 2 > GRID or _free_run(band, a_end) >= 2:
+        return False
+    w = min(t["size_x"], GRID - anchor["size_x"])
+    if w < 2:
+        return False
+    t["size_x"] = w
+    key = lambda c: (c["row"], c["col"])  # noqa: E731
+    row0 = min([anchor["row"]] + [o["row"] for o in band])
+    start = min(key(t), (row0, 0))
+    base = sorted((o for o in others if key(o) >= start), key=key)
+    stay = [o for o in others if o not in base]
+    near = [o for o in base if o is not anchor and abs(o["row"] - anchor["row"]) <= 2 * anchor["size_y"]]
+    best, score = None, None
+    for x in [None] + near:  # at most one neighbour moves to another place in the order
+        rest = [o for o in base if o is not x]
+        for i in range(len(rest) + 1):
+            seq = rest[:i] + [t] + rest[i:]
+            for k in ([len(seq)] if x is None else range(len(seq) + 1)):
+                order = seq if x is None else seq[:k] + [x] + seq[k:]
+                at = _flow(order, start, stay)
+                (tr, tc), (ar, ac) = at[id(t)], at[id(anchor)]
+                if tr != ar or (tc != ac + anchor["size_x"] and tc + t["size_x"] != ac):
+                    continue  # not side by side
+                moved = sum(at[id(o)] != (o["row"], o["col"]) for o in base)
+                rows = sum(abs(at[id(o)][0] - o["row"]) for o in base)
+                this = ((ar, ac) != (anchor["row"], anchor["col"]), moved, rows)
+                if score is None or this < score:
+                    best, score = at, this
+    if best is None:
+        return False
+    for c in base + [t]:
+        c["row"], c["col"] = best[id(c)]
+    return True
+
+
+def _flow(seq: list[JsonDict], start: tuple[int, int], stay: list[JsonDict]) -> dict[int, tuple[int, int]]:
+    """Where each chart of seq lands when they are laid out in reading order from start, past the charts that stay."""
+    at: dict[int, tuple[int, int]] = {}
+    row, col = start
+    tall = max([o["row"] + o["size_y"] for o in stay if o["row"] <= row < o["row"] + o["size_y"]] + [row]) - row
+    for c in seq:
+        if col + c["size_x"] > GRID or any(  # wrap, also past a chart that stays put in this row
+            o["row"] <= row < o["row"] + o["size_y"] and col < o["col"] + o["size_x"] and o["col"] < col + c["size_x"]
+            for o in stay
+        ):
+            row, col, tall = row + max(tall, 1), 0, 0
+        at[id(c)] = (row, col)
+        col, tall = col + c["size_x"], max(tall, c["size_y"])
+    return at
+
+
 def _into_row(t: JsonDict, n: int, others: list[JsonDict]) -> None:
     """Put t in the Nth row of charts: in a free place of that row, else as a new row there (the rows below move
     down). A row past the last one is the end of the tab."""
@@ -213,6 +274,10 @@ def apply_layout(
         return others
     same_tab_others = [o for o in others if o.get("dashboard_tab_id") == target_tab]
     t = target
+    if action == "place_beside":
+        near = next((o for o in same_tab_others if o["id"] == anchor), None)
+        if near is not None and _insert_after(t, near, same_tab_others):
+            return _settle(cards, sorted([t] + same_tab_others, key=lambda d: (d["row"], d["col"])))
     if action in ("place_beside", "move_to_row"):
         old = dict(t)
         rest = [o for o in same_tab_others]

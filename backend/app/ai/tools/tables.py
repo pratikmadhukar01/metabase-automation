@@ -146,6 +146,11 @@ def table_list(ctx: Context, dashboard_id: int) -> list[JsonDict]:
     return [dict(t, name=f"{names[t['database_id']]}: {t['name']}") if twice[t["name"].lower()] > 1 else t for t in out]
 
 
+def things(t: JsonDict) -> str:
+    """What one row of the table is, in plain words: "orders" (its display name, else its plain name)."""
+    return str(t.get("display_name") or plain_name(t)).strip().lower()
+
+
 def plain_name(t: JsonDict) -> str:
     """'orders' for 'orders', 'kaggle.orders' and 'Analytics DB: kaggle.orders'."""
     return t["name"].lower().split(": ")[-1].split(".")[-1]

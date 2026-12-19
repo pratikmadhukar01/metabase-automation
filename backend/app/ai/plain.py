@@ -37,7 +37,9 @@ def for_user(text: str, fallback: str = "That cannot be done here.") -> str:
 _CODE_NAME = re.compile(r"`?\b([A-Za-z][A-Za-z0-9]*(?:[._][A-Za-z0-9]+)+)\b`?")
 _BACKTICK = re.compile(r"`([^`\n]{1,80})`")
 _JOIN = re.compile(r",?\s*joining\s+([\w.]+)\s+on\s+[\w.]+\s*=\s*[\w.]+", re.I)
-_METHOD_SENTENCE = re.compile(r"[^.!?\n]*\b(query[- ]builder|MBQL|native query)\b[^.!?\n]*[.!?]?\s*", re.I)
+# the whole sentence, from its start (never half of one: "The chart is built using the query builder ..." left 'The')
+_METHOD_SENTENCE = re.compile(r"(?:(?<=^)|(?<=[.!?\n]))\s*[^.!?\n]*\b(query[- ]builder|MBQL|native query)\b"
+                              r"[^.!?\n]*[.!?]?", re.I | re.M)  # fmt: skip
 _SQL_PHRASES: list[tuple[re.Pattern[str], str | Callable[[re.Match[str]], str]]] = (
     [  # our own wording and the model's: the chart is what matters, not how it is made
         (
@@ -107,6 +109,7 @@ def say(text: Any, known: dict[str, str] | None = None) -> str:
     if not s:
         return s
     known = names() if known is None else known
+    s = _METHOD_SENTENCE.sub("", s).strip()  # whole sentences, quotes and all, before the quotes are set apart
     parts = re.split(r'("[^"\n]{0,200}")', s)
     return "".join(part if part.startswith('"') and part.endswith('"') and len(part) > 1 else _say(part, known)
                    for part in parts).strip()  # fmt: skip
@@ -116,7 +119,6 @@ def _say(s: str, known: dict[str, str]) -> str:
     s = _JOIN.sub(lambda mt: f", using {_shown(mt.group(1), known)}", s)
     for rx, to in _SQL_PHRASES:
         s = rx.sub(to, s)
-    s = _METHOD_SENTENCE.sub("", s)
     s = _BACKTICK.sub(lambda mt: _shown(mt.group(1), known) if _CODE_NAME.fullmatch(mt.group(1)) or
                       mt.group(1).lower() in known else mt.group(1), s)  # fmt: skip
     s = _CODE_NAME.sub(lambda mt: mt.group(0) if _is_number_or_file(mt.group(1)) else _shown(mt.group(1), known), s)
@@ -138,6 +140,8 @@ def proposal_texts(p: dict, known: dict[str, str] | None = None) -> dict:
         out["new"] = out.get("explain") or "What the chart shows changes"
     for k in ("old", "new", "summary", "explain"):
         if isinstance(out.get(k), str):
+            if out.get("counted"):  # BUG-104: "Count of rows" is the number of the table's things
+                out[k] = re.sub(r"\bCount of rows\b", f"Number of {out['counted']}", out[k])
             out[k] = say(out[k], known)
     if isinstance(out.get("warnings"), list):
         out["warnings"] = [say(w, known) for w in out["warnings"]]

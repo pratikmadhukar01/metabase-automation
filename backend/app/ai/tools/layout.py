@@ -200,8 +200,16 @@ def propose_layout(
         widths = sorted({x["size_x"] for x in after if x["id"] in [dc["id"], *together]})
         new_txt = (f"At the top, side by side in this order: {(dc.get('card') or {}).get('name')}, " + ", ".join(names)
                    + f" ({' / '.join(map(str, widths))} of {GRID} columns wide)")  # fmt: skip
-    if anchor_dc is not None:
-        new_txt = f'Beside "{(anchor_dc.get("card") or {}).get("name")}", which stays where it is: {new_txt}'
+    if anchor_dc is not None:  # BUG-101: says what really happens to that chart (it said "stays" when it was halved)
+        a_after = next((x for x in after if x["id"] == anchor_dc["id"]), anchor_dc)
+        spot = lambda x: (x["row"], x["col"], x["size_x"], x["size_y"])  # noqa: E731
+        fate = ("which stays where it is" if spot(a_after) == spot(anchor_dc) else
+                "which keeps its size" if a_after["size_x"] == anchor_dc["size_x"] else
+                f"which becomes {a_after['size_x']} of {GRID} columns wide")  # fmt: skip
+        others_moved = any(spot(x) != spot(y) for x in after for y in dash["dashcards"]
+                           if x["id"] == y["id"] and x["id"] not in (dc["id"], anchor_dc["id"]))  # fmt: skip
+        more = "; other charts move along to make room" if others_moved else ""
+        new_txt = f'Beside "{(anchor_dc.get("card") or {}).get("name")}", {fate}{more}: {new_txt}'
     elif action == "move_to_row":
         new_txt = f"In row {args['row']} of charts: {new_txt}"
     if old_txt == new_txt and signature(after) == signature(dash["dashcards"]):

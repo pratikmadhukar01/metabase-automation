@@ -24,6 +24,7 @@ class Context:
         self.last_reply = ""  # the assistant's previous message (what a "yes" agrees to)
         self.pending_new: list[str] = []  # titles of new charts waiting in an open preview (BUG-12)
         self.offered: list[JsonDict] = []  # charts checked with offer_charts this turn: the app lists them
+        self.missing_values: set[str] = set()  # values the user asked for that are not in the data (BUG-110)
         self.refused_measure = ""  # a measure refused this turn ("revenue"): nothing else may stand in for it
         self.load_rules: Any = lambda dashboard_id: {}  # what the app remembers (set by the service: memory.rules)
         self._rules: dict[int | None, JsonDict] = {}

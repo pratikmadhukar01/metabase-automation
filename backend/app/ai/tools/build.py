@@ -1509,7 +1509,7 @@ def _chart_spec(ctx: Context, dashboard_id: int, item: Any) -> JsonDict | str:
         spec = mbql.check(item.get("query"), t["fields"], lookup, t["name"])
     except mbql.QueryError as e:
         return f'"{title}": {e}'
-    bad = match_values(spec, t["fields"])
+    bad = match_values(spec, t["fields"], ctx)
     if bad:
         return f'"{title}": {bad}'
     wrong = (

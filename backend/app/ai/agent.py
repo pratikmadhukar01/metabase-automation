@@ -337,13 +337,71 @@ def with_chips_note(reply: str, said: str) -> str:
     return f"{reply.rstrip()}\n\n{CHIPS_NOTE}"
 
 
-def honest_reply(text: str, steps: list[JsonDict]) -> str:
+def honest_reply(text: str, steps: list[JsonDict], said: str = "") -> str:
     """Output guardrail: nothing was prepared this turn, so a reply saying a preview is ready (or a change is done)
     is not true. Say so instead, with the real reason when one is known, so the user is never left looking for a
-    preview that does not exist."""
+    preview that does not exist. A QUESTION keeps its answer: only the untrue sentences go (BUG-92: "why didn't you
+    add it?" got "nothing was prepared ... say once more what to change")."""
     if not _CLAIMS_CHANGE.search(text or ""):
         return text
+    if is_question(said):
+        parts = re.split(r"(?<=[.!?])\s+", (text or "").strip())
+        kept = " ".join(x for x in parts if x and not _CLAIMS_CHANGE.search(x) and not _POINTS_TO_PREVIEW.search(x))
+        if len(re.sub(r"\W", "", kept)) >= 30:
+            return kept.strip()
     return stopped_reply(steps)
+
+
+_POINTS_TO_PREVIEW = re.compile(r"\b(preview|approve|review it|above)\b", re.I)
+_QUESTION = re.compile(
+    r"^\s*(why|how come|what happened|what did you|what have you|did you|have you|was it|is it|where did)\b|\?\s*$",
+    re.I,
+)
+_WHY = re.compile(  # about what the ASSISTANT did, not "why is the last chart smaller?" (a fix is wanted there)
+    r"\b(why|how come) (did|didn'?t|have|haven'?t|has|would|were|are) you\b|\bwhat (happened|did you do|have you done)\b"
+    r"|\bwhy (are|were|is|was) (my|the|all|these|those)\b.{0,50}\b(changed|moved|renamed|removed|deleted|gone|swapped)\b",
+    re.I,
+)
+_WHY_NOT = re.compile(r"^\s*why (not|don'?t you|do ?n[o']t we|not just)\b", re.I)  # "why not add a city filter?"
+_ALSO_ASKS = re.compile(
+    r"\b(please|pls|fix (it|this|that)|undo|revert|put (it|them|.{0,20}) back|change it back|restore|"
+    r"make (it|them)|can you|could you|would you|i want|i need)\b",
+    re.I,
+)
+
+
+def is_question(said: str) -> bool:
+    """The user asked something ("why ...?", "did you ...?"), not for a change."""
+    return bool(_QUESTION.search(said or "")) and not _ALSO_ASKS.search(said or "")
+
+
+def asks_why(said: str) -> bool:
+    """ "Why did you change ...?": a question or complaint about what happened, with no new change asked for. It is
+    answered (what happened, and Undo in History restores it), never with another change (live, dashboard 717)."""
+    if not _WHY.search(said or "") or _ALSO_ASKS.search(said or "") or _WHY_NOT.search(said or ""):
+        return False
+    rest = re.split(r"(?<=[.!?])\s+|\s+and\s+", said)
+    return not any(_ASKS_TO_BUILD.search(x) for x in rest)
+
+
+BUILD_NOT_OFFER = ("The user asked for this chart directly: build it now with propose_new_chart (or "
+                   "propose_new_sql_chart when the query builder cannot make it). Offer charts only when they ask for "
+                   "ideas.")  # fmt: skip
+
+
+def asks_for_chart(said: str) -> bool:
+    """ "Show average freight value by category" / "add a chart of ...": one chart asked for, not ideas."""
+    if _ASKS_NUMBERS.search(said or ""):  # "can you show me how many orders arrive late?": a question about the data
+        return False
+    return bool(_ASKS_TO_BUILD.search(said or "")) and not only_suggestions(said) and not _ASKS_IDEAS.search(said or "")
+
+
+_ASKS_NUMBERS = re.compile(r"\b(how many|how much|what (is|are|was|were)|which|who|when)\b", re.I)
+
+
+WHY_NOTE = ("The user is asking WHY (a question or complaint about what happened), not for a change. Answer it: say "
+            "plainly what the last change did and why, and that Undo in History puts everything back. Propose a "
+            "change only after they ask for one.")  # fmt: skip
 
 
 # the last thing that stopped the turn, for when the model gives no usable answer (BUG-07: never a bare "say it again")
@@ -1407,7 +1465,7 @@ class Agent:
                 if ctx.offered:  # the app lists only the suggested charts that can really be built, and keeps the
                     text = with_offer(text, ctx.offered, steps, names)  # rest of the answer (never a lost tab plan)
                     service.remember_offer(user_id, dashboard_id, ctx.offered)  # a yes builds exactly these
-                reply = (honest_reply(text, steps) or stopped_reason(steps)
+                reply = (honest_reply(text, steps, message) or stopped_reason(steps)
                          or "Sorry, I did not catch that. Could you say it another way?")  # fmt: skip
                 return done(reply=with_chips_note(reply, message), proposal=None)
             results, failed, read_ids = [], False, set()
@@ -1431,6 +1489,10 @@ class Agent:
                 if call["name"] == "offer_charts" and plan:  # live: "yes, please" got the same offer again
                     unclear = (f"The user said yes to: {'; '.join(plan)}. Build them now with propose_new_chart "
                                "(nothing to offer again).")  # fmt: skip
+                if call["name"] == "offer_charts" and not plan and asks_for_chart(message):
+                    unclear = unclear or BUILD_NOT_OFFER  # BUG-93 (live): "Show average freight value ..." was offered
+                if call["name"] in PROPOSERS and asks_why(message):  # live (717): a complaint got another change
+                    unclear = unclear or WHY_NOTE
                 unclear = (
                     unclear
                     or off_plan(call["name"], args, plan, message)

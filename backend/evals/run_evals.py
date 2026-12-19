@@ -55,7 +55,7 @@ EXPECT_KEYS = {
     "outcome", "kind", "chart_id", "field", "new", "new_contains", "action_in", "display", "title_contains", "no_sql",
     "table_id",
     "edit_type", "filter_column", "tab_name", "moves_chart", "keeps_charts", "text_contains", "text_style",
-    "text_position", "renames",
+    "text_position", "renames", "tab_order",
     "charts_min", "dash_filter_on", "query", "dash_charts", "sql_has", "sql_lacks", "reply_has", "reply_lacks",
     "items", "items_count", "chart_tab", "next_steps_min", "dash_filters_count", "removes_filters", "arrange", "to_tab",
     "odd_one_joins", "edits_text", "removes_text", "filter_name", "filter_type", "multi_select", "sets", "hides", "tiles",
@@ -268,6 +268,12 @@ def proposal_problems(exp, full):
             "renames",
             lambda v: {r["old"]: r["new"] for r in edit.get("renames") or []} == v,
             lambda: edit.get("renames"),
+        ),
+        # a new tab order: ["Sales", "Finance"] (the names stay)
+        (
+            "tab_order",
+            lambda v: list(map(_lower, edit.get("order") or [])) == list(map(_lower, v)),
+            lambda: edit.get("order"),
         ),
         ("chart_tab", lambda v: _lower(full.get("tab_name")) == _lower(v), lambda: full.get("tab_name")),
         # new dashboards

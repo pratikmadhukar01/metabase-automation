@@ -809,6 +809,9 @@ def propose_add_tab(
         if dc is None:
             return {"error": f"Chart {cid} is not on this dashboard."}
         moved.append((dc.get("card") or {}).get("name") or "a chart")
+    clash = _moved_already(ctx, dashboard_id, ids, keep)
+    if clash:
+        return {"error": clash}
     unnamed = [
         n
         for n in (name, first)
@@ -833,6 +836,33 @@ def propose_add_tab(
     else:
         new += f" (with {_names(moved)} moved there)"
     return _edit(ctx, dashboard_id, dash, edit, "New tab", old, new)
+
+
+def _moving_now(ctx: Context, dashboard_id: int) -> dict[int, str]:
+    """{chart id: tab} for the charts this turn's earlier changes already move to a tab (not copies)."""
+    out: dict[int, str] = {}
+    for p in ctx.proposals.values():
+        e = p.get("edit") or {}
+        if p.get("dashboard_id") not in (None, dashboard_id) or e.get("keep"):
+            continue
+        if e.get("type") == "add_tab":
+            out.update({int(c): str(e.get("name")) for c in e.get("move_chart_ids") or []})
+        elif e.get("type") == "move_to_tab":
+            out.update({int(c): str(e.get("tab")) for c in e.get("chart_ids") or []})
+    return out
+
+
+def _moved_already(ctx: Context, dashboard_id: int, ids: list[int], keep: bool) -> str | None:
+    """Live (dashboard 717): two new tabs in one request both moved all 5 charts; the second won and the first tab
+    was left empty. A chart goes to ONE tab per request."""
+    if keep:
+        return None
+    taken = _moving_now(ctx, dashboard_id)
+    twice = [f"{c} (already going to {taken[c]})" for c in ids if c in taken]
+    if not twice:
+        return None
+    return ("A chart can go to only one tab: " + ", ".join(twice) + ". Put each chart on the one tab whose topic it "
+            "fits; leave these out here.")  # fmt: skip
 
 
 def _tab_named(dash: JsonDict, name: Any) -> JsonDict | str:
@@ -887,6 +917,9 @@ def propose_move_to_tab(
         ids = list(dict.fromkeys(int(c) for c in chart_ids or []))  # a chart given twice moves (and counts) once
     except (TypeError, ValueError):
         return {"error": "chart_ids must be chart ids (numbers)."}
+    clash = _moved_already(ctx, dashboard_id, ids, keep)
+    if clash:
+        return {"error": clash}
     for cid in ids:
         dc = dashcard_for_chart(dash, cid)
         if dc is None:
@@ -956,6 +989,36 @@ def propose_remove_tab(
     return out
 
 
+def propose_reorder_tabs(ctx: Context, dashboard_id: int | None = None, order: list[Any] | None = None) -> ToolResult:
+    """Change the order of the tabs (live, dashboard 717: with no way to do it, the tabs were renamed instead and the
+    charts ended up under the wrong names). Names and charts stay as they are."""
+    dash = _owned(ctx, dashboard_id)
+    if dash is None or dashboard_id is None:
+        return {"error": "The user does not have access to that dashboard."}
+    tabs = sorted(dash.get("tabs") or [], key=lambda t: t.get("position") or 0)
+    if len(tabs) < 2:
+        return {"error": "This dashboard has fewer than two tabs: there is no order to change."}
+    named = []
+    for name in order or []:
+        found = _tab_named(dash, name)
+        if isinstance(found, str):
+            return {"error": found}
+        if found not in named:
+            named.append(found)
+    if not named:
+        return {"error": "Give the tabs in their new order, by name."}
+    named += [t for t in tabs if t not in named]  # tabs not named keep their order, after the named ones
+    if [t["id"] for t in named] == [t["id"] for t in tabs]:
+        return {"error": "The tabs are already in that order. Tell the user; nothing to change."}
+    counts = {t["id"]: len(_on_tab(dash, t["id"])) for t in tabs}
+
+    def line(ts: list[JsonDict]) -> str:
+        return "Tabs: " + ", ".join(f"{t.get('name')} ({_charts(counts[t['id']])})" for t in ts)
+
+    edit = {"type": "reorder_tabs", "order": [str(t.get("name")) for t in named]}
+    return _edit(ctx, dashboard_id, dash, edit, "Tab order", line(tabs), line(named))
+
+
 def propose_remove_filter(
     ctx: Context, dashboard_id: int | None = None, filter_names: list[Any] | None = None
 ) -> ToolResult:
@@ -988,17 +1051,35 @@ def propose_remove_filter(
     return out
 
 
-_RENAME_VERB = re.compile(r"\b(rename|retitle)\b", re.I)
+_RENAME_VERB = re.compile(r"\b(?<!not )(?<!no )(?<!n't )(rename|retitle)\b", re.I)
 _TO_NAME = re.compile(r"\b(?:to|as)\s+[\"'“]?([^\"'”,.?!]+?)[\"'”]?\s*(?=$|[,.?!]|\band\b)", re.I)
+# live (717): "i asked for arrangement not rename so due to that we have all charts now on finance team tab" gave
+# the name "that we have all charts now on finance team tab"
+_NOT_A_NAME = re.compile(r"^(that|this|which|it|we|they|you|me|us|them|be|so|do|make|have|see|get)\b", re.I)
+_ORDER_WORDS = re.compile(
+    r"\b(order|re-?order|arrange(ment)?|rearrange|sequence|swap|first|second|last|before|after|left|right|end)\b", re.I
+)
+_NAME_WORDS = re.compile(r"\b(re-?name|call(ed)?|name[ds]?|title|label)\b", re.I)
 
 
 def rename_targets(said: str) -> list[str]:
     """New names the user wrote after "rename ... to" ("rename the state filter to Customer State", "rename Tab 1
-    to Sales and Tab 2 to Costs")."""
+    to Sales and Tab 2 to Costs"). A name is short and is not the rest of a sentence."""
     verb = _RENAME_VERB.search(said or "")
     if not verb:
         return []
-    return [t.strip() for t in _TO_NAME.findall(said[verb.end() :]) if t.strip() and len(t.strip()) <= 60]
+    found = [t.strip() for t in _TO_NAME.findall(said[verb.end() :])]
+    return [t for t in found if t and len(t) <= 40 and len(t.split()) <= 5 and not _NOT_A_NAME.match(t)]
+
+
+def renames_for_order(said: str, tabs: list[JsonDict], renames: list[JsonDict]) -> bool:
+    """Tab renames that only stand in for a new tab order: the user spoke of order, not names, or the new names
+    are the same names shuffled."""
+    if not renames or any(r["what"] != "tab" for r in renames):
+        return False
+    shuffled = sorted(str(r["new"]).lower() for r in renames) == sorted(str(r["old"]).lower() for r in renames)
+    said_names = any(str(r["new"]).lower() in (said or "").lower() for r in renames)  # "first should be First Tab"
+    return shuffled or bool(_ORDER_WORDS.search(said or "") and not _NAME_WORDS.search(said or "") and not said_names)
 
 
 def propose_rename(ctx: Context, dashboard_id: int | None = None, renames: list[Any] | None = None) -> ToolResult:
@@ -1008,6 +1089,12 @@ def propose_rename(ctx: Context, dashboard_id: int | None = None, renames: list[
         return {"error": "The user does not have access to that dashboard."}
     tabs = sorted(dash.get("tabs") or [], key=lambda t: t.get("position") or 0)
     lists = {"tab": tabs, "filter": dash.get("parameters") or []}
+    asked = [{"what": str(r.get("what") or "tab").lower().rstrip("s"), "old": r.get("name"), "new": r.get("new_name")}
+             for r in renames or [] if isinstance(r, dict)]  # fmt: skip
+    if renames_for_order(ctx.said, tabs, asked):
+        return {"error": "The user asked to change the ORDER of the tabs, not their names. Use propose_reorder_tabs "
+                         "(the tabs by name, in the new order). Never rename tabs to reorder them: the charts belong "
+                         "to the tab, not to its name."}  # fmt: skip
     out: list[JsonDict] = []
     for r in renames or []:
         if not isinstance(r, dict):
@@ -1042,6 +1129,7 @@ def propose_rename(ctx: Context, dashboard_id: int | None = None, renames: list[
             out.append({"what": what, "id": found["id"], "old": found.get("name"), "new": new})
     if not out:
         return {"error": "Nothing to rename: say which tab or filter, and its new name."}
+
     for what, items in lists.items():
         after = {x["id"]: x.get("name") for x in items} | {r["id"]: r["new"] for r in out if r["what"] == what}
         lowered = [str(n).lower() for n in after.values()]
@@ -1843,6 +1931,24 @@ DECLARATIONS = [
                 },
             },
             "required": ["dashboard_id", "tab"],
+        },
+    },
+    {
+        "name": "propose_reorder_tabs",
+        "description": (
+            "Propose a new order for the tabs (names and charts stay as they are). Never rename tabs to reorder them."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "dashboard_id": _DASH,
+                "order": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "The tab names in their new order (tabs left out keep their order, after these).",
+                },
+            },
+            "required": ["dashboard_id", "order"],
         },
     },
     {

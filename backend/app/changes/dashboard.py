@@ -248,7 +248,11 @@ def apply_edit(dash: JsonDict, edit: JsonDict, find: Finder) -> JsonDict:
             move_ids |= {dc["id"] for dc in dashcards if dc.get("dashboard_tab_id") == source}
         if edit.get("keep"):  # the same charts shown there as well: nothing leaves its tab
             move_ids = _copy_cards(dashcards, move_ids, target["id"])
+        sources = {dc.get("dashboard_tab_id") for dc in dashcards if dc["id"] in move_ids}
         _move_cards(dashcards, move_ids, target["id"])
+        if not edit.get("keep"):
+            for tab_id in sources:  # the charts left behind close up the gaps
+                settle(dashcards, tab_id)
     elif kind == "edit_text":
         box = _text_box(tabs, dashcards, edit)
         settings = json.loads(json.dumps(box.get("visualization_settings") or {}))
@@ -268,6 +272,11 @@ def apply_edit(dash: JsonDict, edit: JsonDict, find: Finder) -> JsonDict:
         if prm is None:
             raise m.MetabaseError(f'The filter "{edit["name"]}" is no longer on the dashboard.')
         params[params.index(prm)] = filter_with(prm, edit.get("filter_type"), edit.get("multi"))
+    elif kind == "reorder_tabs":
+        order = [_tab(tabs, name) for name in edit["order"]]
+        if len({id(t) for t in order}) != len(tabs):
+            raise m.MetabaseError("The tabs changed meanwhile: name every tab once.")
+        tabs = [dict(t, position=i) for i, t in enumerate(order)]
     elif kind == "remove_tab":
         gone_tab = _tab(tabs, edit["name"])
         rest = [t for t in tabs if t is not gone_tab]
@@ -310,12 +319,28 @@ def _add_tab(
     if edit.get("keep"):  # the same charts shown on the new tab as well, laid out as they are now
         _move_cards(dashcards, _copy_cards(dashcards, move_ids, new_id), new_id)
         return tabs, dashcards
-    row = 0
-    for dc in sorted(dashcards, key=lambda d: (d["row"], d["col"])):
-        if dc["id"] in move_ids:
-            dc["dashboard_tab_id"], dc["row"], dc["col"] = new_id, row, 0
-            row += dc["size_y"]
+    # live (dashboard 717): the moved charts were stacked one under another at the left, half width; they keep
+    # their places and sizes relative to each other, and both tabs close the gaps left behind
+    sources = {dc.get("dashboard_tab_id") for dc in dashcards if dc["id"] in move_ids}
+    _move_cards(dashcards, move_ids, new_id)
+    for tab_id in sources | {new_id}:
+        settle(dashcards, tab_id)
     return tabs, dashcards
+
+
+def settle(dashcards: list[JsonDict], tab_id: Any) -> None:
+    """Close the empty rows on a tab: each card goes up as far as it can, in its own columns, in reading order
+    (side-by-side cards stay side by side; nothing changes size or column)."""
+    on_tab = sorted(
+        (dc for dc in dashcards if dc.get("dashboard_tab_id") == tab_id), key=lambda d: (d["row"], d["col"])
+    )
+    placed: list[JsonDict] = []
+    for dc in on_tab:
+        left, right = dc["col"], dc["col"] + dc["size_x"]
+        dc["row"] = max(
+            [p["row"] + p["size_y"] for p in placed if p["col"] < right and left < p["col"] + p["size_x"]], default=0
+        )
+        placed.append(dc)
 
 
 def _tab(tabs: list[JsonDict], name: str) -> JsonDict:

@@ -207,6 +207,26 @@ OFFER_NOTE = (
 )
 
 
+# BUG-90: the rules call the person "the analyst" / "the user", and replies said "The analyst recently rejected ...".
+_THEM = re.compile(
+    r"\b(?P<the>[Tt]he) (?:analyst|user)(?P<own>'s|’s)?(?! (?:id|ids|table|column|field|name|names|role|list|group)s?\b)"
+    r"(?: (?P<verb>has|is|was|does|wants|needs|asks|prefers|likes)\b)?"
+)
+_YOU_VERB = {"has": "have", "is": "are", "was": "were", "does": "do", "wants": "want", "needs": "need", "asks": "ask",
+             "prefers": "prefer", "likes": "like"}  # fmt: skip
+
+
+def to_you(text: str) -> str:
+    """The person reading the reply is "you", never "the analyst" or "the user"."""
+
+    def you(mt: re.Match[str]) -> str:
+        word = "your" if mt["own"] else "you"
+        word = word.capitalize() if mt["the"] == "The" else word
+        return word + (f" {_YOU_VERB[mt['verb']]}" if mt["verb"] else "")
+
+    return _THEM.sub(you, text)
+
+
 def unchecked_offer(text: str, steps: list[JsonDict], names: list[str] | None = None) -> bool:
     """A reply that lists NEW charts to add (two or more, ending with an offer to build) without offer_charts. A list
     of the dashboard's own charts (tabs or groups of them) is no such offer: live, "group these charts into 2 or 3
@@ -1168,7 +1188,7 @@ class Agent:
             return turn
 
         def done(**out: Any) -> JsonDict:
-            out["reply"] = with_data_note(message, out.get("reply") or "")
+            out["reply"] = to_you(with_data_note(message, out.get("reply") or ""))
             if not technical(message):  # business words only: never how it is built or a column's code name
                 out["reply"] = plain.say(out["reply"])
             return dict(out, steps=steps, usage=usage)

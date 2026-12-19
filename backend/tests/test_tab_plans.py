@@ -87,3 +87,16 @@ def test_offers_say_what_is_counted_in_business_words():
     said = plain_words("Count of rows by created_at (weekday)", table)
     assert said.startswith("Number of orders by") and "rows" not in said and "created_at" not in said
     assert plain.say("Count of rows by city", {}) == "Number of records by city"
+
+
+def test_the_reader_is_you_not_the_analyst():
+    """BUG-90 (live): "The analyst recently rejected adding this chart ... three times"."""
+    assert (
+        A.to_you('The analyst recently rejected adding "X" three times.')
+        == 'You recently rejected adding "X" three times.'
+    )
+    assert (
+        A.to_you("I see the user has asked twice; it is the analyst's call.")
+        == "I see you have asked twice; it is your call."
+    )
+    assert A.to_you("Filter by the user id.") == "Filter by the user id."

@@ -937,5 +937,8 @@
    "ideal": {"tool": "propose_new_chart", "args": {"title": "Orders by Day of Week", "display": "bar", "table": "orders", "query": {"metric": "count", "group_by": [{"column": "created_at", "unit": "day-of-week"}]}}}},
   {"id": "plain-offer-says-what-is-counted", "category": "plain", "message": "Any chart ideas about when people order?",
    "expect": {"outcome": "no_change", "reply_has": ["Number of orders"], "reply_lacks": ["\\brows\\b", "created_at"]},
-   "ideal": {"tool": "offer_charts", "args": {"charts": [{"title": "Orders by Weekday", "display": "bar", "table": "orders", "query": {"metric": "count", "group_by": [{"column": "created_at", "unit": "day-of-week"}]}}, {"title": "Orders by Month", "display": "line", "table": "orders", "query": {"metric": "count", "group_by": [{"column": "created_at", "unit": "month"}]}}]}}}
+   "ideal": {"tool": "offer_charts", "args": {"charts": [{"title": "Orders by Weekday", "display": "bar", "table": "orders", "query": {"metric": "count", "group_by": [{"column": "created_at", "unit": "day-of-week"}]}}, {"title": "Orders by Month", "display": "line", "table": "orders", "query": {"metric": "count", "group_by": [{"column": "created_at", "unit": "month"}]}}]}}},
+  {"id": "plain-talks-to-the-reader-as-you", "category": "plain", "history": [["user", "Add a pie chart of orders by city"], ["assistant", "I've prepared a preview. A new pie chart \"Orders by City\". Compare Before and After, then Approve or Reject."], ["user", "no, reject it"]], "message": "Why didn't you add the chart?",
+   "expect": {"outcome": "no_change", "reply_lacks": ["the analyst", "the user"]},
+   "ideal": {"reply": "You rejected the preview of \"Orders by City\", so it was not added. Would you like me to prepare it again, or try another chart?"}}
 ]

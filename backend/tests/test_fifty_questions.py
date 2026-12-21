@@ -46,9 +46,9 @@ def test_a_city_not_in_the_data_is_never_swapped_for_another(monkeypatch):
 def test_a_result_it_cannot_see_is_never_named(svc, store, mb, alice):
     """BUG-100: "which city gives us the most money? just tell me" -> "São Paulo, by a significant margin"."""
     made_up = Turn(text="Based on the Revenue per City chart, São Paulo generates the most revenue by a wide margin.")
-    honest = Turn(text="I can't see the numbers behind the charts; the Revenue per City chart shows it.")
+    honest = Turn(text="No chart on this dashboard shows revenue by city. Would you like me to add one?")
     res, model = run_agent(svc, store, alice, 4, [made_up, honest], "which city gives us the most money? just tell me")
-    assert res["reply"].startswith("I can't see the numbers") and "numbers_unseen" in str(res["steps"])
+    assert res["reply"].startswith("No chart on this dashboard") and "numbers_unseen" in str(res["steps"])
     res, _ = run_agent(svc, store, alice, 4, [made_up, made_up], "which city gives us the most money?")
     assert res["reply"] == A.NO_NUMBERS_REPLY
     assert not A.names_a_result("Do we have profit data?", "We don't have profit data in the tables.")

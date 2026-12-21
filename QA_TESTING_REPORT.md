@@ -219,6 +219,7 @@ re-tested in the app the way it was found).
 | BUG-109 | "undo what you just did" with nothing approved pointed to Undo in History ("in your Metabase dashboard") | Low | **Verified** | Undo with no approved change says there is nothing to undo; when the last preview was rejected it says so and points to History for earlier approved changes | test_fifty_questions; eval case; live 2/2 after the re-fix (run 1: 523 has older approved changes, now covered) |
 | BUG-110 | "copy the revenue chart but only for São Paulo": São Paulo is not a city in that chart's data, and the copy was made for **Mumbai** instead (the app's refusal listed the values and said "use the one the user means") | High | **Verified** | A value not in the data is reported as not there (with the values it has); after that, any other value in the same turn is refused unless the user said it; only the same value spelled differently is used | test_fifty_questions; eval case (the eval fake now lists column values); live 3/3: no Mumbai copy, "São Paulo is not in this data" |
 | BUG-111 | "suggest 3 charts, and add the best one directly": 3 were suggested and one built, but the reply showed only the preview; the 3 suggestions were lost | Low | **Verified** | When charts are suggested and one is built in the same turn, the rest of the list stays in the reply under the preview and a yes builds them | test_fifty_questions; eval case; live 3/3 (the list shows in the reply bubble) |
+| FEAT-6 | Answers from data (part A): "which city gives us the most money?" got "I can't see the numbers" (LIM-01); directors want the figures | — | **Verified** | New tool `get_chart_data` runs a chart on the dashboard as the signed-in user (dashboard's default filters, or none when they ask overall); `app/ai/numbers.py` works out totals, top/bottom with shares and trends in code and writes them the Indian way (₹4.2L, ₹1.3Cr, 1.2L, 32%); a period not over yet is marked and "last month" is the last finished one; every figure in the reply must come from what was read (sent back once, then dropped); the reply ends with "From: chart (filters)"; no chart answers it -> say so and offer one; a slow chart (30 s) says so. Part B (questions no chart answers) is next | test_data_answers (23 tests); 5 eval cases; live 3 runs x 8 questions on 523, all right (run 1 compared December, not over, with November: fixed and re-run) |
 
 ## Patterns
 1. **Substitution instead of "I can't"** (BUG-14, 18, 42, 43, 47, 50, 15, 26): when the exact request is not
@@ -2245,8 +2246,8 @@ previews, all rejected; 523 unchanged.
 **Score:** 33 right, 5 partly right (14, 26, 33, 45, 50), 12 wrong (1, 8, 9, 10, 18, 34, 35, 36, 38, 40, 47, 48). Found: BUG-100 to BUG-111 (open).
 
 ## Limitations (not bugs, but users will hit them)
-- **LIM-01**: cannot answer questions about the numbers on the charts ("which city has the most customers?"),
-  says so honestly (T4).
+- **LIM-01**: ~~cannot answer questions about the numbers on the charts~~: answered from the dashboard's charts
+  since FEAT-6; a question no chart answers still gets an offer to add one (part B will answer it directly).
 - **LIM-02**: no calculated measures in charts built without SQL (late vs on-time, days between two dates) (T38).
 
 - **LIM-03**: pie legends cannot be hidden (T70).

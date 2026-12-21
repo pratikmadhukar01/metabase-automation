@@ -267,6 +267,17 @@ def run_card(card_id: int) -> JsonDict:
     return {"columns": [c.get("name") for c in d.get("cols", [])], "rows": len(d.get("rows", []))}
 
 
+def run_dashcard(dashboard_id: int, dashcard_id: int, card_id: int, parameters: list[JsonDict]) -> JsonDict:
+    """A chart's result as it shows on its dashboard, with the given filter values ([] for none), as the signed-in
+    user: {"cols": [Metabase's column info], "rows": [...]}. Raises QueryFailed when the database rejects it."""
+    data = mb("POST", f"/api/dashboard/{dashboard_id}/dashcard/{dashcard_id}/card/{card_id}/query",
+              json={"parameters": parameters})  # fmt: skip
+    if isinstance(data, dict) and (data.get("error") or data.get("status") == "failed"):
+        raise QueryFailed(str(data.get("error") or "The query failed.")[:400])
+    d = (data or {}).get("data") or {}
+    return {"cols": d.get("cols") or [], "rows": d.get("rows") or []}
+
+
 def _column(card_id: int, column: str) -> list[Any] | None:
     """One column of a chart's result (None when the result has no such column)."""
     data = mb("POST", f"/api/card/{card_id}/query")

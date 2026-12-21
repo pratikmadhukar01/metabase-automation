@@ -18,9 +18,10 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Any, Protocol
 
-from app.ai import contexts, llm, plain, tools
+from app.ai import contexts, llm, numbers, plain, tools
 from app.ai.llm import ModelBusy, ModelQuota, ModelTimeout, ModelUnavailable, classify  # noqa: F401  (used by others)
 from app.ai.plain import FOR_THE_MODEL
+from app.ai.tools import data as data_tools
 from app.ai.tools import tables
 from app.ai.tools.context import agrees, asks_bar_stack, mentioned, words
 from app.core import pricing, tracing
@@ -449,6 +450,9 @@ _TECH_IN_ERROR = re.compile(
 def stopped_reason(steps: list[JsonDict]) -> str | None:
     """The last refusal of this turn, in words a user can read: the chart question, else its first sentence when that
     sentence is about the dashboard (not an instruction written for the model)."""
+    read = [str(st["error"]) for st in steps if st.get("tool") == "get_chart_data" and st.get("error")]
+    if read and read[-1] in (data_tools.SLOW, data_tools.FAILED):  # written for the user: a chart too slow to read
+        return read[-1]
     errors = [
         str(st["error"]) for st in steps if st.get("error") and (st.get("tool") in PROPOSERS or st["tool"] == "preview")
     ]
@@ -473,6 +477,8 @@ def stopped_reply(steps: list[JsonDict], ran_out: bool = False) -> str:
     reason = stopped_reason(steps)
     if reason and reason.startswith("Which chart"):
         return f"I need to know the chart first. {reason}"
+    if reason in (data_tools.SLOW, data_tools.FAILED):  # a question, not a change: nothing to say about changes
+        return reason
     if reason:
         return f"Sorry, I could not prepare that, so nothing was changed. {reason}"
     tried = any(st.get("tool") in PROPOSERS and st.get("error") for st in steps)
@@ -1019,12 +1025,37 @@ _NAMES_A_RESULT = re.compile(
     re.I,
 )
 NUMBERS_NOTE = (
-    "NOTE FROM THE APP (not the user): you named a result (which is highest, a total, a figure), but you cannot see "
-    "the numbers: only the dashboard's design and the tables' columns. Never name a winner or a figure. Say plainly "
-    "that you cannot see the numbers, and which chart on the dashboard shows it (or offer to add one)."
+    "NOTE FROM THE APP (not the user): this is a question about the data, and you answered it without reading any. "
+    "Read the chart that answers it with get_chart_data and answer with its figures exactly as written. If no chart "
+    "on the dashboard answers it, say so plainly and offer to add one. Never name a winner or a figure you did not read."
 )
-NO_NUMBERS_REPLY = ("I can't see the numbers behind the charts, so I can't say which one is highest. The dashboard's "
-                    "charts show it; I can also add a chart that answers it directly.")  # fmt: skip
+NO_NUMBERS_REPLY = ("I couldn't read that from the charts on this dashboard, so I won't guess a figure. Would you like "
+                    "me to add a chart that shows it?")  # fmt: skip
+_CANT_SEE = re.compile(
+    r"\b(can(no|'|’)?t|cannot|unable to|not able to|don'?t have access to)\s+(directly\s+)?(see|look up|read|access|"
+    r"view|check)\b[^.?!\n]{0,40}\b(numbers|data|figures|values|results|rows)\b",
+    re.I,
+)
+
+
+def figures_note(bad: list[str], allowed: set[str]) -> str:
+    """Sent back when a reply names figures that are not in the data read this turn."""
+    some = ", ".join(sorted(a for a in allowed if re.search(r"\d", a))[:12])
+    return (f"NOTE FROM THE APP (not the user): these figures in your reply are not in the data you read: "
+            f"{', '.join(bad[:6])}. Use only figures exactly as get_chart_data wrote them (for example {some}); never "
+            "add, round, convert or work out a number yourself.")  # fmt: skip
+
+
+def unread_in_reply(said: str, text: str, ctx: Any, names: str = "") -> list[str]:
+    """Figures in a reply about data the assistant read that are not in what it read."""
+    return numbers.unread_figures(text, ctx.figures, said, names) if ctx.figures else []
+
+
+def needs_data(said: str, text: str, ctx: Any) -> bool:
+    """A data question answered without reading the data: a result named, or "I can't see the numbers"."""
+    if ctx.figures or not _DATA_QUESTION.search(said or ""):
+        return False
+    return bool(_NAMES_A_RESULT.search(text or "")) or bool(_CANT_SEE.search(text or ""))
 
 
 def names_a_result(said: str, text: str) -> bool:
@@ -1032,11 +1063,16 @@ def names_a_result(said: str, text: str) -> bool:
     return bool(_DATA_QUESTION.search(said or "")) and bool(_NAMES_A_RESULT.search(text or ""))
 
 
-def without_results(text: str) -> str:
-    """The reply without its sentences that name a result; the fixed reply when nothing is left."""
+def without_results(text: str, bad: list[str] | None = None) -> str:
+    """The reply without its sentences that name a result it did not read (or the given figures); the fixed reply
+    when nothing is left."""
     parts = re.split(r"(?<=[.!?])\s+", (text or "").strip())
-    kept = " ".join(x for x in parts if x and not _NAMES_A_RESULT.search(x)).strip()
-    return kept if len(re.sub(r"\W", "", kept)) >= 30 else NO_NUMBERS_REPLY
+
+    def wrong(x: str) -> bool:
+        return any(b in x for b in bad) if bad else bool(_NAMES_A_RESULT.search(x) or _CANT_SEE.search(x))
+
+    kept = " ".join(x for x in parts if x and not wrong(x)).strip()
+    return kept if len(re.sub(r"\W", "", kept)) >= (10 if bad else 30) else NO_NUMBERS_REPLY
 
 
 _UNDO = re.compile(
@@ -1435,6 +1471,9 @@ class Agent:
             out["reply"] = to_you(with_data_note(message, out.get("reply") or ""))
             if not technical(message):  # business words only: never how it is built or a column's code name
                 out["reply"] = plain.say(out["reply"])
+            if (ctx.sources and not out.get("proposal") and "From:" not in out["reply"]
+                    and numbers.quotes_any(out["reply"], ctx.figures)):  # fmt: skip  # where the figures came from
+                out["reply"] = f"{out['reply'].rstrip()}\n\nFrom: {'; '.join(ctx.sources)}"
             return dict(out, steps=steps, usage=usage)
 
         model_name = getattr(self.model, "model", None)
@@ -1458,6 +1497,7 @@ class Agent:
         traced = tracing.enabled()  # the whole context is only put together for the trace when someone reads it
         steps: list[JsonDict] = []  # every tool call, for evals and traces
         names = [contexts.clean(c["name"]) for c in charts]
+        chart_names = " ".join(names)  # figures in chart titles ("Top 10 ...") may be named
         plan = plan_items(ctx.last_reply, message, names)  # the plan the user just said yes to (else [])
         listed = [] if plan else listed_items(message)  # charts the request itself lists (BUG-18)
         if not listed and not plan and agrees(message):  # a "yes" agrees to the charts the user listed just before
@@ -1588,14 +1628,18 @@ class Agent:
                 steps.append({"tool": "check_data_first", "args": {}, "error": None})
                 turn = ask(partial(session.say, CHECK_DATA_NOTE), CHECK_DATA_NOTE if traced else None)
                 continue
+            not_read = [] if turn.calls or prepared else unread_in_reply(message, turn.text or "", ctx, chart_names)
             if (not turn.calls and not prepared and step < MAX_STEPS - 1 and hasattr(session, "say")
-                    and not ctx.offered and names_a_result(message, turn.text or "")):  # fmt: skip
-                if numbers_asked:  # said again: the sentences that name it go
-                    turn = Turn(text=without_results(turn.text or ""), calls=[], usage=turn.usage)
-                else:
+                    and not ctx.offered and (not_read or needs_data(message, turn.text or "", ctx))):  # fmt: skip
+                if numbers_asked:  # said again: the sentences with figures it did not read go
+                    turn = Turn(text=without_results(turn.text or "", not_read), calls=[], usage=turn.usage)
+                else:  # BUG-100: never a figure it did not read; answers from data are read first
                     numbers_asked = True
-                    steps.append({"tool": "numbers_unseen", "args": {}, "error": None})
-                    turn = ask(partial(session.say, NUMBERS_NOTE), NUMBERS_NOTE if traced else None)
+                    note = figures_note(not_read, ctx.figures) if not_read else NUMBERS_NOTE
+                    steps.append(
+                        {"tool": "figures_unread" if not_read else "numbers_unseen", "args": {}, "error": None}
+                    )
+                    turn = ask(partial(session.say, note), note if traced else None)
                     continue
             if (not turn.calls and not prepared and not build_asked and not plan and step < MAX_STEPS - 1
                     and hasattr(session, "say") and asks_for_chart(message) and offers_instead(turn.text or "")):  # fmt: skip

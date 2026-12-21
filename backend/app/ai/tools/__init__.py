@@ -9,7 +9,7 @@ import inspect
 import logging
 from collections.abc import Callable
 
-from app.ai.tools import build, charts, duplicate, filters, format, layout, query, sql
+from app.ai.tools import build, charts, data, duplicate, filters, format, layout, query, sql
 from app.ai.tools.context import Context, unclear_chart, wrong_kind
 from app.core.types import JsonDict, ToolResult
 from app.integrations import metabase as m
@@ -54,10 +54,13 @@ TOOLS: dict[str, Callable[..., ToolResult]] = {
     "offer_charts": build.offer_charts,
     "check_data": build.check_data,
     "propose_reorder_tabs": build.propose_reorder_tabs,
+    "get_chart_data": data.get_chart_data,
 }
 
 _BY_NAME = {
-    d["name"]: d for mod in (charts, filters, layout, duplicate, sql, query, build, format) for d in mod.DECLARATIONS
+    d["name"]: d
+    for mod in (charts, filters, layout, duplicate, sql, query, build, format, data)
+    for d in mod.DECLARATIONS
 }
 # the order Gemini has always seen them in (changing it changes the prompt); new tools go at the end
 TOOL_DECLARATIONS = [
@@ -98,6 +101,7 @@ TOOL_DECLARATIONS = [
         "propose_new_sql_chart",
         "check_data",
         "propose_reorder_tabs",
+        "get_chart_data",
     )
 ]
 

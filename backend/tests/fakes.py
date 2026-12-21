@@ -62,6 +62,7 @@ class FakeMetabase:
         self.user = {"id": 1, "email": "alice@example.test", "is_superuser": False, "group_ids": [1]}
         self.rights = {1: {"view-data": "unrestricted", "create-queries": "query-builder-and-native"}}
         self.rows = rows  # rows a chart query returns
+        self.slow = False  # chart queries time out (answers from data)
         self.log, self.writes, self.embedding_calls = [], [], []
         self.created = []  # ('card' or 'dashboard', id) made with POST
         self._next = {"id": next_id, "dc": 5000}
@@ -95,7 +96,7 @@ class FakeMetabase:
         self.log.append((method, path))
         p = path.strip("/").split("/")
         j = kw.get("json") or {}
-        is_query = len(p) > 3 and p[3] == "query"
+        is_query = (len(p) > 3 and p[3] == "query") or p[-1] == "query"  # running a query writes nothing
         if method != "GET" and not is_query:
             self.writes.append((method, path))
         if p[1] == "user" and p[2:] == ["current"]:
@@ -177,6 +178,17 @@ class FakeMetabase:
         if did not in self.dashboards:
             raise m.MetabaseError(f"dashboard {did} -> HTTP 404: Not found.")
         d = self.dashboards[did]
+        if len(rest) >= 5 and rest[0] == "dashcard" and rest[4] == "query":  # a chart's result on this dashboard
+            from evals.fake_metabase import pretend_result
+
+            c = self.cards[int(rest[3])]
+            sql = shapes.native_sql(c)
+            names = columns_of(sql) if sql else [x["name"] for x in c.get("result_metadata") or []] or ["count"]
+            if names is None:
+                return {"status": "failed", "error": 'column "badcol" does not exist'}
+            if self.slow:
+                raise m.MetabaseError("POST query -> could not reach Metabase (ReadTimeout)")
+            return pretend_result(names, j.get("parameters"))
         if rest and rest[0] == "params":  # filter values
             if rest[1] not in self.param_values:
                 raise m.MetabaseError("no values")

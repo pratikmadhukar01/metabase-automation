@@ -349,6 +349,70 @@ def _columns(sql):
     return out
 
 
+_MONEY_COL = ("amount", "revenue", "sales", "sum", "price", "value", "payment")
+_DATE_COL = ("created_at", "month", "date", "day", "week")
+RESULT_MONEY = [420000, 290000, 150000, 90000]  # what a chart's result holds, per row (answers from data)
+RESULT_COUNT = [1200, 860, 410, 230]
+RESULT_MONTHS = ["2018-07-01T00:00:00Z", "2018-08-01T00:00:00Z", "2018-09-01T00:00:00Z", "2018-10-01T00:00:00Z"]
+
+
+def pretend_result(names, parameters=()):
+    """A chart's result as Metabase sends it for a dashboard (cols with types and source, rows), from its column
+    names: text columns from SAMPLES, a date column by month, numbers that differ per row. A filter value given in
+    parameters keeps only the rows that have it."""
+    cols, kinds = [], []
+    for n in names:
+        low = n.lower()
+        if low in SAMPLES:
+            cols.append(
+                {"name": n, "display_name": n.replace("_", " ").title(), "base_type": "type/Text", "source": "breakout"}
+            )
+            kinds.append("text")
+        elif any(w in low for w in _DATE_COL):
+            cols.append(
+                {
+                    "name": n,
+                    "display_name": n.replace("_", " ").title() + ": Month",
+                    "base_type": "type/DateTime",
+                    "unit": "month",
+                    "source": "breakout",
+                }
+            )
+            kinds.append("date")
+        else:
+            money = any(w in low for w in _MONEY_COL) and "count" not in low
+            cols.append(
+                {
+                    "name": n,
+                    "display_name": n.replace("_", " ").title(),
+                    "base_type": "type/Decimal" if money else "type/BigInteger",
+                    "source": "aggregation",
+                }
+            )
+            kinds.append("money" if money else "count")
+    one = all(k in ("money", "count") for k in kinds)
+    rows = []
+    for i in range(1 if one else 4):
+        row = []
+        for n, k in zip(names, kinds):
+            if k == "text":
+                row.append(SAMPLES[n.lower()][i % len(SAMPLES[n.lower()])])
+            elif k == "date":
+                row.append(RESULT_MONTHS[i])
+            elif one:
+                row.append(950000 if k == "money" else 2700)
+            else:
+                row.append((RESULT_MONEY if k == "money" else RESULT_COUNT)[i])
+        rows.append(row)
+    wanted = {str(v) for p in parameters or [] for v in (p.get("value") if isinstance(p.get("value"), list)
+                                                         else [p.get("value")])}  # fmt: skip
+    if wanted:
+        rows = [r for r in rows if any(str(x) in wanted for x, k in zip(r, kinds) if k == "text")] or (
+            rows if not any(k == "text" for k in kinds) else []
+        )
+    return {"data": {"cols": cols, "rows": rows}}
+
+
 def _new_id(kind):
     _next[kind] += 1
     return _next[kind]
@@ -410,6 +474,11 @@ def fake(method, path, **kw):
         did = int(p[2])
         if did not in dashboards:
             raise m.MetabaseError(f"{method} {path} -> HTTP 404: Not found.")
+        if len(p) >= 8 and p[3] == "dashcard" and p[7] == "query":  # a chart's result on this dashboard
+            card = cards[int(p[6])]
+            sql = shapes.native_sql(card)
+            names = [c["name"] for c in card.get("result_metadata") or []] or (_columns(sql) if sql else ["count"])
+            return pretend_result(names, j.get("parameters"))
         if len(p) >= 6 and p[3] == "params":
             vals = PARAM_VALUES.get(p[4])
             if vals is None:

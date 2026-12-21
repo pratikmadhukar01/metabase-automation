@@ -230,6 +230,14 @@ re-tested in the app the way it was found).
 | BUG-118 | "yes add it" after an answer that offered nothing rebuilt older offers | Medium | **Verified** | `context_reply`: "(yes) add it" with no question in the last reply asks which chart to add | test_data_answers; live run 5 |
 | BUG-119 | Dashboard 282, tab 2: "can we rearrange second row? there is gap at first place" and "move all two charts to left" both previewed only one chart moved over the gap (a gap left after it). "second row" was read as "move it to row 2"; "all two charts" was read as "lay out every chart" | High | **Verified** | New layout action `close_gap`: the row (or row N of the tab) closes up from the left, every chart in it moving, order and sizes kept; gap words ("gap", "empty space", "move both/all ... left") choose it; "second row" is a destination only with to/into/onto/on/in; move_left into a gap takes the charts beside it along; the preview names every chart that moves | test_layout (13 new); 2 eval cases; live 3 runs on 523 (it has no gap: each ask said so with no preview; destinations still moved). Not re-run on 282 (not a test dashboard) |
 | BUG-120 | A layout preview was made when nothing moved ("put Total Revenue on the second row" where it already was; a row with no gap): only the preview text was compared | Medium | **Verified** | No preview when the layout is the same; a row with no gap says so and asks which row | test_layout; eval case layout-second-row now moves a chart from row 3; live on 523 |
+| BUG-121 | "orders on 1st jan 2026" was refused as "January 2026" (twice), then tried on the wrong table: answered "no data" (9 orders) | High | Open | | |
+| BUG-122 | "second row has a gap on the left": the AI sent move_to_top with width full; the width turned the gap fix into a resize (Total Customers full width) | High | Open | | |
+| BUG-123 | "which customer spent the most?": the customer's id in the reply was replaced by "that chart" | High | Open | | |
+| BUG-124 | "mumbai or delhi, who made more?": lookups on the wrong table (kaggle), "in" filter refused, out of rounds; fallback asked to "name the chart and the change" for a question | High | Open | | |
+| BUG-125 | "create a new empty dashboard" previewed a dashboard with a chart | Medium | Open | | |
+| BUG-126 | "add a new tab called Payments" and "move the payment mode chart to a payments tab" moved 4 charts each | Medium | Open | | |
+| BUG-127 | "revenue in bangalore": asks about Bengaluru instead of answering for it | Low | Open | | |
+| BUG-128 | A chart the dashboard already has is offered or built again ("Sales by City", "Average Order Value by Month") | Low | Open | | |
 
 ## Patterns
 1. **Substitution instead of "I can't"** (BUG-14, 18, 42, 43, 47, 50, 15, 26): when the exact request is not
@@ -2254,6 +2262,35 @@ previews, all rejected; 523 unchanged.
 | 50 | suggest 3 charts, and add the best one directly | Built one; the 3 suggestions lost (BUG-111) |
 
 **Score:** 33 right, 5 partly right (14, 26, 33, 45, 50), 12 wrong (1, 8, 9, 10, 18, 34, 35, 36, 38, 40, 47, 48). Found: BUG-100 to BUG-111 (open).
+
+### 50 real-user questions, round 2 (2026-12-21, dashboard 523, every preview rejected)
+Covers everything: answers from charts, direct lookups, follow-ups, new charts (query and SQL), chart edits, colours,
+layout and row gaps, tabs, filters, copies, removal, new dashboard, why/undo, help and things it cannot do. Typed like
+real users. Paced ~40 s apart with retries on limits; one "AI is very busy" reply re-asked at the end. Figures checked
+against analytics_db. **Score: 38 right, 7 partly, 5 wrong.**
+
+| # | Question | Result |
+|---|---|---|
+| 1-9 | top city, total, trend, last month vs before, payment mode overall, Delhi last month, cancelled this month, COD Mumbai, unique customers Pune | Right; all figures match the database (₹2.3Cr / 24%, ₹12.4L, 3, 116, 50, UPI 1,524 / 51%) |
+| 2 | whats our overall revenue till date | Partly: ₹9.6Cr right, repeated from earlier in the chat, so no source line |
+| 10 | how much did we sell in kolkata last week | Partly: says Kolkata is not in the data (right) but offers "Sales by City", which the dashboard already has (BUG-128) |
+| 11 | whats revenue in bangalore | Partly: asks about Bengaluru instead of answering ₹1.6Cr (BUG-127). First try got "AI is very busy" |
+| 12 | how many orders came in on 1st jan 2026? | **Wrong**: "no data"; the database has 9 orders (₹2.7L) (BUG-121) |
+| 13-15 | add that as a chart, leave it, orders by status for each city | Right |
+| 16 | avg order value every month as a line | Partly: built a second "Average Order Value by Month" though one is on the dashboard (BUG-128) |
+| 17-23 | SQL top 5 customers, pie, rename, top 3, sort, 2026 only, green bars | Right |
+| 24 | highlight mumbai in the city chart | Partly: says colour rules are for tables and tiles; offers bar colour instead |
+| 25-28 | values on bars, move to top, full width, beside (already there: said so) | Right |
+| 29 | second row has a gap on the left, pls fix | **Wrong**: made Total Customers full width (BUG-122) |
+| 30-32 | same size 2 a row, half as tall, split into 2 tabs | Right |
+| 33 | add a new tab called Payments | Partly: also moved 4 payment charts into it, not asked (BUG-126) |
+| 34 | move the payment mode chart to a payments tab | Partly: moved 4 charts for "the chart" (BUG-126) |
+| 35-38 | city filter, which filters, duplicate as order count, remove a chart | Right |
+| 39 | create a new empty dashboard called Test Board | **Wrong**: the new dashboard had a chart (BUG-125) |
+| 40-46 | why, undo, what can you do, what does the chart show, delete dashboard (refused), ideas, profit margin (not in data) | Right |
+| 47 | which customer spent the most money? | **Wrong**: "Customer that chart spent the most money, ₹9.7L": the customer id was replaced (BUG-123) |
+| 48 | mumbai or delhi, who made more? | **Wrong**: "could not finish working that out ... name the chart and the change" (BUG-124) |
+| 49-50 | make it better (3 ideas), thanks | Right |
 
 ## Limitations (not bugs, but users will hit them)
 - **LIM-01**: ~~cannot answer questions about the numbers on the charts~~: answered from the dashboard's charts

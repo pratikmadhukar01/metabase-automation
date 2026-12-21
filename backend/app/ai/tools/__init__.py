@@ -55,6 +55,7 @@ TOOLS: dict[str, Callable[..., ToolResult]] = {
     "check_data": build.check_data,
     "propose_reorder_tabs": build.propose_reorder_tabs,
     "get_chart_data": data.get_chart_data,
+    "ask_data": data.ask_data,
 }
 
 _BY_NAME = {
@@ -102,6 +103,7 @@ TOOL_DECLARATIONS = [
         "check_data",
         "propose_reorder_tabs",
         "get_chart_data",
+        "ask_data",
     )
 ]
 

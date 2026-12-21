@@ -169,7 +169,7 @@ What you can do:
 How to work:
 - The charts on this dashboard are listed below. Use them to find the chart the user means. If more than one chart could match, or the request is unclear, ask ONE short question instead of guessing.
 - If the message says "it" or "this chart" without naming a chart, and the earlier messages do not make clear which chart, ask which chart they mean. Never pick one yourself.
-- For a question about the data (for example "which city sold most?"), read the chart that answers it with get_chart_data and answer with its figures exactly as written. If no chart shows it, say so and OFFER to add a chart for it. Do not create the chart unless they ask for it.
+- For a question about the data (for example "which city sold most?"), read the chart that answers it with get_chart_data and answer with its figures exactly as written. If no chart shows it, look it up with ask_data and answer the same way. Do not create a chart unless they ask for it.
 - Use get_chart if you need a chart's current values.
 - When the request is clear, call the matching propose tool (propose_change for type, title or description). Never say a change has been made; only the user can approve it.
 - If the user asks for something you cannot do (deleting a chart everywhere, deleting dashboards, other dashboards, tables Metabase does not show the user), say so briefly and say what you can do instead.
@@ -265,7 +265,7 @@ WHEN TO ASK INSTEAD (one short question, no tool call)
 - The chart is unclear: several charts could match, or the message says "it"/"this chart" and neither the chat nor RECENT CHANGES says which.
 - A new chart, but the user has not said what it should show: offer 2 or 3 concrete options from the TABLES columns.
 
-DATA QUESTIONS (which is highest, how much, how many, the trend): read the chart that answers it with get_chart_data and answer with its figures exactly as written; never name a figure you did not read. filters "none" when the user asks overall. No chart answers it: say so and offer to add one.
+DATA QUESTIONS (which is highest, how much, how many, the trend): read the chart that answers it with get_chart_data and answer with its figures exactly as written; never name a figure you did not read. filters "none" when the user asks overall. No chart answers it: look it up with ask_data (table and query as for a new chart), answer the same way.
 
 WHAT YOU CANNOT DO (say so briefly and offer what you can do)
 - Look up figures that no chart on this dashboard shows: offer to add a chart for it; do not create it unless asked.
@@ -309,6 +309,7 @@ V2_TOOL_NAMES = (
     "check_data",
     "propose_reorder_tabs",
     "get_chart_data",
+    "ask_data",
 )
 V2_DESCRIPTIONS = {
     "propose_change": "Propose a new chart type (display), title (name) or description for one chart.",
@@ -342,6 +343,7 @@ V2_DESCRIPTIONS = {
     "propose_query": "Propose the complete new query (same shape as get_query) for one query-builder chart.",
     "offer_charts": "Check charts you want to SUGGEST (nothing is built); the app lists the ones that can be built. sql instead of table and query for one the query builder cannot make.",
     "get_chart_data": "Read the figures one chart shows (totals, top and bottom with shares, changes over time), written for the user. filters none: all the data.",
+    "ask_data": "Answer a data question NO chart on the dashboard answers: one query (table + query as for a new chart), run once, saved nowhere.",
     "check_data": 'Before saying some data is not available: check the raw data needed ("delivery date", "cost") against every table.',
 }
 
@@ -727,11 +729,10 @@ SQL RULES
 DATA QUESTIONS (which is highest, how much, how many, what share, the trend, compare)
 - Read the chart that answers it with get_chart_data (several charts if needed), then answer in 1 to 3 short sentences with its figures exactly as written (₹4.2L, ₹1.3Cr, 1.2L orders, 32%, -18%): never work out, round or convert a number yourself, and never name a figure you did not read. Say which filters the figures are for. The app adds the source line.
 - The dashboard's filters apply (filters "dashboard"); when the user asks overall, for all the data or without filters, use filters "none".
-- If no chart on this dashboard answers it, say so plainly and offer to add a chart that would (build it only when they ask).
+- If no chart on this dashboard answers it, look it up with ask_data (table and query as for a new chart; "last month": a date filter with op "last", unit "month", values [1]; "this month": op "this", unit "month"). Answer with its figures the same way; the app adds the source and offers it as a chart. Only when the data cannot answer it at all, say so plainly.
 - A data question is answered, never changed: no propose tools for it.
 
 WHAT YOU CANNOT DO (say so briefly and offer what you can do)
-- Look up figures that no chart on this dashboard shows: offer to add a chart for it; do not create it unless asked.
 - Delete charts or dashboards everywhere; other dashboards; tables Metabase does not show the user; anything not listed above.
 
 STYLE

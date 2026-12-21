@@ -63,6 +63,7 @@ class FakeMetabase:
         self.rights = {1: {"view-data": "unrestricted", "create-queries": "query-builder-and-native"}}
         self.rows = rows  # rows a chart query returns
         self.slow = False  # chart queries time out (answers from data)
+        self.datasets = []  # unsaved queries run (answers from data, part B)
         self.log, self.writes, self.embedding_calls = [], [], []
         self.created = []  # ('card' or 'dashboard', id) made with POST
         self._next = {"id": next_id, "dc": 5000}
@@ -96,7 +97,7 @@ class FakeMetabase:
         self.log.append((method, path))
         p = path.strip("/").split("/")
         j = kw.get("json") or {}
-        is_query = (len(p) > 3 and p[3] == "query") or p[-1] == "query"  # running a query writes nothing
+        is_query = (len(p) > 3 and p[3] == "query") or p[-1] == "query" or p[1] == "dataset"  # a query writes nothing
         if method != "GET" and not is_query:
             self.writes.append((method, path))
         if p[1] == "user" and p[2:] == ["current"]:
@@ -121,6 +122,14 @@ class FakeMetabase:
                 self.dashboards[new["id"]] = new
             self.created.append((p[1], new["id"]))
             return copy.deepcopy(new)
+        if p[1] == "dataset" and method == "POST":  # a query saved nowhere (answers from data)
+            from evals.fake_metabase import pretend_query_result
+
+            self.datasets.append(j)
+            by_id = {
+                f["id"]: f["name"] for t in (self.metadata or {}).get("tables") or [] for f in t.get("fields") or []
+            }
+            return pretend_query_result(j, by_id)
         if p[1] == "card":
             return self._card(method, int(p[2]), p[3] if len(p) > 3 else None, j)
         if p[1] == "dashboard" and len(p) == 2 and method == "GET":  # the list (like Metabase: not in the trash)

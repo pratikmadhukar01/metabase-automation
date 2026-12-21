@@ -278,6 +278,16 @@ def run_dashcard(dashboard_id: int, dashcard_id: int, card_id: int, parameters: 
     return {"cols": d.get("cols") or [], "rows": d.get("rows") or []}
 
 
+def run_query(dataset_query: JsonDict) -> JsonDict:
+    """Run a query that is not saved anywhere (an answer to a question no chart shows), as the signed-in user:
+    {"cols": [...], "rows": [...]}. Raises QueryFailed when the database rejects it."""
+    data = mb("POST", "/api/dataset", json=dataset_query)
+    if isinstance(data, dict) and (data.get("error") or data.get("status") == "failed"):
+        raise QueryFailed(str(data.get("error") or "The query failed.")[:400])
+    d = (data or {}).get("data") or {}
+    return {"cols": d.get("cols") or [], "rows": d.get("rows") or []}
+
+
 def _column(card_id: int, column: str) -> list[Any] | None:
     """One column of a chart's result (None when the result has no such column)."""
     data = mb("POST", f"/api/card/{card_id}/query")

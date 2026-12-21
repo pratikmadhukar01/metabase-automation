@@ -413,6 +413,24 @@ def pretend_result(names, parameters=()):
     return {"data": {"cols": cols, "rows": rows}}
 
 
+def pretend_query_result(dq, fields_by_id):
+    """An unsaved query's result (answers from data, part B): its breakout columns and measures by name, and the
+    text values its "=" filters ask for."""
+    stage = (dq.get("stages") or [{}])[0]
+    names = [fields_by_id.get(b[2], f"field_{b[2]}") for b in stage.get("breakout") or []]
+    for a in stage.get("aggregation") or []:
+        names.append("count" if a[0] in ("count", "distinct") else a[0])
+    wanted = [{"value": [v for v in f[3:] if isinstance(v, str)]} for f in stage.get("filters") or []
+              if f and f[0] == "="]  # fmt: skip
+    out = pretend_result(names or ["count"], wanted)
+    for c in out["data"]["cols"]:  # a sum of money is money, an average keeps its word
+        if c["name"] == "sum":
+            c.update(display_name="Sum of Amount", base_type="type/Decimal")
+        if c["name"] == "avg":
+            c.update(display_name="Average of Amount", base_type="type/Decimal")
+    return out
+
+
 def _new_id(kind):
     _next[kind] += 1
     return _next[kind]
@@ -438,6 +456,9 @@ def fake(method, path, **kw):
         if name not in FIELD_VALUES:
             raise m.MetabaseError(f"{method} {path} -> HTTP 404: Not found.")
         return {"values": [[v] for v in FIELD_VALUES[name]], "has_more_values": False}
+    if kind == "dataset" and method == "POST":  # a query saved nowhere (answers from data)
+        by_id = {f["id"]: f["name"] for t in METADATA["tables"] for f in t["fields"]}
+        return pretend_query_result(j, by_id)
     if kind == "user" and p[2:] == ["current"]:  # the signed-in user: in group 1
         return {"id": 1, "email": "alice@example.test", "is_superuser": False, "group_ids": [1]}
     if kind == "permissions":  # Metabase's permission graph for the user's group (a case may change it)

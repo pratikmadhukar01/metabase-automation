@@ -286,6 +286,19 @@ def quotes_any(text: str, allowed: set[str]) -> bool:
     return any(norm(t).lstrip("₹+-") in ok for t in _FIGURE.findall(text or ""))
 
 
+def is_amount(token: str) -> bool:
+    """A figure that can only come from data: money, a share, lakhs or crores ("₹0", "32%", "1.2L")."""
+    n = norm(token)
+    return n.startswith("₹") or bool(re.search(r"(%|percent|cr|crores?|l|lakhs?|lacs?)$", n))
+
+
+def unread_amounts(text: str, said: str = "", before: str = "") -> list[str]:
+    """With nothing read this turn: the money, shares, lakhs and crores in a reply that are not in the user's message
+    or the conversation before (a follow-up may repeat an earlier answer)."""
+    known = {norm(t).lstrip("₹") for t in _FIGURE.findall(f"{said} {before}")}
+    return [raw.strip() for raw in _FIGURE.findall(text or "") if is_amount(raw) and norm(raw).lstrip("₹") not in known]
+
+
 def unread_figures(text: str, allowed: set[str], said: str = "", names: str = "") -> list[str]:
     """Figures in a reply that are not in the data read this turn (nor in the user's message, a chart's name, a
     year, or a small count like "top 3"). A figure is allowed with or without its ₹."""
@@ -298,8 +311,8 @@ def unread_figures(text: str, allowed: set[str], said: str = "", names: str = ""
         bare = n.lstrip("₹").lstrip("+-")
         if not bare or n in ok or bare in ok:
             continue
-        if re.fullmatch(r"\d{1,2}", bare) and int(bare) <= 12:
-            continue  # "top 3", "5 cities", "12 months"
+        if re.fullmatch(r"\d{1,2}", bare) and int(bare) <= 12 and not n.startswith("₹"):
+            continue  # "top 3", "5 cities", "12 months"; never "₹0" (live: said with nothing read)
         if re.fullmatch(r"(19|20)\d\d", bare):
             continue  # a year
         bad.append(raw.strip())

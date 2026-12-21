@@ -27,6 +27,7 @@ class Context:
         self.missing_values: set[str] = set()  # values the user asked for that are not in the data (BUG-110)
         self.figures: set[str] = set()  # figures read from charts this turn: the only ones a reply may name
         self.sources: list[str] = []  # the charts (and filters) those figures came from, for the reply's source line
+        self.source_figures: dict[str, set[str]] = {}  # each source's figures: only a source the reply uses is named
         self.refused_measure = ""  # a measure refused this turn ("revenue"): nothing else may stand in for it
         self.load_rules: Any = lambda dashboard_id: {}  # what the app remembers (set by the service: memory.rules)
         self._rules: dict[int | None, JsonDict] = {}

@@ -332,6 +332,27 @@ def with_offer(text: str, offered: list[JsonDict], steps: list[JsonDict], names:
     return f"{rest}\n\n{listed}" if len(re.sub(r"\W", "", rest)) >= 30 else listed
 
 
+_FROM_LINE = re.compile(r"^[ \t*_]*From:[^\n]*\n?", re.I | re.M)
+
+
+def with_source(text: str, ctx: Any) -> str:
+    """ "From: Revenue per City (City = Pune)" under an answer that quotes figures read this turn: the app's line,
+    naming only the sources whose figures the reply uses (live: a first look without the city filter was named
+    too). The model's own "From:" lines go (live: it copied the format with its own wording, or with nothing read).
+    A lookup the reply does not use is not offered as a chart."""
+    text = text or ""
+    used = [s for s in ctx.sources if numbers.quotes_any(text, ctx.source_figures.get(s, ctx.figures))]
+    line = f"From: {'; '.join(used)}" if used else ""
+    if line and line in text:
+        return text  # already added (the reply is passed here twice)
+    if any("figures" in o for o in ctx.offered):
+        ctx.offered[:] = [o for o in ctx.offered if "figures" not in o or numbers.quotes_any(text, o["figures"])]
+    if not _FROM_LINE.search(text) and not line:
+        return text
+    text = re.sub(r"\n{3,}", "\n\n", _FROM_LINE.sub("", text)).strip()
+    return f"{text}\n\n{line}" if line else text
+
+
 def with_chips_note(reply: str, said: str) -> str:
     if not _ASKS_IDEAS.search(said or "") or CHIPS_NOTE in reply:
         return reply
@@ -412,6 +433,21 @@ _SEVERAL = re.compile(r"\b(dashboards?|charts|graphs|tabs?|few|several|some|mult
 _CHART_WORD = re.compile(r"\b(charts?|graphs?|bar|line|pie|plot|kpi|card|tile|visual)\b", re.I)
 
 
+_ASKS_CHANGE = re.compile(
+    r"\b(add|build|create|remove|delete|drop|change|move|put|rename|resize|replace|swap|sort|filter|hide|turn|switch|"
+    r"convert|copy|duplicate|undo|revert|fix|update|set|plot|draw|make (?:a|an|it|them|this|that|these|the|me|new)\b|"
+    r"show (?:it|them|this|that) as)",
+    re.I,
+)
+
+
+def asks_data_only(said: str) -> bool:
+    """A question about the data with no change asked for ("how much did Mumbai make last week?"): answered, never
+    turned into a change (live: the last answer's "add it as a chart?" offer was built instead)."""
+    said = said or ""
+    return bool(_DATA_QUESTION.search(said)) and not _ASKS_CHANGE.search(said) and not asks_for_chart(said)
+
+
 def asks_for_chart(said: str) -> bool:
     """ "Show average freight value by category", "can u make a chart showing which ...", "can I see orders by
     weekday": one chart asked for, not ideas (BUG-93, BUG-102). Each part of the message counts."""
@@ -430,6 +466,9 @@ def asks_for_chart(said: str) -> bool:
 _ASKS_NUMBERS = re.compile(r"\b(how many|how much|what (is|are|was|were)|which|who|when)\b", re.I)
 
 
+DATA_ONLY_NOTE = ("The user asked a question about the data, not for a change: change nothing. Answer THIS question "
+                  "with get_chart_data (a chart that shows it) or ask_data (no chart shows it). A chart offered "
+                  "earlier is built only when they say yes to it.")  # fmt: skip
 WHY_NOTE = ("The user is asking WHY (a question or complaint about what happened), not for a change. Answer it: say "
             "plainly what the last change did and why, and that Undo in History puts everything back. Propose a "
             "change only after they ask for one.")  # fmt: skip
@@ -1015,7 +1054,8 @@ _NOT_ABOUT_DATA = re.compile(  # access rights, and "I can't see the numbers the
 # data read: the assistant sees the dashboard's design and the tables' columns, never the numbers
 _DATA_QUESTION = re.compile(
     r"\b(which|what|who|how much|how many|tell me|is it|are we|did we|do we)\b.{0,80}\b(most|least|highest|lowest|top|"
-    r"best|worst|biggest|smallest|more|less|total|average|number|count|growth|grew|trend|money|revenue|sales|orders?)\b",
+    r"best|worst|biggest|smallest|more|less|total|average|number|count|growth|grew|trend|money|revenue|sales|orders?|"
+    r"make|made|earn(?:ed|s)?|sell|sold|spen[dt]|customers?|amount|value|cancel(?:led|ed)?|refunds?|profit|margin)\b",
     re.I,
 )
 _NAMES_A_RESULT = re.compile(
@@ -1027,7 +1067,7 @@ _NAMES_A_RESULT = re.compile(
 NUMBERS_NOTE = (
     "NOTE FROM THE APP (not the user): this is a question about the data, and you answered it without reading any. "
     "Read the chart that answers it with get_chart_data and answer with its figures exactly as written. If no chart "
-    "on the dashboard answers it, say so plainly and offer to add one. Never name a winner or a figure you did not read."
+    "on the dashboard answers it, look it up with ask_data. Never name a winner or a figure you did not read."
 )
 NO_NUMBERS_REPLY = ("I couldn't read that from the charts on this dashboard, so I won't guess a figure. Would you like "
                     "me to add a chart that shows it?")  # fmt: skip
@@ -1051,11 +1091,13 @@ def unread_in_reply(said: str, text: str, ctx: Any, names: str = "") -> list[str
     return numbers.unread_figures(text, ctx.figures, said, names) if ctx.figures else []
 
 
-def needs_data(said: str, text: str, ctx: Any) -> bool:
-    """A data question answered without reading the data: a result named, or "I can't see the numbers"."""
+def needs_data(said: str, text: str, ctx: Any, before: str = "") -> bool:
+    """A data question answered without reading the data: a result named, an amount ("₹0", "32%") that is not in
+    the conversation (live: "Mumbai made ₹0 last week" with nothing read), or "I can't see the numbers"."""
     if ctx.figures or not _DATA_QUESTION.search(said or ""):
         return False
-    return bool(_NAMES_A_RESULT.search(text or "")) or bool(_CANT_SEE.search(text or ""))
+    return (bool(_NAMES_A_RESULT.search(text or "")) or bool(_CANT_SEE.search(text or ""))
+            or bool(numbers.unread_amounts(text, said, before)))  # fmt: skip
 
 
 def names_a_result(said: str, text: str) -> bool:
@@ -1090,6 +1132,13 @@ _HAS_CHOICES = re.compile(r"(^\s*\d+[.)]\s|\bor\b[^.?!\n]*\?)", re.M | re.I)
 _APP_PREVIEW = re.compile(r"^I've prepared a preview\b")
 
 
+_ADD_IT = re.compile(
+    r"^\s*(?:(?:yes|yeah|yep|ok(?:ay)?|sure)\b[\s,.!]*)?(?:please\s+)?(?:add|build|create|make|do)\s+"
+    r"(?:it|that|this|them|those|these)(?:\s+(?:please|now|too))?[\s.!]*$",
+    re.I,
+)
+
+
 def context_reply(said: str, last_reply: str, history: list[JsonDict], pending: list[JsonDict],
                   charts: list[JsonDict]) -> str | None:  # fmt: skip
     """Messages that only make sense against what happened, answered from it (no model call):
@@ -1109,6 +1158,9 @@ def context_reply(said: str, last_reply: str, history: list[JsonDict], pending: 
         how = "was rejected" if newest.get("status") == "rejected" else "is no longer open"
         return (f"That preview {how}, so nothing is waiting for a yes. Tell me what you would like to change, or ask "
                 "for it again.")  # fmt: skip
+    if _ADD_IT.match(said or "") and "?" not in (last_reply or "") and not pending:
+        # live: "yes add it" after an answer that offered nothing: older offers were looked up and built again
+        return "Which chart would you like me to add? Tell me what it should show."
     bare_other = _OTHER_ONE.search(said or "") and not _SAYS_WHAT.search(said or "") and len((said or "").split()) <= 8
     if bare_other and not _HAS_CHOICES.search(last_reply or ""):
         named = [c for c in charts if str(c.get("name", "")).lower() in (said or "").lower()]
@@ -1471,9 +1523,8 @@ class Agent:
             out["reply"] = to_you(with_data_note(message, out.get("reply") or ""))
             if not technical(message):  # business words only: never how it is built or a column's code name
                 out["reply"] = plain.say(out["reply"])
-            if (ctx.sources and not out.get("proposal") and "From:" not in out["reply"]
-                    and numbers.quotes_any(out["reply"], ctx.figures)):  # fmt: skip  # where the figures came from
-                out["reply"] = f"{out['reply'].rstrip()}\n\nFrom: {'; '.join(ctx.sources)}"
+            if not out.get("proposal"):  # where the figures came from
+                out["reply"] = with_source(out["reply"], ctx)
             return dict(out, steps=steps, usage=usage)
 
         model_name = getattr(self.model, "model", None)
@@ -1630,7 +1681,8 @@ class Agent:
                 continue
             not_read = [] if turn.calls or prepared else unread_in_reply(message, turn.text or "", ctx, chart_names)
             if (not turn.calls and not prepared and step < MAX_STEPS - 1 and hasattr(session, "say")
-                    and not ctx.offered and (not_read or needs_data(message, turn.text or "", ctx))):  # fmt: skip
+                    and (not ctx.offered or ctx.figures)
+                    and (not_read or needs_data(message, turn.text or "", ctx, ctx.earlier))):  # fmt: skip
                 if numbers_asked:  # said again: the sentences with figures it did not read go
                     turn = Turn(text=without_results(turn.text or "", not_read), calls=[], usage=turn.usage)
                 else:  # BUG-100: never a figure it did not read; answers from data are read first
@@ -1701,6 +1753,7 @@ class Agent:
                 if offer_asked and not ctx.offered and listed_reply and len(_list_titles(text)) < 2:
                     text = listed_reply  # the list the user needs to answer, never a bare "Shall I ...?"
                 text = no_false_yes(text)
+                text = with_source(text, ctx)  # an answer from data says where it came from, above any offer
                 if ctx.offered:  # the app lists only the suggested charts that can really be built, and keeps the
                     text = with_offer(text, ctx.offered, steps, names)  # rest of the answer (never a lost tab plan)
                     service.remember_offer(user_id, dashboard_id, ctx.offered)  # a yes builds exactly these
@@ -1734,6 +1787,8 @@ class Agent:
                     unclear = unclear or TYPE_ONLY_NOTE  # BUG-105 (live): "make it a bar chart again" got a new sort
                 if call["name"] in PROPOSERS and asks_why(message):  # live (717): a complaint got another change
                     unclear = unclear or WHY_NOTE
+                if call["name"] in PROPOSERS and asks_data_only(message):  # live: the last offer built instead
+                    unclear = unclear or DATA_ONLY_NOTE
                 unclear = (
                     unclear
                     or off_plan(call["name"], args, plan, message)
@@ -1825,7 +1880,12 @@ class Agent:
         if refused:  # Metabase's permissions stopped it: say so, never "ask it more simply"
             return done(reply=f"Sorry, I could not do that. {refused[-1]}", proposal=None)
         # out of rounds with nothing prepared: the user gets the real reason, never "ask it more simply" (BUG-07)
-        return done(reply=final_answer(results) or stopped_reply(steps, ran_out=True), proposal=None)
+        last = final_answer(results)
+        if last:  # an answer from data found late (live: six tries at a date filter) keeps its source and its offer
+            last = with_source(last, ctx)
+            if ctx.offered:
+                last = with_offer(last, ctx.offered, steps, names)
+        return done(reply=last or stopped_reply(steps, ran_out=True), proposal=None)
 
 
 # ---------------------------------------------------------------- model routing

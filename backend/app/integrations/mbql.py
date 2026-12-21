@@ -736,6 +736,7 @@ def _check_filter(flt: Any, col: Any) -> JsonDict:
             raw, values = n.group(2), values or [n.group(1)]
         item["unit"] = _unit(raw, "day")
         if op == "last":
+            values = values or [1]  # "last month" with no number (live: six tries): the one before this one
             if len(values) != 1 or not str(values[0]).isdigit() or int(values[0]) < 1:
                 raise QueryError("'last' needs one whole number, for example last 30 days.")
             item["values"] = [int(values[0])]
@@ -927,7 +928,9 @@ def describe(spec: JsonDict) -> str:
 def _filter_words(f: JsonDict) -> str:
     op, vals = f["op"], [str(v) for v in f["values"]]
     if op == "last":
-        return f"{f['column']} is in the last {vals[0]} {f['unit']}{'s' if vals[0] != '1' else ''}"
+        if vals[0] == "1":  # live: "in the last 1 month" (the previous finished month)
+            return f"{f['column']} is last {f['unit']}"
+        return f"{f['column']} is in the last {vals[0]} {f['unit']}s"
     if op == "this":
         return f"{f['column']} is in this {f['unit']}"
     if op == "between":

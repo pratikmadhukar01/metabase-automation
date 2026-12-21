@@ -59,9 +59,17 @@ EXPECT_KEYS = {
     "charts_min", "dash_filter_on", "query", "dash_charts", "sql_has", "sql_lacks", "reply_has", "reply_lacks",
     "items", "items_count", "chart_tab", "next_steps_min", "dash_filters_count", "removes_filters", "arrange", "to_tab",
     "odd_one_joins", "edits_text", "removes_text", "filter_name", "filter_type", "multi_select", "sets", "hides", "tiles",
-    "rule", "look", "position", "reads_chart",
+    "rule", "look", "position", "reads_chart", "looks_up",
 }  # fmt: skip
-ITEM_EXPECT_KEYS = EXPECT_KEYS - {"outcome", "items", "items_count", "reply_has", "reply_lacks", "reads_chart"}
+ITEM_EXPECT_KEYS = EXPECT_KEYS - {
+    "outcome",
+    "items",
+    "items_count",
+    "reply_has",
+    "reply_lacks",
+    "reads_chart",
+    "looks_up",
+}
 
 
 def proposal_kind(p):
@@ -139,6 +147,9 @@ def check_expect(exp, out, store):
                 if st.get("tool") == "get_chart_data" and not st.get("error")]  # fmt: skip
         if exp["reads_chart"] not in read:
             why.append(f"expected chart {exp['reads_chart']} to be read, read: {read}")
+    if exp.get("looks_up"):  # a question no chart answers: looked up with a query saved nowhere
+        if not any(st.get("tool") == "ask_data" and not st.get("error") for st in out.get("steps") or []):
+            why.append("expected the question to be looked up (ask_data)")
     return why
 
 

@@ -67,9 +67,8 @@ def test_a_question_never_rewrites_or_renames_a_chart_it_shares_a_word_with(svc,
     )
     out, model = run_agent(svc, store, alice, 4, [rewrite], "How many orders were placed each month in 2017?")
     assert out["proposal"] is None
-    errors = [r["response"].get("error") or "" for r in model.results[0]]
-    assert all('did not ask to change "Revenue by Month"' in e for e in errors)
-    assert "propose_new_chart" in errors[0] and "propose_new_sql_chart" in errors[0]
+    errors = [r["response"].get("error") or "" for r in model.results[0]]  # a question is answered (ask_data)
+    assert all("question about the data" in e and "ask_data" in e for e in errors)
 
 
 def test_a_change_that_names_a_word_of_the_chart_still_works(svc, store, mb, alice):

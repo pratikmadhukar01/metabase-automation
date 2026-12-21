@@ -276,7 +276,7 @@ def kind_named(text: str, display: str) -> bool:
 def whole_layout(ctx: "Context", dashboard_id: int, args: JsonDict) -> str | None:
     """A move or resize of ONE chart while the user asks to lay out every chart (same size, N per row, stacked):
     one chart at a time cannot do that (each step pushes the others around). Point Gemini to propose_arrange."""
-    if not ctx.said or args.get("action") == "remove":
+    if not ctx.said or args.get("action") in ("remove", "close_gap"):  # closing up one row is not every chart
         return None
     asked = _WHOLE_LAYOUT.search(ctx.said) or (
         _LAYOUT_FOLLOW_UP.search(ctx.said) and _WHOLE_LAYOUT.search(ctx.last_ask)

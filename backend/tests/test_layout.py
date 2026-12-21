@@ -532,3 +532,68 @@ def test_kind_named_only_for_a_group_of_that_type():
 
     assert kind_named("put the KPIs in one row", "scalar") and kind_named("all bar charts 2 per row", "bar")
     assert not kind_named("put all charts in one row", "scalar") and not kind_named("two charts in one row", "row")
+
+
+# ---------------------------------------------------------------- BUG-119: a gap at the start of a row
+def _gap_row():
+    """Row 2 of the tab: a gap at columns 0-7, then two charts (live, dashboard 282 tab 2)."""
+    return [dc(31, 90, 0, 0, 8, 6), dc(32, 91, 0, 8, 8, 6), dc(33, 92, 0, 16, 8, 6),
+            dc(34, 93, 6, 8, 8, 6), dc(35, 94, 6, 16, 8, 6)]  # fmt: skip
+
+
+def test_close_gap_slides_the_whole_row_left_in_order():
+    out = layout.apply_layout(shapes.clean_dashcards(_gap_row()), 34, "close_gap")
+    at = {c["id"]: (c["row"], c["col"], c["size_x"]) for c in out}
+    assert at[34] == (6, 0, 8) and at[35] == (6, 8, 8) and at[31] == (0, 0, 8) and no_overlap(out)
+
+
+def test_close_gap_on_row_n_of_the_tab_whichever_chart_is_named():
+    out = layout.apply_layout(shapes.clean_dashcards(_gap_row()), 31, "close_gap", row_number=2)
+    at = {c["id"]: c["col"] for c in out}
+    assert (at[34], at[35], at[31], at[32]) == (0, 8, 0, 8)
+
+
+def test_move_left_into_a_gap_takes_the_charts_beside_it_along():
+    """Live: "move all two charts to left" moved one chart over the gap, leaving a gap after it."""
+    out = layout.apply_layout(shapes.clean_dashcards(_gap_row()), 34, "move_left")
+    at = {c["id"]: c["col"] for c in out}
+    assert (at[34], at[35]) == (0, 8) and no_overlap(out)
+
+
+@pytest.mark.parametrize(
+    "said, asked",
+    [
+        ("can we rearrange second row of second tab? there is gap at first plcae", ("close_gap", 2)),
+        ("move all two charts to left.", ("close_gap", None)),
+        ("move both charts of the second row to the left", ("close_gap", 2)),
+        ("there is an empty space at the start of row 3", ("close_gap", 3)),
+        ("can we rearrange second row of second tab?", None),  # which row, not where to
+        ("put it on the second row", ("move_to_row", 2)),
+        ("move Sales Total to row 3", ("move_to_row", 3)),
+    ],
+)
+def test_the_users_words_about_rows_and_gaps(mb, said, asked):
+    from app.ai.tools.layout import placement_asked
+
+    assert placement_asked(mb.dashboards[4], said, 40) == asked
+
+
+def test_a_gap_ask_previews_every_chart_that_moves(svc, store, mb, alice):
+    mb.dashboards[4]["dashcards"] = _gap_row()
+    for cid in (90, 91, 92, 93, 94):
+        mb.cards.setdefault(cid, fakes.card(cid, f"Chart {cid}"))
+    model_move = call("propose_layout", chart_id=93, action="move_to_top")
+    out, _ = run_agent(svc, store, alice, 4, [model_move], "can we rearrange second row? there is gap at first place")
+    p = out["proposal"]
+    assert p["layout_action"] == "close_gap" and "Chart 93, Chart 94 move left" in p["new"]
+
+
+def test_a_row_with_no_gap_or_a_chart_already_there_gives_no_preview(svc, store, mb, alice):
+    """Live (523): "there is gap at first place" with no gap, and "put Total Revenue on the second row" where it
+    already was, were both previewed with nothing moving."""
+    gap = [call("propose_layout", chart_id=40, action="close_gap"), Turn(text="That row has no gap.")]
+    out, model = run_agent(svc, store, alice, 4, gap, "there is a gap in the first row")
+    assert out["proposal"] is None and "no gap" in str(model.results[0])
+    there = [call("propose_layout", chart_id=42, action="move_to_row", row=2), Turn(text="It is already there.")]
+    out, model = run_agent(svc, store, alice, 4, there, f"put {NAMES[42]} on the second row")
+    assert out["proposal"] is None and "would not change anything" in str(model.results[0])

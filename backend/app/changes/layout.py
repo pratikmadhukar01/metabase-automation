@@ -26,6 +26,7 @@ LAYOUT_ACTIONS = (
     "remove",
     "place_beside",  # next to another chart, which stays where it is
     "move_to_row",  # into the Nth row of charts ("on the second row")
+    "close_gap",  # its row (or row N of its tab) closes up from the left: no empty space, order and sizes kept
 )
 WIDTHS = {"full": GRID, "half": GRID // 2, "third": GRID // 3, "two_thirds": GRID * 2 // 3,
           "quarter": GRID // 4, "three_quarters": GRID * 3 // 4}  # fmt: skip
@@ -258,6 +259,26 @@ def _into_row(t: JsonDict, n: int, others: list[JsonDict]) -> None:
     t["row"], t["col"] = top, 0
 
 
+def _row_of(t: JsonDict, same_tab_others: list[JsonDict], row_number: int | None) -> list[JsonDict]:
+    """The charts of one row of the tab: row N (1 = the first), or the row `t` starts in."""
+    tab = [t] + same_tab_others
+    if row_number:
+        starts = sorted({c["row"] for c in tab})
+        top = starts[min(int(row_number), len(starts)) - 1]
+    else:
+        top = t["row"]
+    return sorted([c for c in tab if c["row"] == top], key=lambda c: c["col"])
+
+
+def _slide_left(row: list[JsonDict], start: int = 0) -> None:
+    """Charts of one row, left to right, put side by side from column `start` (BUG-119: a gap at the start of a
+    row was "fixed" by moving one chart over the space, which left a gap after it)."""
+    col = start
+    for c in row:
+        c["col"] = col
+        col += c["size_x"]
+
+
 def apply_layout(
     dashcards: list[JsonDict], target_id: int, action: str, size: JsonDict | None = None,
     together: list[int] | None = None, anchor: int | None = None, row_number: int | None = None,
@@ -273,6 +294,18 @@ def apply_layout(
     if action == "remove":
         return others
     same_tab_others = [o for o in others if o.get("dashboard_tab_id") == target_tab]
+    t = target
+    if action == "close_gap":
+        line = _row_of(t, same_tab_others, row_number)
+        if sum(c["size_x"] for c in line) <= GRID:
+            _slide_left(line)
+        return cards
+    if action == "move_left":  # space on its left in its row: it and the charts after it close it up
+        line = _row_of(t, same_tab_others, None)
+        free = max((c["col"] + c["size_x"] for c in line if c["col"] < t["col"]), default=0)
+        if free < t["col"]:
+            _slide_left([c for c in line if c["col"] >= t["col"]], free)
+            return cards
     t = target
     if action == "place_beside":
         near = next((o for o in same_tab_others if o["id"] == anchor), None)

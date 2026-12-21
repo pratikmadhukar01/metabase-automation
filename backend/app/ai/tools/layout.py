@@ -76,6 +76,15 @@ _BESIDE = re.compile(r"\b(beside|next to|alongside|(to the )?(right|left) of|sam
 _ORDINAL_ROW = {"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4,
                 "fifth": 5, "5th": 5, "last": 99}  # fmt: skip
 _ROW_N = re.compile(r"\b(?:(" + "|".join(_ORDINAL_ROW) + r")\s+row|row\s+(\d{1,2}))\b", re.I)
+# a row as where the chart goes ("put it on the second row"), not which row to fix ("rearrange second row", BUG-119)
+_TO_ROW = re.compile(r"\b(?:to|into|onto|on|in)\s+(?:the\s+)?(?:" + "|".join(_ORDINAL_ROW) + r")\s+row|"
+                     r"\b(?:to|into|onto|on|in)\s+row\s+\d{1,2}\b", re.I)  # fmt: skip
+# "there is a gap at first place", "empty space", "move all two charts to left": the row closes up (BUG-119)
+_GAP = re.compile(
+    r"\b(gaps?|empty (?:space|spot|place)|blank (?:space|spot)|white ?space|space (?:at|on) the "
+    r"(?:start|left|beginning))\b|\b(?:all|both|two|these|those|them)\b[^.?!]{0,45}\bleft\b",
+    re.I,
+)
 
 
 _GROUP_MOVES = ("move_to_top", "place_beside", "move_to_row", "move_up", "move_down")
@@ -101,13 +110,17 @@ def placement_asked(dash: JsonDict, said: str, chart_id: int) -> tuple[str, Any]
     chart stays put), ("move_to_row", n) for "on the second row". None when they say neither. Live: "beside X"
     moved both charts to the top; "on second row" went to row 1."""
     said = said or ""
+    if _GAP.search(said):
+        row = _ROW_N.search(said)
+        n = (_ORDINAL_ROW[row.group(1).lower()] if row.group(1) else int(row.group(2))) if row else None
+        return "close_gap", n
     hit = _BESIDE.search(said)
     if hit:
         after = [c for c, _ in charts_named(dash, said[hit.end() :]) if c != chart_id]
         if after:
             return "place_beside", after[0]
     row = _ROW_N.search(said)
-    if row:
+    if row and _TO_ROW.search(said):
         n = _ORDINAL_ROW[row.group(1).lower()] if row.group(1) else int(row.group(2))
         return "move_to_row", n
     return None
@@ -122,7 +135,7 @@ def propose_layout(
         return {"error": "That chart is not on one of the user's dashboards."}
     asked = placement_asked(ctx.dashboard(dashboard_id), ctx.said, chart_id) if action != "remove" else None
     if asked and action in ("move_to_top", "move_up", "move_down", "move_left", "move_right", "place_beside",
-                            "move_to_row"):  # fmt: skip
+                            "move_to_row", "close_gap"):  # fmt: skip
         action, together_with = asked[0], None  # the user's own words decide where it goes
         beside, row = (asked[1], None) if asked[0] == "place_beside" else (None, asked[1])
     if any(v not in (None, "") for v in (width, height, times)) and action not in ("move_to_top",):
@@ -149,6 +162,8 @@ def propose_layout(
         if not str(row or "").isdigit() or int(row) < 1:
             return {"error": "move_to_row needs row: 1 for the first row of charts, 2 for the second ..."}
         args["row"] = int(row)
+    if action == "close_gap" and str(row or "").isdigit() and int(row) >= 1:
+        args["row"] = int(row)  # that row of the chart's tab (else the chart's own row)
     if action in ("set_size", "move_to_top") and any(v not in (None, "") for v in (width, height, times)):
         size = _size(dc, width, height, times)
         if isinstance(size, str):
@@ -212,7 +227,19 @@ def propose_layout(
         new_txt = f'Beside "{(anchor_dc.get("card") or {}).get("name")}", {fate}{more}: {new_txt}'
     elif action == "move_to_row":
         new_txt = f"In row {args['row']} of charts: {new_txt}"
-    if old_txt == new_txt and signature(after) == signature(dash["dashcards"]):
+    if action in ("close_gap", "move_left"):  # say every chart that moves, not only the one named (BUG-119)
+        was_at = {x["id"]: x["col"] for x in dash["dashcards"]}
+        shifted = [x for x in after if x["id"] in was_at and x["col"] != was_at[x["id"]]]
+        if action == "close_gap" or any(x["id"] != dc["id"] for x in shifted):
+            title_of = {x["id"]: (x.get("card") or {}).get("name") for x in dash["dashcards"]}
+            who = ", ".join(str(title_of.get(x["id"]) or "a text box") for x in shifted)
+            old_txt = "A gap in the row" if action == "close_gap" else old_txt
+            if shifted:
+                new_txt = f"The row closes up from the left, order and sizes kept: {who} move left"
+    if signature(after) == signature(dash["dashcards"]):  # live: "A gap in the row" previewed with nothing moved
+        if action == "close_gap":
+            return {"error": "That row has no gap: its charts already start at the left with no space between them. "
+                    "Tell the user so, and ask which row they mean."}  # fmt: skip
         return {"error": "That would not change anything (the chart is already there, or at its limit)."}
     pid = uuid.uuid4().hex[:8]
     ctx.proposals[pid] = {
@@ -331,7 +358,8 @@ DECLARATIONS = [  # what Gemini is told about these tools
             "Propose ONE layout change for one chart on the open dashboard: move it, resize it, or remove it from this "
             "dashboard (the chart itself is kept). Nothing changes until the user approves. Actions: "
             + ", ".join(LAYOUT_ACTIONS)
-            + "."
+            + '. close_gap: a row with empty space ("there is a gap", "move them to the left") closes up from '
+            "the left, every chart in it moving, order and sizes kept (row: which row of the tab)."
         ),
         "parameters": {
             "type": "object",
@@ -354,7 +382,11 @@ DECLARATIONS = [  # what Gemini is told about these tools
                     "type": "integer",
                     "description": "place_beside: the chart id to put it next to (that " "chart stays where it is).",
                 },
-                "row": {"type": "integer", "description": "move_to_row: 1 = first row of charts, 2 = second ..."},
+                "row": {
+                    "type": "integer",
+                    "description": "move_to_row: 1 = first row of charts, 2 = second ... "
+                    "close_gap: the row to close up (else the chart's own row).",
+                },
                 "together_with": {
                     "type": "array",
                     "items": {"type": "integer"},

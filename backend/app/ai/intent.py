@@ -35,6 +35,8 @@ QUESTIONS: dict[str, str] = {
     "copy_dashboard": "they ask to copy or duplicate this dashboard",
     "moves_charts": "they ask to move or group charts already on the dashboard (into a tab or another place)",
     "one_chart_moved": "they ask to move exactly one chart",
+    "close_gap": "they ask to close a gap or empty space on the dashboard",
+    "arrange_all": "they ask to rearrange every chart (the whole dashboard, all rows), not one row or chart",
     "another_copy": "they ask for a chart like one already on the dashboard again (a second one, a copy, another "
     "version)",
 }

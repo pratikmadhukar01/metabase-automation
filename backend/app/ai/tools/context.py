@@ -30,6 +30,7 @@ class Context:
         self.renamed: dict[str, str] = {}
         self.judge: Any = None  # judge.make(...): short AI questions of meaning, set by the agent in a chat
         self.intent: Any = None  # the AI's reading of the message (app/ai/intent.py)
+        self.placed: dict[Any, Any] = {}  # where the AI read that the user puts a chart, per message and chart
         self.figures: set[str] = set()  # figures read from charts this turn: the only ones a reply may name
         self.sources: list[str] = []  # the charts (and filters) those figures came from, for the reply's source line
         self.source_figures: dict[str, set[str]] = {}  # each source's figures: only a source the reply uses is named

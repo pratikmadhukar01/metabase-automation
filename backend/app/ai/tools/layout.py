@@ -2,8 +2,9 @@
 
 import re
 import uuid
-from typing import Any
+from typing import Any, cast
 
+from app.ai.intent import wants
 from app.ai.tools.context import Context, kind_named, size_asked, whole_layout
 from app.changes.layout import (
     ARRANGE,
@@ -108,10 +109,48 @@ def kind_group(ctx: Context, dashboard_id: int, dash: JsonDict, dc: JsonDict, ac
     return group if len(group) >= 2 else []
 
 
-def placement_asked(dash: JsonDict, said: str, chart_id: int) -> tuple[str, Any] | None:
+def _placement_read(ctx: Any, dash: JsonDict, chart_id: int) -> tuple[str, Any] | None | bool:
+    """Where the user puts the chart, as the AI reads their words (judge.py); False when there is no reading (the
+    older word check decides). Kept only when it names a real chart of this dashboard or a row number."""
+    from app.ai import judge
+
+    if getattr(ctx, "judge", None) is None:
+        return False
+    cache = ctx.placed
+    key = (ctx.said, chart_id)
+    if key in cache:
+        return cast(tuple[str, Any] | None, cache[key])
+    charts = {int(c["card"]["id"]): str(c["card"].get("name") or "") for c in dash.get("dashcards") or []
+              if (c.get("card") or {}).get("id")}  # fmt: skip
+    listed = "; ".join(f"{i}: {n}" for i, n in charts.items())
+    verdict = judge.ask(ctx, (
+        f'The user wrote: "{ctx.said}". The chart being placed is {chart_id} ({charts.get(chart_id, "")}). The '
+        f"dashboard's charts (id: name): {listed}. Where do they want it? Answer one of "
+        '{"place": "beside", "chart": <id of the chart it goes next to>}, {"place": "row", "row": <row number, 1 = '
+        'top, 99 = last>} (only when the row is where it GOES, not which row to fix), {"place": "close_gap", "row": '
+        '<row number or null>} (they ask to close a gap or empty space), or {"place": null} (none of these).'
+    ))  # fmt: skip
+    if verdict is None:
+        return False
+    place, out = verdict.get("place"), None
+    if place == "beside" and verdict.get("chart") in charts and verdict.get("chart") != chart_id:
+        out = ("place_beside", verdict["chart"])
+    elif place == "row" and isinstance(verdict.get("row"), int) and 1 <= verdict["row"] <= 99:
+        out = ("move_to_row", verdict["row"])
+    elif place == "close_gap":
+        row = verdict.get("row")
+        out = ("close_gap", row if isinstance(row, int) and 1 <= row <= 99 else None)
+    cache[key] = out
+    return out
+
+
+def placement_asked(dash: JsonDict, said: str, chart_id: int, ctx: Any = None) -> tuple[str, Any] | None:
     """Where the user's words put the chart: ("place_beside", chart id) for "beside Order Count by Status" (that
     chart stays put), ("move_to_row", n) for "on the second row". None when they say neither. Live: "beside X"
-    moved both charts to the top; "on second row" went to row 1."""
+    moved both charts to the top; "on second row" went to row 1. The AI's reading when there is one, else words."""
+    read = _placement_read(ctx, dash, chart_id) if ctx is not None else False
+    if read is not False:
+        return cast(tuple[str, Any] | None, read)
     said = said or ""
     if _GAP.search(said):
         row = _ROW_N.search(said)
@@ -130,13 +169,20 @@ def placement_asked(dash: JsonDict, said: str, chart_id: int) -> tuple[str, Any]
 
 
 def propose_layout(
-    ctx: Context, chart_id: int, action: str, width: Any = None, height: Any = None, times: Any = None,
+    ctx: Context, chart_id: Any = None, action: str = "", width: Any = None, height: Any = None, times: Any = None,
     together_with: list[Any] | None = None, beside: Any = None, row: Any = None,
 ) -> ToolResult:  # fmt: skip
+    if chart_id is None and action == "close_gap" and ctx.dashboard_ids:  # live: a gap in a row names no chart
+        cards = ctx.dashboard(min(ctx.dashboard_ids)).get("dashcards") or []
+        first = sorted((c for c in cards if (c.get("card") or {}).get("id")),
+                       key=lambda c: (c.get("row") or 0, c.get("col") or 0))  # fmt: skip
+        chart_id = first[0]["card"]["id"] if first else None
+    if chart_id is None:
+        return {"error": "propose_layout needs chart_id: the chart to move or resize."}
     dashboard_id = ctx.dashboard_of(chart_id)
     if dashboard_id is None:
         return {"error": "That chart is not on one of the user's dashboards."}
-    asked = placement_asked(ctx.dashboard(dashboard_id), ctx.said, chart_id) if action != "remove" else None
+    asked = placement_asked(ctx.dashboard(dashboard_id), ctx.said, chart_id, ctx) if action != "remove" else None
     if asked and (action in ("move_to_top", "move_up", "move_down", "move_left", "move_right", "place_beside",
                              "move_to_row", "close_gap")
                   or (asked[0] == "close_gap" and action in ("full_width", "set_size", "wider"))):  # fmt: skip
@@ -283,7 +329,8 @@ def propose_arrange(
     if dashboard_id is None or dashboard_id not in ctx.dashboard_ids:
         return {"error": "The user does not have access to that dashboard."}
     said = ctx.said or ""
-    if _GAP.search(said) and not _WHOLE_DASHBOARD.search(said):  # live re-test: "second row has a gap" -> 2 per row
+    gap = wants(ctx, "close_gap", lambda: bool(_GAP.search(said)))
+    if gap and not wants(ctx, "arrange_all", lambda: bool(_WHOLE_DASHBOARD.search(said))):  # "second row has a gap"
         return {"error": "The user asked to close a gap in one row, not to rearrange every chart: use propose_layout "
                 "with action close_gap (row: the row they name)."}  # fmt: skip
     dash = ctx.dashboard(dashboard_id)
@@ -374,7 +421,7 @@ DECLARATIONS = [  # what Gemini is told about these tools
         "parameters": {
             "type": "object",
             "properties": {
-                "chart_id": {"type": "integer"},
+                "chart_id": {"type": "integer", "description": "The chart. Not needed for close_gap with row."},
                 "action": {"type": "string", "enum": list(LAYOUT_ACTIONS)},
                 "width": {
                     "type": "string",
@@ -404,7 +451,7 @@ DECLARATIONS = [  # what Gemini is told about these tools
                     "one, side by side in this order (one call, never one per chart).",
                 },
             },
-            "required": ["chart_id", "action"],
+            "required": ["action"],  # close_gap with row needs no chart
         },
     },
     {

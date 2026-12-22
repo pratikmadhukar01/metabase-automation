@@ -706,6 +706,29 @@ def takes_offer(ctx: Any) -> bool:
     )
 
 
+def may_take_offer(ctx: Any) -> bool:
+    """The message may take up offered charts ("yes", "the second and the last one"): then the AI is asked which."""
+    return any(wants(ctx, k, lambda: False) for k in ("agrees", "change", "build"))
+
+
+def picked_by_ai(ctx: Any, offered: list[str], said: str) -> list[str] | None:
+    """The offered charts the user takes ("yes, 1 and 3", "the payment one", "all but the last"), as the AI reads
+    their words; None when there is no reading. Only numbers of the list are kept."""
+    listed = "\n".join(f"{i}. {t}" for i, t in enumerate(offered, 1))
+    verdict = judge.ask(ctx, (
+        f'The assistant offered these charts:\n{listed}\nThe user answered: "{said}". Which do they want built? '
+        'Answer {"picked": [<numbers from the list>]} (every number when they take them all without choosing; [] '
+        "when they take none, e.g. a thank-you or another request)."
+    ))  # fmt: skip
+    got = (verdict or {}).get("picked")
+    if not isinstance(got, list):
+        return None
+    numbers = [n for n in dict.fromkeys(got) if isinstance(n, int) and 1 <= n <= len(offered)]
+    if got and not numbers:
+        return None  # only numbers that are not on the list: no usable reading
+    return [offered[n - 1] for n in sorted(numbers)]
+
+
 def plan_items(last_reply: str, said: str, names: list[str] | None = None) -> list[str]:
     """Titles of the plan (or the offered charts) the user is agreeing to now; [] when they are not saying yes to
     one. Only the ones they picked, when they pick ("yes, 1 and 3"). A list of the dashboard's own charts (names)
@@ -1640,7 +1663,11 @@ class Agent:
         names = [contexts.clean(c["name"]) for c in charts]
         chart_names = " ".join(names)  # figures in chart titles ("Top 10 ...") may be named
         plan = plan_items(ctx.last_reply, message, names)  # the plan the user just said yes to (else [])
-        if plan and not takes_offer(ctx):  # live: "ok thanks" after an offer built the offered chart
+        on_offer = [] if (ctx.last_reply or "").startswith(PLAN_START) else offered_items(ctx.last_reply, names)
+        if on_offer and ctx.intent is not None:  # which offered charts they take, as the AI reads it (none: none)
+            chosen = picked_by_ai(ctx, on_offer, message) if may_take_offer(ctx) else []  # "ok thanks": none
+            plan = plan if chosen is None else chosen  # no reading: the older pick
+        elif plan and not takes_offer(ctx):  # live: "ok thanks" after an offer built the offered chart
             plan = []
         listed = [] if plan else listed_items(message)  # charts the request itself lists (BUG-18)
         if not listed and not plan and agrees(message):  # a "yes" agrees to the charts the user listed just before
@@ -1866,7 +1893,9 @@ class Agent:
                 unclear = (tools.unclear_chart(ctx, dashboard_id, args["chart_id"])
                            or (tools.wrong_kind(ctx, dashboard_id, args)
                                if call["name"] in ("propose_change", "propose_layout") else None)
-                           ) if call["name"] in PROPOSERS and "chart_id" in args else None  # fmt: skip
+                           ) if call["name"] in PROPOSERS and "chart_id" in args and not (
+                               call["name"] == "propose_layout" and args.get("action") == "close_gap" and args.get("row")
+                           ) else None  # fmt: skip  # live: a gap in a row is that row, whichever chart is sent
                 if call["name"] in PROPOSERS and wants(ctx, "ideas", lambda: only_suggestions(message)):
                     unclear = ("The user asked for suggestions, not a change: offer them with offer_charts and build "
                                "only after they say which." if call["name"] in ("propose_new_chart",

@@ -177,3 +177,76 @@ def test_the_wrong_one_is_never_taken_for_undo(svc, store, mb, alice):
     res, _ = run_agent(svc, store, alice, 4, [Turn(text="unused")], "wrong one mate",
                        intent=said(undo=True, other_one=True))  # fmt: skip
     assert res["reply"].startswith("Which one do you mean?")
+
+
+# ---------------------------------------------------------------- step 3: offer picks and layout places
+def test_the_offered_charts_taken_are_the_ais_reading():
+    """ "the payment one and the last" has no number the old rule could pick; the AI's numbers are kept only when
+    they are on the list."""
+    offered = ["Revenue by Weekday", "Average Order Value by Payment Mode", "Orders by Hour"]
+    ctx = reading("the payment one and the last", agrees=True, change=True)
+    ctx.judge = lambda q: {"picked": [2, 3, 9, "x"]}
+    assert A.picked_by_ai(ctx, offered, ctx.said) == offered[1:]
+    ctx.judge = lambda q: {"picked": [7]}
+    assert A.picked_by_ai(ctx, offered, ctx.said) is None  # nothing real: the older pick decides
+    ctx.judge = None
+    assert A.picked_by_ai(ctx, offered, ctx.said) is None
+
+
+def test_where_a_chart_goes_is_the_ais_reading(mb):
+    from app.ai.tools.layout import placement_asked
+    from app.integrations import metabase as m
+
+    dash = m.get_dashboard(4)
+    ctx = reading("stick revenue right by the orders one")
+    asked = []
+    ctx.judge = lambda q: (asked.append(q), {"place": "beside", "chart": 41})[1]
+    assert placement_asked(dash, ctx.said, 40, ctx) == ("place_beside", 41)
+    assert placement_asked(dash, ctx.said, 40, ctx) == ("place_beside", 41) and len(asked) == 1  # read once
+    ctx = reading("drop it down to the third line")
+    ctx.judge = lambda q: {"place": "row", "row": 3}
+    assert placement_asked(dash, ctx.said, 40, ctx) == ("move_to_row", 3)
+    ctx = reading("stick revenue next to chart 999")
+    ctx.judge = lambda q: {"place": "beside", "chart": 999}  # not on the dashboard
+    assert placement_asked(dash, ctx.said, 40, ctx) is None
+    ctx = reading("put Revenue on row 3")
+    ctx.judge = lambda q: None  # no reading: the words decide
+    assert placement_asked(dash, ctx.said, 40, ctx) == ("move_to_row", 3)
+
+
+def test_a_gap_in_one_row_is_never_a_whole_rearrange_whatever_the_words(mb):
+    ctx = reading("there's a hole after the pie, sort it", change=True, close_gap=True)
+    assert "close a gap" in build_arrange(ctx)["error"]
+    ctx = reading("tidy the whole board, 2 a row", change=True, close_gap=True, arrange_all=True)
+    assert "error" not in build_arrange(ctx)
+
+
+def build_arrange(ctx):
+    from app.ai.tools.layout import propose_arrange
+
+    return propose_arrange(ctx, 4, per_row=2)
+
+
+def test_picks_read_as_no_yes_still_go_to_the_ai_pick():
+    """Live: "the second and the last one" was read as no plain yes (agrees false, build true); the picks were lost
+    and the AI rebuilt them in extra rounds. Any reply that may take offered charts is asked which; "ok thanks" none."""
+    assert A.may_take_offer(reading("the second and the last one", build=True, change=True))
+    assert not A.may_take_offer(reading("ok thanks"))
+    ctx = reading("ok thanks", agrees=True)
+    ctx.judge = lambda q: {"picked": []}
+    assert A.picked_by_ai(ctx, ["A", "B"], ctx.said) == []  # none taken
+
+
+def test_a_gap_in_a_row_needs_no_chart_and_is_never_asked_which_chart(svc, store, mb, alice):
+    """Live: "there's a hole in the second row, sort it" was sent with no chart, then with one, and the "which chart?"
+    guard asked the user to pick a chart for a row."""
+    from app.ai.tools.layout import propose_layout
+
+    ctx = reading("there's a hole in the second row, sort it", change=True, close_gap=True)
+    ctx.said = ""  # the row decides, not words
+    assert "needs chart_id" not in str(propose_layout(ctx, action="close_gap", row=2))  # the row is enough
+    assert "needs chart_id" in propose_layout(ctx, action="move_to_top")["error"]
+    gap = calls(("propose_layout", {"chart_id": 41, "action": "close_gap", "row": 2}))
+    res, model = run_agent(svc, store, alice, 4, [gap, Turn(text="There is no gap in that row.")],
+                           "there's a hole in the second row, sort it", intent=said(change=True, close_gap=True))  # fmt: skip
+    assert "did not say which chart" not in str(model.results)

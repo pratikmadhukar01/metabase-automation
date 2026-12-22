@@ -7,7 +7,7 @@ import litellm
 import pytest
 
 from app.ai import agent as A
-from app.ai import llm
+from app.ai import judge, llm
 from app.core import pricing
 
 REAL = litellm.completion  # LiteLLM's own (the tests' guard replaces it); used with mock answers only
@@ -17,10 +17,14 @@ class Recorder:
     """Stands in for litellm.completion: keeps what was sent, answers with LiteLLM's mock (tool calls or text)."""
 
     def __init__(self, answers):
-        self.answers, self.sent = list(answers), []
+        self.answers, self.sent, self.judged = list(answers), [], []
 
     def __call__(self, **kw):
         self.sent.append(json.loads(json.dumps(kw, default=str)))
+        if judge.SYSTEM in json.dumps(kw["messages"][0]):  # the message's intent, read beside the chat (intent.py)
+            self.judged.append(json.dumps(kw["messages"][-1]))
+            answer = json.dumps({"change": True, "type_only": True})
+            return REAL(model=kw["model"], messages=kw["messages"], api_key="test", mock_response=answer)
         answer = self.answers.pop(0)
         mock = {"mock_tool_calls": answer} if isinstance(answer, list) else {"mock_response": answer}
         return REAL(model=kw["model"], messages=kw["messages"], api_key="test", **mock)
@@ -127,7 +131,9 @@ def test_the_whole_chat_loop_runs_on_any_provider(svc, sales, alice, store, monk
     monkeypatch.setattr(llm.litellm, "completion", rec)
     store.add_message(alice, 4, "user", "make Monthly Revenue a line chart")
     out = A.Agent(llm.LLMModel("anthropic/claude-haiku-5-5")).handle(svc, alice, 4, "make Monthly Revenue a line chart")
-    assert out["proposal"]["new"] == "line" and out["usage"]["model_calls"] == 1
+    assert out["proposal"]["new"] == "line" and out["usage"]["model_calls"] == 2  # the chat call and the intent read
+    assert "make Monthly Revenue a line chart" in rec.judged[0]
+    assert any(st["tool"] == "judge" and st["answer"] == {"change": True, "type_only": True} for st in out["steps"])
 
 
 # ---------------------------------------------------------------- cost for any provider

@@ -14,11 +14,13 @@ no provider and is tested with a fake model.
 import inspect
 import logging
 import re
+import threading
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Any, Protocol
 
-from app.ai import contexts, judge, llm, numbers, plain, tools
+from app.ai import contexts, intent, judge, llm, numbers, plain, tools
+from app.ai.intent import wants
 from app.ai.llm import LLMModel, ModelBusy, ModelQuota, ModelTimeout, ModelUnavailable, classify  # noqa: F401
 from app.ai.plain import FOR_THE_MODEL
 from app.ai.tools import data as data_tools
@@ -103,10 +105,12 @@ _ASKS_TO_BUILD = re.compile(
 )
 
 
-def refuses_for_a_rejection(said: str, text: str) -> bool:
+def refuses_for_a_rejection(said: str, text: str, ctx: Any = None) -> bool:
     """The user asked for a change in so many words and the reply turns it down because an earlier preview of it
     was rejected (only suggesting it again unasked is wrong)."""
-    return bool(_ASKS_TO_BUILD.search(said or "")) and bool(_CITES_REJECTION.search(text or ""))
+    if not _CITES_REJECTION.search(text or ""):
+        return False
+    return wants(ctx, "change", lambda: bool(_ASKS_TO_BUILD.search(said or "")))
 
 
 HISTORY_ECHO = re.compile(r"^\s*\[proposed:", re.I)
@@ -464,6 +468,15 @@ def asks_data_only(said: str) -> bool:
     turned into a change (live: the last answer's "add it as a chart?" offer was built instead)."""
     said = said or ""
     return bool(_DATA_QUESTION.search(said)) and not _ASKS_CHANGE.search(said) and not asks_for_chart(said)
+
+
+def data_only(ctx: Any, said: str) -> bool:
+    """A question about the data with no change asked for: the AI's reading of the message (intent.py), else the
+    older check."""
+    got = ctx.intent.wants("data_question") if getattr(ctx, "intent", None) is not None else None
+    if got is None:
+        return asks_data_only(said)
+    return got and not ctx.intent.wants("change") and not ctx.intent.wants("build")
 
 
 def asks_for_chart(said: str) -> bool:
@@ -1097,9 +1110,8 @@ def needs_data(said: str, text: str, ctx: Any, before: str = "") -> bool:
         return False
     if numbers.unread_amounts(text, said, before):  # live re-test: "whats revenue in bangalore" -> a made-up ₹85.6L
         return True  # an amount nothing read is never said, whatever the question's wording
-    return bool(_DATA_QUESTION.search(said or "")) and bool(
-        _NAMES_A_RESULT.search(text or "") or _CANT_SEE.search(text or "")
-    )
+    asked = wants(ctx, "data_question", lambda: bool(_DATA_QUESTION.search(said or "")))
+    return asked and bool(_NAMES_A_RESULT.search(text or "") or _CANT_SEE.search(text or ""))
 
 
 def names_a_result(said: str, text: str) -> bool:
@@ -1551,15 +1563,21 @@ class Agent:
         steps: list[JsonDict] = []  # every tool call, for evals and traces
         if isinstance(self.model, LLMModel):  # questions of meaning go to the AI, never to word lists (judge.py)
 
+            lock = threading.Lock()  # the message's intent is read in the background (intent.py)
+
             def judged(u: JsonDict) -> None:
-                counted(Turn(usage=u))
-                cost = pricing.cost_usd(model_name, u.get("input"), u.get("output"), u.get("cached"))
-                if cost is not None:
-                    usage["cost_usd"] = usage.get("cost_usd", 0.0) + cost
+                with lock:
+                    counted(Turn(usage=u))
+                    cost = pricing.cost_usd(model_name, u.get("input"), u.get("output"), u.get("cached"))
+                    if cost is not None:
+                        usage["cost_usd"] = usage.get("cost_usd", 0.0) + cost
 
             ctx.judge = judge.make(self.model, judged, steps)
+            ctx.intent = intent.read(ctx.judge, message, ctx.last_reply)  # beside the first call: little extra wait
         elif hasattr(self.model, "make_judge"):  # a scripted stand-in (tests, eval replays) gives its own answers
             ctx.judge = self.model.make_judge()
+            if hasattr(self.model, "make_intent"):
+                ctx.intent = intent.Intent(answer=self.model.make_intent())
         names = [contexts.clean(c["name"]) for c in charts]
         chart_names = " ".join(names)  # figures in chart titles ("Top 10 ...") may be named
         plan = plan_items(ctx.last_reply, message, names)  # the plan the user just said yes to (else [])
@@ -1707,13 +1725,14 @@ class Agent:
                     turn = ask(partial(session.say, note), note if traced else None)
                     continue
             if (not turn.calls and not prepared and not build_asked and not plan and step < MAX_STEPS - 1
-                    and hasattr(session, "say") and asks_for_chart(message) and offers_instead(turn.text or "")):  # fmt: skip
+                    and hasattr(session, "say") and wants(ctx, "build", lambda: asks_for_chart(message))
+                    and offers_instead(turn.text or "")):  # fmt: skip
                 build_asked = True  # BUG-102 (live): "can I see orders by weekday" got a one-chart plan to say yes to
                 steps.append({"tool": "build_asked", "args": {}, "error": None})
                 turn = ask(partial(session.say, BUILD_NOT_OFFER), BUILD_NOT_OFFER if traced else None)
                 continue
             if (not turn.calls and not prepared and not build_asked and step < MAX_STEPS - 1 and hasattr(session, "say")
-                    and refuses_for_a_rejection(message, turn.text or "")):  # fmt: skip
+                    and refuses_for_a_rejection(message, turn.text or "", ctx)):  # fmt: skip
                 build_asked = True
                 steps.append({"tool": "build_asked", "args": {}, "error": None})
                 turn = ask(partial(session.say, REJECTED_NOTE), REJECTED_NOTE if traced else None)
@@ -1785,7 +1804,7 @@ class Agent:
                            or (tools.wrong_kind(ctx, dashboard_id, args)
                                if call["name"] in ("propose_change", "propose_layout") else None)
                            ) if call["name"] in PROPOSERS and "chart_id" in args else None  # fmt: skip
-                if call["name"] in PROPOSERS and only_suggestions(message):  # live: "suggest 2 charts" built one
+                if call["name"] in PROPOSERS and wants(ctx, "ideas", lambda: only_suggestions(message)):
                     unclear = ("The user asked for suggestions, not a change: offer them with offer_charts and build "
                                "only after they say which." if call["name"] in ("propose_new_chart",
                                                                                 "propose_new_dashboard") else
@@ -1794,13 +1813,13 @@ class Agent:
                 if call["name"] == "offer_charts" and plan:  # live: "yes, please" got the same offer again
                     unclear = (f"The user said yes to: {'; '.join(plan)}. Build them now with propose_new_chart "
                                "(nothing to offer again).")  # fmt: skip
-                if call["name"] == "offer_charts" and not plan and asks_for_chart(message):
+                if call["name"] == "offer_charts" and not plan and wants(ctx, "build", lambda: asks_for_chart(message)):
                     unclear = unclear or BUILD_NOT_OFFER  # BUG-93 (live): "Show average freight value ..." was offered
-                if call["name"] in OTHER_THAN_TYPE and asks_type_only(message):
+                if call["name"] in OTHER_THAN_TYPE and wants(ctx, "type_only", lambda: asks_type_only(message)):
                     unclear = unclear or TYPE_ONLY_NOTE  # BUG-105 (live): "make it a bar chart again" got a new sort
-                if call["name"] in PROPOSERS and asks_why(message):  # live (717): a complaint got another change
+                if call["name"] in PROPOSERS and wants(ctx, "why", lambda: asks_why(message)):  # live (717)
                     unclear = unclear or WHY_NOTE
-                if call["name"] in PROPOSERS and asks_data_only(message):  # live: the last offer built instead
+                if call["name"] in PROPOSERS and data_only(ctx, message):  # live: the last offer built instead
                     unclear = unclear or DATA_ONLY_NOTE
                 unclear = (
                     unclear
@@ -1813,7 +1832,8 @@ class Agent:
                     call["name"], tracing.TOOL, {"tool.name": call["name"], "input.value": args if traced else None}
                 ) as ts:
                     response = {"error": unclear} if unclear else tools.run_tool(ctx, call["name"], args)
-                    if call["name"] in PROPOSERS and "error" not in response and asks_redo(message):
+                    if (call["name"] in PROPOSERS and "error" not in response
+                            and wants(ctx, "redo", lambda: asks_redo(message))):  # fmt: skip
                         made_id = str(response.get("proposal_id"))
                         wrong = redo_mismatch(ctx.proposals.get(made_id) or {}, last_change)
                         if wrong:  # BUG-106 (live): "do the same thing you did last time" made a dashboard copy

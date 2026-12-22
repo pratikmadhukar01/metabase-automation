@@ -17,10 +17,14 @@ def expect(status, fn, *args, **kwargs):
 class FakeModel:
     """A scripted stand-in for Gemini: plays its turns in order and records what it was sent."""
 
-    def __init__(self, script, judge=None):
+    def __init__(self, script, judge=None, intent=None):
         self.script, self.system, self.history, self.declarations, self.results = list(script), None, None, None, []
+        self.intent = intent  # the AI's reading of the message (app/ai/intent.py); none: the older checks decide
         self.judged = list(judge or [])  # the judge's answers, in order (app/ai/judge.py); none: no judge
         self.judge_asked = []
+
+    def make_intent(self):
+        return self.intent
 
     def make_judge(self):
         if not self.judged:
@@ -57,8 +61,9 @@ def call(name, **args):
     return Turn(calls=[{"name": name, "args": args}])
 
 
-def run_agent(svc, store, user, dashboard_id, script, message="hi", version=None):
-    """One chat turn through the real agent loop with a scripted model. Returns (result, model)."""
+def run_agent(svc, store, user, dashboard_id, script, message="hi", version=None, intent=None):
+    """One chat turn through the real agent loop with a scripted model. Returns (result, model). `intent`: the AI's
+    reading of the message (app/ai/intent.py)."""
     store.add_message(user, dashboard_id, "user", message)
-    model = FakeModel(script)
+    model = FakeModel(script, intent=intent)
     return Agent(model, version).handle(svc, user, dashboard_id, message), model

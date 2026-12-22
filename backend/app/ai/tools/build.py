@@ -12,6 +12,7 @@ from typing import Any
 
 from app.ai.tools import tables as _tables
 from app.ai.tools.context import Context, agrees, ask_for_names, mentioned, named_by_user
+from app.ai.tools.duplicate import EMPTY_ASK
 from app.ai.tools.sql import engine_of
 from app.ai.tools.values import match_values
 from app.changes.charts import ALLOWED_DISPLAY
@@ -545,6 +546,58 @@ def _is_when(f: JsonDict) -> bool:
                for k in ("Date", "Time"))  # fmt: skip
 
 
+_CHECK_NOTE = (
+    "found: the data is there: offer or build the chart (never say it is missing). close: columns that may hold it: "
+    "look at them and use one when it fits (never call it missing without saying what you looked at). missing: in no "
+    "table the user may use, so no chart (of any kind) can show it: say so plainly in business words and offer what "
+    "the data can show instead. Never offer to calculate a missing thing another way."
+)
+
+
+def _judge_columns(ctx: Context, dashboard_id: int, asked: list[str]) -> JsonDict | None:
+    """Which real columns hold each thing, judged by the AI from every table and column the user may use (by meaning:
+    "revenue" is an amount column, "purchase date" is order_purchase_timestamp), no word lists. Only columns that
+    exist are kept. None with no judge or no usable answer."""
+    from app.ai import judge
+
+    tables = _tables.table_list(ctx, dashboard_id)
+    real: dict[str, tuple[JsonDict, JsonDict]] = {}
+    lines = []
+    for t in tables:
+        fields = t.get("fields") or []
+        for f in fields:
+            real[f"{t['name']}.{f['name']}".lower()] = (t, f)
+        cols = ", ".join(f"{f['name']}" + (f" ({f['display_name']})" if f.get("display_name") else "")
+                         + f" [{mbql.kind_of(f)}]" for f in fields)  # fmt: skip
+        lines.append(f"{t['name']}: {cols}")
+    catalogue = "\n".join(lines)[:12000]
+    verdict = judge.ask(ctx, (
+        f"The tables and columns the user may use:\n{catalogue}\n\nFor each thing the user needs, which columns "
+        f"hold it (by meaning, in any wording)? Things: {json.dumps(asked, ensure_ascii=False)}. Answer "
+        '{"found": {"thing": ["table.column", ...]}, "close": {"thing": ["table.column"]}, "missing": ["thing"]}: '
+        "found when a column holds it, close when a column may hold it, missing when none does."
+    ))  # fmt: skip
+    if verdict is None:
+        return None
+
+    def shown(key: str) -> str | None:
+        hit = real.get(str(key).strip().lower())
+        if hit is None:
+            return None
+        t, f = hit
+        return f"{t.get('display_name') or t['name']}: {f.get('display_name') or f['name']} ({t['name']}.{f['name']})"
+
+    found: dict[str, list[str]] = {}
+    close: dict[str, list[str]] = {}
+    for kind, into in (("found", found), ("close", close)):
+        for thing, keys in (verdict.get(kind) or {}).items() if isinstance(verdict.get(kind), dict) else []:
+            ok = [x for k in (keys if isinstance(keys, list) else [keys]) if (x := shown(k))]
+            if ok and thing in asked and thing not in found:
+                into[thing] = ok[:6]
+    missing = [t for t in asked if t not in found and t not in close]
+    return {"found": found, "close": close, "missing": missing, "note": _CHECK_NOTE}
+
+
 def check_data(ctx: Context, dashboard_id: int, things: list[Any] | None = None) -> ToolResult:
     """Whether the data the user needs is there, checked against every table and column the user may use (code names,
     Metabase's display names and column types: any schema). Live: "I can't see the delivery dates" (kaggle.orders has
@@ -554,6 +607,10 @@ def check_data(ctx: Context, dashboard_id: int, things: list[Any] | None = None)
     asked = [str(t).strip()[:80] for t in (things if isinstance(things, list) else [things]) if str(t or "").strip()]
     if not asked:
         return {"error": 'Give things: the data needed, in plain words (e.g. ["delivery date", "cost"]).'}
+    judged = _judge_columns(ctx, dashboard_id, asked[:8])
+    if judged is not None:
+        return judged
+    # no judge (outside a chat) or no answer: the words are matched to column names as written
     cols = [(t, f, _data_stems(f"{f.get('name', '')} {f.get('display_name') or ''}"))
             for t in _tables.table_list(ctx, dashboard_id) for f in t.get("fields") or []]  # fmt: skip
     # a date column also answers for its table: "order date" = the orders table's created_at
@@ -579,11 +636,7 @@ def check_data(ctx: Context, dashboard_id: int, things: list[Any] | None = None)
         "found": found,
         "close": close,
         "missing": missing,
-        "note": "found: the data is there: offer or build the chart (never say it is missing). close: columns that "
-        "may hold it: look at them and use one when it fits (never call it missing without saying what you looked "
-        "at). missing: in no table the user may use, so no chart (of any kind) can show it: say so plainly in "
-        "business words and offer what the data can show instead. Never offer to calculate a missing thing another "
-        "way.",
+        "note": _CHECK_NOTE,
     }
 
 
@@ -800,7 +853,7 @@ def propose_add_tab(
             return {"error": "The user wants " + ", ".join(f"{n} ({c})" for c, n in wanted) + " on the new tab: "
                              "pass their ids in chart_ids."}  # fmt: skip
     keep = bool(keep_original)
-    err = _keep_check(ctx, keep, bool(ids))
+    err = _keep_check(ctx, keep, bool(ids)) or _unasked_moves(ctx, dash, ids, new_tab=True)
     if err:
         return {"error": err}
     moved = []
@@ -836,6 +889,41 @@ def propose_add_tab(
     else:
         new += f" (with {_names(moved)} moved there)"
     return _edit(ctx, dashboard_id, dash, edit, "New tab", old, new)
+
+
+_ASKS_MOVE = re.compile(
+    r"\b(move|moving|put|place|shift|with|containing|holding|group|split|organi[sz]e|arrange|"
+    r"sort|charts?|graphs?|everything|related)\b",
+    re.I,
+)
+_THE_CHART = re.compile(r"\b(?:the|this|that|a|one)\s+(?:[\w&'-]+\s+){0,5}(?:chart|graph)\b(?!s)", re.I)
+_SEVERAL = re.compile(r"\b(charts|graphs|all|every|both|these|those|them|everything|related)\b", re.I)
+
+
+def _unasked_moves(ctx: Context, dash: JsonDict, ids: list[int], new_tab: bool) -> str | None:
+    """BUG-126 (live, 523): "add a new tab called Payments" moved 4 payment charts into it, and "move the payment
+    mode chart to a payments tab" moved 4. Charts move only when the user asks, and "the ... chart" is one chart.
+    A "yes" to a plan is that plan's own moves."""
+    said = ctx.said or ""
+    # live re-test: "create a new empty dashboard" became a new tab on this one
+    if new_tab and re.search(r"\bnew\b.{0,30}\bdashboards?\b", said, re.I) and not re.search(r"\btabs?\b", said, re.I):
+        return ("The user asked for a new DASHBOARD, not a tab on this one: use propose_new_dashboard (charts [] when "
+                "they asked for an empty one).")  # fmt: skip
+    if not ids or not said.strip() or agrees(said):
+        return None
+    # this message only: an earlier "move the payment mode chart" in the chat is not this request (live re-test)
+    if new_tab and not _ASKS_MOVE.search(said) and not re.search(r"\btabs\b", said, re.I) and not two_tab_names(said):
+        return ("The user asked only for a new tab, not to move charts into it: add it empty (chart_ids []). You may "
+                "offer afterwards to move the charts that fit it.")  # fmt: skip
+    if len(ids) > 1 and _THE_CHART.search(said) and not _SEVERAL.search(said):
+        from app.ai.tools.layout import charts_named
+
+        named = [f"{n} ({c})" for c, n in charts_named(dash, said) if c in ids]
+        if len(named) != 1:
+            return ("The user asked to move ONE chart, not " + str(len(ids)) + ". Pass only that chart's id"
+                    + (f": {named[0]}." if named else "; if it is unclear which one, ask them."))  # fmt: skip
+        return f"The user asked to move ONE chart: pass only {named[0]}."
+    return None
 
 
 def _moving_now(ctx: Context, dashboard_id: int) -> dict[int, str]:
@@ -917,7 +1005,7 @@ def propose_move_to_tab(
         ids = list(dict.fromkeys(int(c) for c in chart_ids or []))  # a chart given twice moves (and counts) once
     except (TypeError, ValueError):
         return {"error": "chart_ids must be chart ids (numbers)."}
-    clash = _moved_already(ctx, dashboard_id, ids, keep)
+    clash = _moved_already(ctx, dashboard_id, ids, keep) or _unasked_moves(ctx, dash, ids, new_tab=False)
     if clash:
         return {"error": clash}
     for cid in ids:
@@ -1483,7 +1571,23 @@ def offer_charts(ctx: Context, dashboard_id: int | None = None, charts: list[Any
     }
 
 
-def _chart_spec(ctx: Context, dashboard_id: int, item: Any) -> JsonDict | str:
+_ANOTHER = re.compile(r"\b(another|second|copy|duplicate|again|separate|extra|one more|also as|version)\b", re.I)
+
+
+def _already_shown(ctx: Context, dashboard_id: int, t: JsonDict, spec: JsonDict) -> str | None:
+    """BUG-128 (live, 523): "Sales by City" offered and "Average Order Value by Month" built while charts with the
+    same data were on the dashboard. The same table, measure, split and filters is the same chart."""
+    from app.ai.tools.data import _chart_showing
+
+    same = _chart_showing(ctx, dashboard_id, t, spec, exact=True)
+    if same is None:
+        return None
+    return (f'the chart "{same[1]}" on this dashboard already shows this. Point the user to it instead (to see it '
+            "another way, change its chart type with propose_change); build a second one only when they ask for "
+            "another or a copy.")  # fmt: skip
+
+
+def _chart_spec(ctx: Context, dashboard_id: int, item: Any, here: bool = True) -> JsonDict | str:
     """A checked {title, display, database_id, table_id, query} or an error text."""
     if not isinstance(item, dict):
         return "Each chart must be an object with title, display, table and query."
@@ -1512,6 +1616,11 @@ def _chart_spec(ctx: Context, dashboard_id: int, item: Any) -> JsonDict | str:
     bad = match_values(spec, t["fields"], ctx)
     if bad:
         return f'"{title}": {bad}'
+    # `here`: the chart goes on this dashboard (a new dashboard may well hold charts like this one's)
+    asked_another = _ANOTHER.search(f"{ctx.said} {item.get('explain') or ''}")
+    shown = _already_shown(ctx, dashboard_id, t, spec) if here and not asked_another else None
+    if shown:
+        return f'"{title}": {shown}'
     wrong = (
         top_n_flip(ctx.said, None, spec, title)
         or missing_measure(ctx, spec, title, [str(c.get("name")) for c in ctx.charts_on(dashboard_id).values()])
@@ -1658,13 +1767,17 @@ def propose_new_dashboard(
     if not name:
         return {"error": "The new dashboard needs a name."}
     charts = charts or []
-    if not charts:
+    empty = bool(EMPTY_ASK.search(ctx.said or ""))  # BUG-125: "a new empty dashboard" got a chart
+    if empty and charts:
+        return {"error": "The user asked for an EMPTY dashboard: call again with charts: [] (no charts). Charts can "
+                         "be added afterwards when they ask."}  # fmt: skip
+    if not charts and not empty:
         return {"error": "Say which charts the new dashboard should have (at least one). Ask the user if unsure."}
     if len(charts) > MAX_NEW_CHARTS:
         return {"error": f"At most {MAX_NEW_CHARTS} charts at once. More can be added afterwards."}
     specs: list[JsonDict] = []
     for item in charts:
-        spec = _chart_spec(ctx, dashboard_id, item)
+        spec = _chart_spec(ctx, dashboard_id, item, here=False)
         if isinstance(spec, str):
             return {"error": spec}
         twin = next((x for x in specs if (x["table_id"], x["display"], x["words"]) == (spec["table_id"],
@@ -1709,7 +1822,8 @@ def propose_new_dashboard(
             return {"error": f'Say which tab chart "{s["title"]}" goes on ("tab" in each chart).'}
         s["tab"] = want or None
     lines = [f'{s["title"]} ({s["display"]}{", tab " + s["tab"] if s.get("tab") else ""}): {s["words"]}' for s in specs]
-    new = f'A new dashboard "{name}" with {len(specs)} chart{"s" if len(specs) > 1 else ""}: ' + "; ".join(lines)
+    new = (f'A new dashboard "{name}" with {len(specs)} chart{"s" if len(specs) > 1 else ""}: ' + "; ".join(lines)
+           if specs else f'A new empty dashboard "{name}" (no charts yet)')  # fmt: skip
     if new_filters:
         new += ". Filters: " + ", ".join(str(f["name"]) for f in new_filters) + " (on every chart they fit, all tabs)"
     if tab_names:
@@ -1735,7 +1849,8 @@ _QUERY = {
     "'seller_id', right: 'seller_id'}], group_by [{column: 'sellers.seller_state'}].",
     "properties": {
         "metric": {"type": "string", "enum": list(mbql.METRICS)},
-        "column": {"type": "string"},
+        "column": {"type": "string", "description": "REQUIRED with sum, avg, min, max and distinct: the column "
+                   "measured (e.g. amount). Live: left out in most lookups, costing a round."},
         "formula": {"type": "string", "description": "Instead of column, a calculation of number columns: "
                     "+ - * / and brackets, e.g. \"quantity * unit_price\" (revenue when only a unit price is stored) "
                     "or \"price + freight_value\". With sum, avg, min or max. No SQL needed."},
@@ -1755,6 +1870,8 @@ _QUERY = {
                 "properties": {
                     "column": {"type": "string"}, "op": {"type": "string"},
                     "values": {"type": "array", "items": {"type": "string"}}, "unit": {"type": "string"},
+                    "user_wrote": {"type": "string", "description": "Only when the value is the data's name for "
+                                   "what the user typed differently (\"Bangalore\" for Bengaluru): their word."},
                 },
                 "required": ["column", "op"],
             },
@@ -2108,7 +2225,8 @@ DECLARATIONS = [
     {
         "name": "propose_new_dashboard",
         "description": f"Propose a brand NEW dashboard with up to {MAX_NEW_CHARTS} new charts (and optional filters and "
-        "heading), built from tables in get_tables. Ask the user what it should show if they have not said.",
+        "heading), built from tables in get_tables. Ask the user what it should show if they have not said. An EMPTY "
+        "dashboard when they ask for one: charts [].",
         "parameters": {
             "type": "object",
             "properties": {

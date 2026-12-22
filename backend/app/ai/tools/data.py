@@ -6,7 +6,7 @@ import re
 from datetime import date, datetime
 from typing import Any
 
-from app.ai import numbers
+from app.ai import judge, numbers
 from app.ai.tools import tables as _tables
 from app.ai.tools.build import _QUERY
 from app.ai.tools.context import Context
@@ -67,15 +67,20 @@ def get_chart_data(ctx: Context, chart_id: int, filters: str | None = "dashboard
 
     def run(ps: list[JsonDict]) -> JsonDict:
         got = m.run_dashcard(dashboard_id, dc["id"], chart_id, ps)
-        return numbers.summarize(got["cols"], got["rows"])
+        return numbers.summarize(got["cols"], got["rows"], ctx.said)
 
     try:
         summary = run(used)
         empty_with = None
+        left_out = None
         if summary.get("kind") == "empty" and used:  # nothing for these filters: say so, and give the whole picture
             empty_with = said
             summary = run([])
             used = []
+        elif used and summary.get("kind") == "ranking":  # "mumbai or delhi?" while the dashboard shows only Pune
+            everything = run([])
+            if numbers.groups_named(everything, ctx.said) - numbers.groups_named(summary, ctx.said):
+                summary, used, left_out = everything, [], said
     except m.QueryFailed:
         return {"error": FAILED}
     except m.MetabaseError as e:
@@ -97,6 +102,10 @@ def get_chart_data(ctx: Context, chart_id: int, filters: str | None = "dashboard
         out["no_data_with"] = empty_with
         out["how_to_answer"] += " Say first that there is no data with the dashboard's filters (" + "; ".join(
             empty_with) + "); these figures are for all the data."  # fmt: skip
+    elif left_out:
+        out["dashboard_filters_not_used"] = left_out
+        out["how_to_answer"] += (" These figures are for all the data: say so, because the dashboard's filters ("
+                                 + "; ".join(left_out) + ") leave out what the user asked about.")  # fmt: skip
     elif overall and said:
         out["dashboard_filters_not_used"] = said
     if summary.get("kind") == "empty":
@@ -116,18 +125,25 @@ def _read(ctx: Context, source: str, summary: JsonDict) -> None:
     ctx.source_figures[source] = ctx.source_figures.get(source, set()) | found
 
 
-def _shape(spec: JsonDict) -> str:
-    """What a query shows, whatever its order or how many rows it keeps."""
-    keep = {k: spec.get(k) for k in ("metric", "column", "formula", "measures", "group_by", "filters", "joins")}
+def _shape(spec: JsonDict, exact: bool = False) -> str:
+    """What a query shows, whatever its order or how many rows it keeps. A filter that only picks some of the groups
+    ("city = Mumbai, Delhi" split by city) is left out: the chart lists every group (BUG-124: "mumbai or delhi?")."""
+    split = {str(g.get("column") if isinstance(g, dict) else g).lower() for g in spec.get("group_by") or []}
+    flts = [f for f in spec.get("filters") or []
+            if exact or not (f.get("op") == "=" and str(f.get("column")).lower() in split)]  # fmt: skip
+    keys = ("metric", "column", "formula", "measures", "group_by", "joins") + (("sort", "limit") if exact else ())
+    keep = {k: spec.get(k) for k in keys}
+    keep["filters"] = [{k: v for k, v in f.items() if k != "user_wrote"} for f in flts]
     return json.dumps(keep, sort_keys=True, default=str).lower()
 
 
-def _chart_showing(ctx: Context, dashboard_id: int, t: JsonDict, spec: JsonDict) -> tuple[int, str] | None:
+def _chart_showing(ctx: Context, dashboard_id: int, t: JsonDict, spec: JsonDict,
+                   exact: bool = False) -> tuple[int, str] | None:  # fmt: skip
     """A chart on the dashboard with the same question (table, measure, split, filters): (id, name)."""
     from app.ai.contexts import clean
     from app.changes import query as query_changes
 
-    want = _shape(spec)
+    want = _shape(spec, exact)
     for dc in ctx.dashboard(dashboard_id).get("dashcards") or []:
         card = dc.get("card") or {}
         if not card.get("id") or mbql.table_of(card) != t["table_id"]:
@@ -136,8 +152,86 @@ def _chart_showing(ctx: Context, dashboard_id: int, t: JsonDict, spec: JsonDict)
             theirs = query_changes.read(card)
         except (m.MetabaseError, mbql.QueryError):
             continue
-        if theirs is not None and _shape(theirs) == want:
+        if theirs is not None and _shape(theirs, exact) == want:
             return int(card["id"]), clean(str(card.get("name") or ""))
+    return None
+
+
+def _dashboard_tables(ctx: Context, dashboard_id: int, skip: Any = None) -> list[tuple[JsonDict, list[str]]]:
+    """The tables this dashboard's charts read (all but `skip`), each with the names of its charts."""
+    from app.ai.contexts import clean
+
+    charts: dict[int, list[str]] = {}
+    dbs: dict[int, Any] = {}
+    for dc in ctx.dashboard(dashboard_id).get("dashcards") or []:
+        card = dc.get("card") or {}
+        tid = mbql.table_of(card)
+        if card.get("id") and tid is not None and tid != skip:
+            charts.setdefault(tid, []).append(clean(str(card.get("name") or "")))
+            dbs.setdefault(tid, card.get("database_id") or (card.get("dataset_query") or {}).get("database"))
+    out = []
+    for tid, names in list(charts.items())[:6]:
+        db = dbs.get(tid)
+        other = next((x for x in _tables.tables_in(ctx, int(db)) if x["table_id"] == tid), None) if db else None
+        if other is not None:
+            out.append((other, names))
+    return out
+
+
+def _shown(names: list[str]) -> str:
+    return ", ".join(f'"{n}"' for n in names[:3])
+
+
+def _values_elsewhere(ctx: Context, dashboard_id: int, t: JsonDict, spec: JsonDict) -> str | None:
+    """BUG-124 (live, 523): "mumbai or delhi, who made more?" was looked up in a table of other cities (found
+    nothing, "the data has no city information"), while the dashboard's own charts read a table that has them. When
+    a lookup finds nothing for the names the user gave, the AI is shown what the dashboard's own tables hold: a
+    column with those exact values, or else the listed values of their text columns, to see if one is what the user
+    meant under another name (no list of names in code: BUG-127)."""
+    from app.ai.tools.values import USER_WROTE, _bare
+
+    wanted = [str(v) for f in spec.get("filters") or [] if f.get("op") in ("=", "contains")
+              for v in f.get("values") or [] if isinstance(v, str) and not re.match(r"^\d", v)]  # fmt: skip
+    key = "|".join(sorted(_bare(v) for v in wanted))
+    if not wanted or key in ctx.hinted:  # shown once a turn: a second look that finds nothing is answered as such
+        return None
+    ctx.hinted.add(key)
+    seen: list[str] = []
+    for other, names in _dashboard_tables(ctx, dashboard_id, t["table_id"]):
+        for f in other.get("fields") or []:
+            if mbql.kind_of(f) != "text" or not f.get("id"):
+                continue
+            real, more = m.field_values(f["id"]) or ([], True)
+            have = {_bare(v) for v in real}
+            if have and all(_bare(v) in have for v in wanted):
+                return (f'Nothing in {t["name"]} for {", ".join(wanted)}: they are {f["name"]} values of the table '
+                        f'"{other["name"]}", which this dashboard\'s charts use ({_shown(names)}). Read the chart '
+                        "that shows it (get_chart_data), or look up again on that table.")  # fmt: skip
+            if real and not more and len(real) <= 30 and len(seen) < 4:
+                seen.append(f'{other["name"]}.{f["name"]} ({", ".join(map(str, real))})')
+    if not seen:
+        return None
+    return (f'Nothing in {t["name"]} for {", ".join(wanted)}. The tables this dashboard\'s charts use hold: '
+            + "; ".join(seen) + ". " + USER_WROTE.replace("call again", "look up again on that table"))  # fmt: skip
+
+
+def _columns_elsewhere(ctx: Context, dashboard_id: int, table: Any, query: Any) -> str | None:
+    """Live re-test (523): "revenue in bangalore" was looked up on a table with no city column (kaggle.orders) 6
+    times. When the columns a lookup names are not in its table, say which table of the dashboard has them all."""
+    if not isinstance(query, dict):
+        return None
+    t = _tables.find(_tables.table_list(ctx, dashboard_id), table)
+    cols = {str(f.get("column") or "").lower() for f in query.get("filters") or [] if isinstance(f, dict)}
+    cols |= {str(g.get("column") if isinstance(g, dict) else g).lower() for g in query.get("group_by") or []}
+    cols.add(str(query.get("column") or "").lower())
+    cols.discard("")
+    own = {str(f["name"]).lower() for f in (t or {}).get("fields") or []}
+    if not cols or cols <= own:
+        return None
+    for other, names in _dashboard_tables(ctx, dashboard_id, (t or {}).get("table_id")):
+        if cols <= {str(f["name"]).lower() for f in other.get("fields") or []}:
+            return (f' The table "{other["name"]}", which this dashboard\'s charts use ({_shown(names)}), has '
+                    f'{", ".join(sorted(cols))}: use it.')  # fmt: skip
     return None
 
 
@@ -205,9 +299,25 @@ def ask_data(ctx: Context, dashboard_id: int, table: str | None = None, query: J
     if dashboard_id not in ctx.dashboard_ids:
         return {"error": "The user does not have access to that dashboard."}
     name = " ".join(str(title or "").split())[:100] or "Your question"
+    if (
+        isinstance(query, dict)
+        and query.get("metric") == "count"
+        and not query.get("measures")
+        and not query.get("more")
+    ):
+        # live re-test: "mumbai or delhi, who made more?" was answered with order counts. Money or a count is the
+        # AI's judgement of the user's words, never a word list
+        verdict = judge.ask(ctx, (
+            f'The user asked: "{ctx.said}". The assistant is about to answer it by COUNTING rows (how many). Is the '
+            'user asking for an amount of money instead (sales value, revenue, spend)? Answer {"money": true} or '
+            '{"money": false}.'
+        ))  # fmt: skip
+        if verdict is not None and verdict.get("money") is True:
+            return {"error": "The user asked about money, not how many: sum the money column instead of counting "
+                    "rows."}  # fmt: skip
     spec = _chart_spec(ctx, dashboard_id, {"title": name, "display": "table", "table": table, "query": query})
     if isinstance(spec, str):
-        return {"error": spec}
+        return {"error": spec + (_columns_elsewhere(ctx, dashboard_id, table, query) or "")}
     t = spec["table"]
     same = _chart_showing(ctx, dashboard_id, t, spec["query"])
     if same:  # live: "which city gives us the most money?" looked up while "Revenue per City" shows it
@@ -225,10 +335,14 @@ def ask_data(ctx: Context, dashboard_id: int, table: str | None = None, query: J
         return {"error": FAILED_QUESTION}
     except m.MetabaseError as e:
         return {"error": SLOW_QUESTION if "Timeout" in str(e) else FAILED_QUESTION}
-    summary = numbers.summarize(got["cols"], got["rows"])
+    summary = numbers.summarize(got["cols"], got["rows"], ctx.said)
     goes_to = _data_goes_to(ctx, t, query) if _nothing(summary) else None
     if goes_to:  # live: "how much did Mumbai make last week?" -> "₹0", the data ended on 9 Dec: no figure to say
         summary = {"kind": "nothing in this period", "data_goes_to": goes_to}
+    elif _nothing(summary):
+        elsewhere = _values_elsewhere(ctx, dashboard_id, t, spec["query"])
+        if elsewhere:
+            return {"error": elsewhere}
     words = plain_words(spec["words"], t)
     found = numbers.figures(summary)
     _read(ctx, LOOKED_UP, summary)

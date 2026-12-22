@@ -757,6 +757,18 @@ def _said_colours(ctx: Context, wanted: list[str], dashboard_id: int | None = No
 
     if all(ok(w) for w in wanted) or (_ANY_COLOUR.search(f"{ctx.said} {ctx.last_ask}") and said):
         return None
+    odd = [w for w in wanted if not ok(w) and _color(w, COLORS) is not None]
+    if odd and len(odd) == len([w for w in wanted if not ok(w)]):  # "bottle green" -> a hex: no list knows every name
+        from app.ai import judge
+
+        verdict = judge.ask(ctx, (
+            f'The user said: "{ctx.said}" (before that: "{ctx.last_ask}"). The assistant will use the colours '
+            f"{', '.join(odd)}. Is each code a fair colour for one the user named, in any wording (e.g. 'bottle "
+            "green' as #006A4E)? It is not theirs only when they named no such colour. Answer "
+            '{"theirs": true} or {"theirs": false}.'
+        ))  # fmt: skip
+        if verdict is not None and verdict.get("theirs") is True:
+            return None
     if _SAME.search(ctx.said) or _SAME.search(ctx.last_ask):
         found = "; ".join(f"{where}: {_colour_word(c)}" for c, where in on_dashboard.items())
         return "The user wants the same colour as another chart. Use that chart's exact colour" + (
@@ -1087,9 +1099,9 @@ def propose_highlight(
         return {"error": f"{col['label']} holds text: use = or != for it."}
     if color is None:
         return {"error": "Which colour? Ask the user."}
-    hex_color = _color(color, RULE_COLORS)
+    hex_color = _color(color, RULE_COLORS) or _color(color, COLORS)  # Metabase's rule shades, else any colour
     if hex_color is None:
-        return {"error": f"Use one of: {', '.join(RULE_COLORS)} (or a #hex code)."}
+        return {"error": "Use a colour name or a #hex code for the colour the user asked for."}
     row = str(whole_row).lower() in ("true", "1", "yes")
     rule = {
         "id": max([int(r.get("id") or 0) for r in rules] + [-1]) + 1,
@@ -1130,9 +1142,9 @@ def _number_rule(ctx: Context, card: JsonDict, operator: Any, value: Any, color:
         return {"error": "The rule needs a number, e.g. 100000."}
     if color is None:
         return {"error": "Which colour? Ask the user."}
-    hex_color = _color(color, RULE_COLORS)
+    hex_color = _color(color, RULE_COLORS) or _color(color, COLORS)  # Metabase's rule shades, else any colour
     if hex_color is None:
-        return {"error": f"Use one of: {', '.join(RULE_COLORS)} (or a #hex code)."}
+        return {"error": "Use a colour name or a #hex code for the colour the user asked for."}
     bound: float | int = int(num) if num.is_integer() else num
     below = sign in ("<", "<=")
     seg = {"min": None if below else bound, "max": bound if below else None, "color": hex_color,
@@ -1303,7 +1315,7 @@ DECLARATIONS = [
                 "column": {"type": "string"},
                 "operator": {"type": "string", "enum": ["<", ">", "<=", ">=", "=", "!="]},
                 "value": {"type": "string", "description": "A number for number columns."},
-                "color": {"type": "string", "enum": list(RULE_COLORS)},
+                "color": {"type": "string", "description": "Any colour name or #hex code (the user's colour)."},
                 "whole_row": {"type": "boolean"},
                 "remove": {"type": "boolean"},
             },

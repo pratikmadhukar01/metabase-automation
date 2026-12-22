@@ -18,8 +18,8 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Any, Protocol
 
-from app.ai import contexts, llm, numbers, plain, tools
-from app.ai.llm import ModelBusy, ModelQuota, ModelTimeout, ModelUnavailable, classify  # noqa: F401  (used by others)
+from app.ai import contexts, judge, llm, numbers, plain, tools
+from app.ai.llm import LLMModel, ModelBusy, ModelQuota, ModelTimeout, ModelUnavailable, classify  # noqa: F401
 from app.ai.plain import FOR_THE_MODEL
 from app.ai.tools import data as data_tools
 from app.ai.tools import tables
@@ -56,17 +56,25 @@ class Model(Protocol):
 
 
 # ---------------------------------------------------------------- output guardrail
-_ID_IN_PARENS = re.compile(r"\s*\((?:chart\s+)?id[:\s#]*\d+\)", re.I)
-_ID_REF = re.compile(r"\b(?:chart\s+)?id[:\s#]*(\d+)\b", re.I)
+_ID_IN_PARENS = re.compile(r"\s*\((chart\s+)?id[:\s#]*(\d+)\)", re.I)
+_ID_REF = re.compile(r"\b(chart\s+)?id[:\s#]*(\d+)\b", re.I)
 
 
 def scrub_reply(text: str | None, charts: list[JsonDict]) -> str:
     """Output guardrail: users never see internal ids. "(id 43)" is dropped; "chart id 43" becomes the chart's name."""
     names = {c["id"]: contexts.clean(c["name"]) for c in charts}
-    text = _ID_IN_PARENS.sub("", text or "")
+    text = _ID_IN_PARENS.sub(lambda mt: "" if mt.group(1) or int(mt.group(2)) in names else mt.group(0), text or "")
     # live: "revenue by product category (3743)": a bare chart id in brackets after its name
     text = re.sub(r"\s*[(\[](?:#\s*)?(\d{2,})[)\]]", lambda mt: "" if int(mt.group(1)) in names else mt.group(0), text)
-    return _ID_REF.sub(lambda mt: f'"{names[int(mt.group(1))]}"' if int(mt.group(1)) in names else "that chart", text)
+
+    def ref(mt: re.Match[str]) -> str:
+        n = int(mt.group(2))
+        if n in names:
+            return f'"{names[n]}"'
+        # BUG-123: "Customer ID 1234 spent the most" is data, not a chart: only "chart id N" is hidden
+        return "that chart" if mt.group(1) else mt.group(0)
+
+    return _ID_REF.sub(ref, text)
 
 
 # a reply that says a change is ready or done: only true when a proposal was made (our code writes that message)
@@ -335,12 +343,22 @@ def with_offer(text: str, offered: list[JsonDict], steps: list[JsonDict], names:
 _FROM_LINE = re.compile(r"^[ \t*_]*From:[^\n]*\n?", re.I | re.M)
 
 
+def with_renamed(text: str, ctx: Any) -> str:
+    """An answer for a value the data names differently from the user ("Bengaluru" for their "Bangalore") says both,
+    so a wrong match is seen at once (BUG-127). Added by the app when the reply does not say the data's name."""
+    missing = [f"{real} (you wrote {wrote})" for real, wrote in getattr(ctx, "renamed", {}).items()
+               if real.lower() not in (text or "").lower()]  # fmt: skip
+    if not missing or not text:
+        return text
+    return f"{text.rstrip()}\n\nIn the data: {', '.join(missing)}."
+
+
 def with_source(text: str, ctx: Any) -> str:
     """ "From: Revenue per City (City = Pune)" under an answer that quotes figures read this turn: the app's line,
     naming only the sources whose figures the reply uses (live: a first look without the city filter was named
     too). The model's own "From:" lines go (live: it copied the format with its own wording, or with nothing read).
     A lookup the reply does not use is not offered as a chart."""
-    text = text or ""
+    text = with_renamed(text or "", ctx)
     used = [s for s in ctx.sources if numbers.quotes_any(text, ctx.source_figures.get(s, ctx.figures))]
     line = f"From: {'; '.join(used)}" if used else ""
     if line and line in text:
@@ -486,11 +504,15 @@ _TECH_IN_ERROR = re.compile(
 )
 
 
+DATA_TOOLS = ("get_chart_data", "ask_data")
+
+
 def stopped_reason(steps: list[JsonDict]) -> str | None:
     """The last refusal of this turn, in words a user can read: the chart question, else its first sentence when that
     sentence is about the dashboard (not an instruction written for the model)."""
-    read = [str(st["error"]) for st in steps if st.get("tool") == "get_chart_data" and st.get("error")]
-    if read and read[-1] in (data_tools.SLOW, data_tools.FAILED):  # written for the user: a chart too slow to read
+    read = [str(st["error"]) for st in steps if st.get("tool") in DATA_TOOLS and st.get("error")]
+    plain = (data_tools.SLOW, data_tools.FAILED, data_tools.SLOW_QUESTION, data_tools.FAILED_QUESTION)
+    if read and read[-1] in plain:  # written for the user: a chart (or a lookup) too slow to read
         return read[-1]
     errors = [
         str(st["error"]) for st in steps if st.get("error") and (st.get("tool") in PROPOSERS or st["tool"] == "preview")
@@ -512,8 +534,16 @@ def stopped_reason(steps: list[JsonDict]) -> str | None:
     return first[0].upper() + first[1:] + "."
 
 
+LOOKUP_FAILED = ("Sorry, I could not work that out from the data this time. Could you ask it a little more simply, for "
+                 "example one city or one period at a time?")  # fmt: skip
+
+
 def stopped_reply(steps: list[JsonDict], ran_out: bool = False) -> str:
     reason = stopped_reason(steps)
+    if any(st.get("tool") in DATA_TOOLS for st in steps) and not any(st.get("tool") in PROPOSERS for st in steps):
+        if reason in (data_tools.SLOW, data_tools.FAILED, data_tools.SLOW_QUESTION, data_tools.FAILED_QUESTION):
+            return reason
+        return LOOKUP_FAILED  # BUG-124: a question got "name the chart and the change you want"
     if reason and reason.startswith("Which chart"):
         return f"I need to know the chart first. {reason}"
     if reason in (data_tools.SLOW, data_tools.FAILED):  # a question, not a change: nothing to say about changes
@@ -957,48 +987,14 @@ def matches_item(title: str, items: list[str]) -> bool:
 
 
 # words for the same thing in a request and in a chart's data ("revenue" is a sum of amount; "monthly" a date unit)
-_SAME_THING = [
-    (
-        {"reven", "sales", "sale", "turno", "incom", "earni", "amoun", "price", "value", "payme", "spend", "gmv"},
-        "$money",
-    ),
-    (
-        {
-            "trend",
-            "daily",
-            "weekl",
-            "month",
-            "quart",
-            "year",
-            "yearl",
-            "date",
-            "creat",
-            "time",
-            "times",
-            "timel",
-            "purch",
-            "histo",
-        },
-        "$time",
-    ),
-    ({"avg"}, "avera"),
-    ({"distinct"}, "numbe"),
-]
-
-
-def _concepts(stems: set[str]) -> set[str]:
-    """Each word as the thing it means: "revenue" and "amount" are both money."""
-    return {next((c for words, c in _SAME_THING if w in words), w) for w in stems}
-
-
-def _data_words(chart: JsonDict) -> set[str]:
-    """What a chart's data is about: its table, columns, measures, units and filter values."""
+def _data_of(chart: JsonDict) -> str:
+    """What a chart's data is, for the judge: its table and query (or SQL), as sent."""
     import json as _json
 
-    return _concepts(_stems(_json.dumps([chart.get("table"), chart.get("query"), chart.get("sql")]).replace("_", " ")))
+    return _json.dumps({k: chart.get(k) for k in ("table", "query", "sql") if chart.get(k)}, ensure_ascii=False)[:1500]
 
 
-def off_list(call: str, args: JsonDict, items: list[str]) -> str | None:
+def off_list(call: str, args: JsonDict, items: list[str], ctx: Any = None) -> str | None:
     """New charts the request did not list are refused (QA T35: "late vs on time" became "Orders by Status"), and so
     is a listed title over other data (live re-test: "Orders delivered late vs on time" = a count by status)."""
     if not items or call not in NEW_CHART_TOOLS:
@@ -1014,16 +1010,18 @@ def off_list(call: str, args: JsonDict, items: list[str]) -> str | None:
                 "another), leave it out and say which one and why in your reply; never put a different chart in its "
                 "place."
             )
-        have = _data_words(c)
-        sides = [x for x in _VERSUS.split(item) if _stems(x)] or [item]
-        short = [x for x in sides if not _concepts(_stems(x) - _GENERIC) & have and _stems(x) - _GENERIC]
-        want = _concepts(_stems(item) - _GENERIC)
-        if short or (want and len(want & have) * 2 < len(want)):
+        # does the data show what the item asks? judged by the AI from the real query, never by a synonym list
+        verdict = judge.ask(ctx, (
+            f'The user listed the chart "{item}". The chart made for it, titled "{title}", is this query: {_data_of(c)}. '
+            "Does its data show what the listed chart asks, every part of it (a calculation such as days between two "
+            "dates, or late = delivered after the estimated date, must be in the query)? Answer "
+            '{"shows": true} or {"shows": false, "missing": "the part it lacks, in the user\'s words"}.'
+        ))  # fmt: skip
+        if verdict is not None and verdict.get("shows") is False:
             return (
-                f'"{title}" does not show "{item}": its data has nothing for '
-                f'"{(short or [item])[0].strip()}". A title must describe the data under it. Build what the item '
-                "asks, or, if it needs a calculation this chart cannot make (days between two dates; late = delivered "
-                "after the estimated date), leave that chart out and tell the user which and why."
+                f'"{title}" does not show "{item}": its data has nothing for "{verdict.get("missing") or item}". A '
+                "title must describe the data under it. Build what the item asks, or, if it needs a calculation this "
+                "chart cannot make, leave that chart out and tell the user which and why."
             )
     return None
 
@@ -1053,7 +1051,8 @@ _NOT_ABOUT_DATA = re.compile(  # access rights, and "I can't see the numbers the
 # BUG-100 (live): "which city gives us the most money? just tell me" -> "São Paulo, by a significant margin", with no
 # data read: the assistant sees the dashboard's design and the tables' columns, never the numbers
 _DATA_QUESTION = re.compile(
-    r"\b(which|what|who|how much|how many|tell me|is it|are we|did we|do we)\b.{0,80}\b(most|least|highest|lowest|top|"
+    r"\b(which|what|whats|what's|who|how much|how many|tell me|show me|is it|are we|did we|do we)\b.{0,80}"
+    r"\b(most|least|highest|lowest|top|"
     r"best|worst|biggest|smallest|more|less|total|average|number|count|growth|grew|trend|money|revenue|sales|orders?|"
     r"make|made|earn(?:ed|s)?|sell|sold|spen[dt]|customers?|amount|value|cancel(?:led|ed)?|refunds?|profit|margin)\b",
     re.I,
@@ -1094,10 +1093,13 @@ def unread_in_reply(said: str, text: str, ctx: Any, names: str = "") -> list[str
 def needs_data(said: str, text: str, ctx: Any, before: str = "") -> bool:
     """A data question answered without reading the data: a result named, an amount ("₹0", "32%") that is not in
     the conversation (live: "Mumbai made ₹0 last week" with nothing read), or "I can't see the numbers"."""
-    if ctx.figures or not _DATA_QUESTION.search(said or ""):
+    if ctx.figures:
         return False
-    return (bool(_NAMES_A_RESULT.search(text or "")) or bool(_CANT_SEE.search(text or ""))
-            or bool(numbers.unread_amounts(text, said, before)))  # fmt: skip
+    if numbers.unread_amounts(text, said, before):  # live re-test: "whats revenue in bangalore" -> a made-up ₹85.6L
+        return True  # an amount nothing read is never said, whatever the question's wording
+    return bool(_DATA_QUESTION.search(said or "")) and bool(
+        _NAMES_A_RESULT.search(text or "") or _CANT_SEE.search(text or "")
+    )
 
 
 def names_a_result(said: str, text: str) -> bool:
@@ -1547,6 +1549,17 @@ class Agent:
         session = self.model.start(built.system, built.history, built.declarations)
         traced = tracing.enabled()  # the whole context is only put together for the trace when someone reads it
         steps: list[JsonDict] = []  # every tool call, for evals and traces
+        if isinstance(self.model, LLMModel):  # questions of meaning go to the AI, never to word lists (judge.py)
+
+            def judged(u: JsonDict) -> None:
+                counted(Turn(usage=u))
+                cost = pricing.cost_usd(model_name, u.get("input"), u.get("output"), u.get("cached"))
+                if cost is not None:
+                    usage["cost_usd"] = usage.get("cost_usd", 0.0) + cost
+
+            ctx.judge = judge.make(self.model, judged, steps)
+        elif hasattr(self.model, "make_judge"):  # a scripted stand-in (tests, eval replays) gives its own answers
+            ctx.judge = self.model.make_judge()
         names = [contexts.clean(c["name"]) for c in charts]
         chart_names = " ".join(names)  # figures in chart titles ("Top 10 ...") may be named
         plan = plan_items(ctx.last_reply, message, names)  # the plan the user just said yes to (else [])
@@ -1792,7 +1805,7 @@ class Agent:
                 unclear = (
                     unclear
                     or off_plan(call["name"], args, plan, message)
-                    or off_list(call["name"], args, listed)
+                    or off_list(call["name"], args, listed, ctx)
                     or off_intent(ctx, call["name"], args, message, charts)
                     or undo_target(call["name"], args, message, recent, charts)
                 )

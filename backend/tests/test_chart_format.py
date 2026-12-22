@@ -676,3 +676,23 @@ def test_lakhs_only_when_the_user_asks_or_the_amounts_are_rupees(svc, store, mb,
     for said in ("show revenue in lakhs", "show it in ₹"):
         res, model = run_agent(svc, store, alice, 4, [lakhs, Turn(text="ok")], said)
         assert res["proposal"] and res["proposal"]["kind"] == "format", said
+
+
+def test_a_rule_takes_any_colour_the_user_names(svc, mb, alice):
+    """Rules took only red, green, yellow, orange and blue: any colour name or #hex works now."""
+    p = build(svc, alice, "propose_highlight", chart_id=41, column="sum", operator="<", value=5, color="maroon")
+    assert p["kind"] and "maroon" in p["new"].lower() or "#800000" in str(p)
+    assert build(svc, alice, "propose_highlight", chart_id=41, column="sum", operator="<", value=5, color="#123456")
+
+
+def test_a_colour_in_the_users_own_words_is_judged_not_listed():
+    """ "bottle green" is no colour name in any list: the AI's hex for it is checked by the judge, never refused."""
+    from app.ai.tools import format as fmt
+    from app.ai.tools.context import Context
+
+    ctx = Context(1, [4])
+    ctx.said = "make the bars bottle green"
+    ctx.judge = lambda q: {"theirs": "#006A4E" in q and "bottle green" in q}
+    assert fmt._said_colours(ctx, ["#006A4E"]) is None
+    ctx.judge = lambda q: {"theirs": False}
+    assert fmt._said_colours(ctx, ["#006A4E"])  # the judge says no: refused as before

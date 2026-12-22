@@ -371,7 +371,7 @@ def test_a_lookup_a_dashboard_chart_already_shows_goes_to_that_chart(mb, monkeyp
     out = data.ask_data(ctx, 4, "orders", top, "Top City")
     assert name in out["error"] and f"chart_id {first}" in out["error"] and not mb.datasets
     other = data.ask_data(
-        ctx, 4, "orders", dict(top, filters=[{"column": "city", "op": "=", "values": ["Pune"]}]), "Pune"
+        ctx, 4, "orders", dict(top, filters=[{"column": "payment_mode", "op": "=", "values": ["UPI"]}]), "UPI"
     )
     assert "error" not in other  # a different question is looked up
 

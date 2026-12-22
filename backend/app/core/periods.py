@@ -46,6 +46,9 @@ _PATTERNS: list[tuple[str, str]] = [
     ("days", rf"\b{_DAY}\s*(?:~|to|till|until)\s*{_DAY}\b"),
     ("quarter", rf"\bq([1-4])[\s\-/]*{_YEAR}\b"),
     ("quarter_r", rf"\b{_YEAR}[\s\-/]*q([1-4])\b"),
+    # one named day: "1st jan 2026", "1 January, 2026", "jan 1st 2026" (BUG-121: read as the whole of January)
+    ("dmy", rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?{_MONTH}[\s,\-]*{_YEAR}\b"),
+    ("mdy", rf"\b{_MONTH}\s+(\d{{1,2}})(?:st|nd|rd|th)?[\s,]+{_YEAR}\b"),
     ("month", rf"\b{_MONTH}[\s,\-]*{_YEAR}\b"),
     ("month_num", rf"\b{_YEAR}-(0[1-9]|1[0-2])\b(?!-\d)"),
     ("day", rf"\b{_DAY}\b"),
@@ -95,6 +98,10 @@ def _from_match(kind: str, g: tuple[Any, ...]) -> dict[str, Any] | None:
         return _quarter_range(int(g[1]), int(g[0]))
     if kind == "quarter_r":
         return _quarter_range(int(g[0]), int(g[1]))
+    if kind in ("dmy", "mdy"):
+        d, mon, y = (g[0], g[1], g[2]) if kind == "dmy" else (g[1], g[0], g[2])
+        day = f"{int(y):04d}-{MONTHS[mon.lower()]:02d}-{int(d):02d}"
+        return {"kind": "range", "start": day, "end": day} if _valid_day(day) else None
     if kind == "month":
         return _month_range(int(g[1]), MONTHS[g[0].lower()])
     if kind == "month_num":

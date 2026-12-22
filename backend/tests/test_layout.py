@@ -597,3 +597,16 @@ def test_a_row_with_no_gap_or_a_chart_already_there_gives_no_preview(svc, store,
     there = [call("propose_layout", chart_id=42, action="move_to_row", row=2), Turn(text="It is already there.")]
     out, model = run_agent(svc, store, alice, 4, there, f"put {NAMES[42]} on the second row")
     assert out["proposal"] is None and "would not change anything" in str(model.results[0])
+
+
+def test_a_gap_ask_sent_with_a_width_is_still_a_gap_fix(svc, store, mb, alice):
+    """BUG-122 (live): "second row has a gap on the left, pls fix" was sent as move_to_top with width full, and the
+    width made Total Customers full width."""
+    mb.dashboards[4]["dashcards"] = _gap_row()
+    for cid in (90, 91, 92, 93, 94):
+        mb.cards.setdefault(cid, fakes.card(cid, f"Chart {cid}"))
+    for action in ("move_to_top", "full_width"):
+        sent = call("propose_layout", chart_id=90, action=action, width="full")
+        out, _ = run_agent(svc, store, alice, 4, [sent], "second row has a gap on the left, pls fix")
+        p = out["proposal"]
+        assert p["layout_action"] == "close_gap" and "Chart 93, Chart 94 move left" in p["new"], action

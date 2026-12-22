@@ -58,7 +58,8 @@ _PART_ALIASES = {"weekday": "day-of-week", "weekdays": "day-of-week", "day of we
 OPS = ("=", "!=", ">", ">=", "<", "<=", "between", "contains", "is-empty", "not-empty", "last", "this")
 # words Gemini (or a person) often uses for the same thing: accepted, so a near miss costs no extra round trip
 OP_ALIASES = {"==": "=", "equals": "=", "is": "=", "<>": "!=", "not": "!=", "past": "last", "previous": "last",
-              "in the last": "last", "current": "this"}  # fmt: skip
+              "in the last": "last", "current": "this", "in": "=", "is any of": "=", "is one of": "=", "any of": "=",
+              "one of": "=", "not in": "!=", "is not one of": "!="}  # fmt: skip  # BUG-124: "in" [Mumbai, Delhi]
 METRIC_WORDS = ("metric", "value", "total", "result")  # "sort by the total" = by the metric
 
 
@@ -727,6 +728,8 @@ def _check_filter(flt: Any, col: Any) -> JsonDict:
     values = values if isinstance(values, list) else ([] if values is None else [values])
     kind = kind_of(f)
     item: JsonDict = {"column": f["name"], "op": op, "values": []}
+    if kind == "text" and str(flt.get("user_wrote") or "").strip():  # the user's word for the value (values.py)
+        item["user_wrote"] = str(flt["user_wrote"]).strip()[:100]
     if op in ("last", "this"):
         if kind != "date":
             raise QueryError(f"'{op}' only works on date columns; '{f['name']}' is not a date.")

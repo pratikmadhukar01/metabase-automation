@@ -107,13 +107,13 @@ def test_a_name_is_never_the_rest_of_a_sentence():
 
 def test_a_chart_asked_for_is_built_not_offered(svc, store, mb, alice):
     """BUG-93 (live): "Show average freight value by product category" was offered 4 times, then "nothing prepared"."""
-    offer = calls(("offer_charts", {"charts": [{"title": "Avg by city", "display": "bar", "table": "orders",
+    offer = calls(("offer_charts", {"charts": [{"title": "Avg by payment mode", "display": "bar", "table": "orders",
                                                 "query": {"metric": "avg", "column": "amount",
-                                                          "group_by": [{"column": "city"}]}}]}))  # fmt: skip
-    query = {"metric": "avg", "column": "amount", "group_by": [{"column": "city"}]}
-    build = calls(("propose_new_chart", {"title": "Average Amount by City", "display": "bar", "table": "orders",
+                                                          "group_by": [{"column": "payment_mode"}]}}]}))  # fmt: skip
+    query = {"metric": "avg", "column": "amount", "group_by": [{"column": "payment_mode"}]}
+    build = calls(("propose_new_chart", {"title": "Average Amount by Payment Mode", "display": "bar", "table": "orders",
                                          "query": query}))  # fmt: skip
-    res, model = run_agent(svc, store, alice, 4, [offer, build], "Show average amount by city")
+    res, model = run_agent(svc, store, alice, 4, [offer, build], "Show average amount by payment mode")
     assert "build it now" in model.results[0][0]["response"]["error"] and res["proposal"]["kind"] == "new_chart"
     assert not A.asks_for_chart("show me some chart ideas") and not A.asks_for_chart("suggest some charts")
     assert not A.asks_for_chart("Can you show me how many orders arrive late?")

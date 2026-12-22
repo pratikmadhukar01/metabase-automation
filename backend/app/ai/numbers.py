@@ -160,7 +160,7 @@ def _shown(col: JsonDict, value: Any) -> str:
 
 
 # ---------------------------------------------------------------- a whole result
-def summarize(cols: list[JsonDict], rows: list[list[Any]]) -> JsonDict:
+def summarize(cols: list[JsonDict], rows: list[list[Any]], said: str = "") -> JsonDict:
     """The figures a director asks about, every one already written as it should be said."""
     if not rows:
         return {"kind": "empty", "rows": 0}
@@ -241,7 +241,25 @@ def summarize(cols: list[JsonDict], rows: list[list[Any]]) -> JsonDict:
         out["bottom"] = [item(r, v) for r, v in ranked[-BOTTOM:]]
     elif len(ranked) > TOP:
         out["top"] = [item(r, v) for r, v in ranked]
+    listed = {i["name"] for i in out["top"] + out.get("bottom", [])}
+    named = [(n, r, v) for n, (r, v) in enumerate(ranked) if _named_in(item(r, v)["name"], said)]
+    if named and any(item(r, v)["name"] not in listed for _, r, v in named):  # BUG-124: "mumbai or delhi?"
+        out["asked_about"] = [dict(item(r, v), rank=n + 1) for n, r, v in named]
     return out
+
+
+def groups_named(summary: JsonDict, said: str) -> set[str]:
+    """The groups of a ranking that the user's message names."""
+    items = summary.get("top", []) + summary.get("bottom", []) + summary.get("asked_about", [])
+    return {i["name"] for i in items if _named_in(i["name"], said)}
+
+
+def _named_in(name: str, said: str) -> bool:
+    """The user's message names this group ("pune" for "Pune"; never a lone number or letter)."""
+    name = name.strip()
+    if len(name) < 3 or not said:
+        return False
+    return bool(re.search(rf"(?<![\w]){re.escape(name)}(?![\w])", said, re.I))
 
 
 def figures(summary: Any) -> set[str]:

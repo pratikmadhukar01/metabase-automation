@@ -4,11 +4,14 @@ BUG-43 a Top 10 sorted lowest first became the bottom 10; BUG-14 asked to stack,
 BUG-12 a correction of the new chart in the preview changed an existing chart; BUG-18 a new dashboard built other
 charts than the ones listed; BUG-19 the reply said data did not exist when it did."""
 
+import json
+
 import pytest
 
 from app.ai import agent as A
 from app.ai.agent import Turn
 from app.ai.tools import query as query_tools
+from app.ai.tools.context import Context
 from app.ai.tools.sql import sql_top_n_flip
 from app.integrations import mbql
 from tests.helpers import run_agent
@@ -251,7 +254,17 @@ def test_a_true_no_is_checked_then_left_alone(svc, store, mb, alice):
       "query": {"metric": "count", "group_by": [{"column": "review_score"}]}}, False),
 ])  # fmt: skip
 def test_a_listed_title_must_describe_its_data(chart, ok):
-    assert (A.off_list("propose_new_chart", chart, A.listed_items(T35)) is None) == ok
+    """The AI judges whether the data shows the item (no synonym list in code); its "no" refuses the chart."""
+    asked: list[str] = []
+    ctx = Context(1, [4])
+    ctx.judge = lambda q: asked.append(q) or {"shows": False, "missing": "late"}
+    err = A.off_list("propose_new_chart", chart, A.listed_items(T35), ctx)
+    assert (err is None) == ok and 'its data has nothing for "late"' in err
+    assert chart["title"] in asked[0] and json.dumps(chart["query"])[:20] in asked[0]  # it judged the real query
+    ctx.judge = lambda q: {"shows": True}
+    assert A.off_list("propose_new_chart", chart, A.listed_items(T35), ctx) is None
+    ctx.judge = None  # no judge (outside a chat): the check is skipped, never guessed
+    assert A.off_list("propose_new_chart", chart, A.listed_items(T35), ctx) is None
 
 
 @pytest.mark.parametrize("chart", [
@@ -284,7 +297,7 @@ def test_a_yes_keeps_the_listed_charts(svc, store, mb, alice):
         Turn(calls=[{"name": "propose_new_dashboard", "args": {"name": "Delivery", "charts": [wrong]}}]),
         Turn(text="Those three need date calculations, which a new dashboard cannot make."),
     ], "yes")  # fmt: skip
-    assert "does not show" in _errors(model)[0] and res["proposal"] is None
+    assert _errors(model) and res["proposal"] is None  # refused (title over other data)
 
 
 def test_a_new_dashboard_request_never_changes_the_open_one(svc, store, mb, alice):

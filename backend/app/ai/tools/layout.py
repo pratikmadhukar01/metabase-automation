@@ -80,6 +80,9 @@ _ROW_N = re.compile(r"\b(?:(" + "|".join(_ORDINAL_ROW) + r")\s+row|row\s+(\d{1,2
 _TO_ROW = re.compile(r"\b(?:to|into|onto|on|in)\s+(?:the\s+)?(?:" + "|".join(_ORDINAL_ROW) + r")\s+row|"
                      r"\b(?:to|into|onto|on|in)\s+row\s+\d{1,2}\b", re.I)  # fmt: skip
 # "there is a gap at first place", "empty space", "move all two charts to left": the row closes up (BUG-119)
+_WHOLE_DASHBOARD = re.compile(r"\b(all (?:the )?(?:charts|rows)|every (?:chart|row)|whole (?:dashboard|page|layout)|"
+                              r"(?:the )?(?:entire|full) (?:dashboard|layout)|per row|in a row each|rearrange everything|"
+                              r"all gaps|every gap|all the gaps)\b", re.I)  # fmt: skip
 _GAP = re.compile(
     r"\b(gaps?|empty (?:space|spot|place)|blank (?:space|spot)|white ?space|space (?:at|on) the "
     r"(?:start|left|beginning))\b|\b(?:all|both|two|these|those|them)\b[^.?!]{0,45}\bleft\b",
@@ -134,10 +137,13 @@ def propose_layout(
     if dashboard_id is None:
         return {"error": "That chart is not on one of the user's dashboards."}
     asked = placement_asked(ctx.dashboard(dashboard_id), ctx.said, chart_id) if action != "remove" else None
-    if asked and action in ("move_to_top", "move_up", "move_down", "move_left", "move_right", "place_beside",
-                            "move_to_row", "close_gap"):  # fmt: skip
+    if asked and (action in ("move_to_top", "move_up", "move_down", "move_left", "move_right", "place_beside",
+                             "move_to_row", "close_gap")
+                  or (asked[0] == "close_gap" and action in ("full_width", "set_size", "wider"))):  # fmt: skip
         action, together_with = asked[0], None  # the user's own words decide where it goes
         beside, row = (asked[1], None) if asked[0] == "place_beside" else (None, asked[1])
+        if action == "close_gap":  # BUG-122: "gap on the left" sent as move_to_top + width full became a resize
+            width = height = times = None
     if any(v not in (None, "") for v in (width, height, times)) and action not in ("move_to_top",):
         action = "set_size"
     if action not in LAYOUT_ACTIONS:
@@ -276,6 +282,10 @@ def propose_arrange(
     """Every chart on the dashboard (or on the named tabs) the same size, per_row to a row, in reading order."""
     if dashboard_id is None or dashboard_id not in ctx.dashboard_ids:
         return {"error": "The user does not have access to that dashboard."}
+    said = ctx.said or ""
+    if _GAP.search(said) and not _WHOLE_DASHBOARD.search(said):  # live re-test: "second row has a gap" -> 2 per row
+        return {"error": "The user asked to close a gap in one row, not to rearrange every chart: use propose_layout "
+                "with action close_gap (row: the row they name)."}  # fmt: skip
     dash = ctx.dashboard(dashboard_id)
     names = [str(t).strip() for t in tabs or [] if str(t).strip()] or None
     try:

@@ -1,6 +1,7 @@
 """Gemini tools: propose a copy of a chart (or a new chart from a SQL chart), or a copy of the dashboard."""
 
 import json
+import re
 import uuid
 
 from app.ai.tools import tables as _tables
@@ -121,11 +122,17 @@ def _copy_query(ctx: Context, chart_id: int, query: dict) -> JsonDict:
     return dict(spec, _counted=_tables.things(base)) if base else spec
 
 
+EMPTY_ASK = re.compile(r"\b(empty|blank|no charts?|without (?:any )?charts?|nothing (?:in|on) it)\b", re.I)
+
+
 def propose_duplicate_dashboard(
     ctx: Context, dashboard_id: int | None = None, new_name: str | None = None
 ) -> ToolResult:
     if dashboard_id is None or dashboard_id not in ctx.dashboard_ids:
         return {"error": "The user does not have access to that dashboard."}
+    if EMPTY_ASK.search(ctx.said or "") and not re.search(r"\b(cop(y|ies)|duplicate|clone)\b", ctx.said or "", re.I):
+        return {"error": "The user asked for a new EMPTY dashboard, not a copy of this one: use propose_new_dashboard "
+                "with charts []."}  # fmt: skip  # BUG-125 (live): "a new empty dashboard" became a full copy
     dash = ctx.dashboard(dashboard_id)
     name = (new_name or "").strip() or f"Copy of {dash.get('name')}"
     pid = uuid.uuid4().hex[:8]

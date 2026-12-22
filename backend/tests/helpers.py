@@ -17,8 +17,20 @@ def expect(status, fn, *args, **kwargs):
 class FakeModel:
     """A scripted stand-in for Gemini: plays its turns in order and records what it was sent."""
 
-    def __init__(self, script):
+    def __init__(self, script, judge=None):
         self.script, self.system, self.history, self.declarations, self.results = list(script), None, None, None, []
+        self.judged = list(judge or [])  # the judge's answers, in order (app/ai/judge.py); none: no judge
+        self.judge_asked = []
+
+    def make_judge(self):
+        if not self.judged:
+            return None
+
+        def judge(question):
+            self.judge_asked.append(question)
+            return self.judged.pop(0) if self.judged else None
+
+        return judge
 
     def start(self, system, history, declarations=None):
         self.system, self.history, self.declarations = system, history, declarations

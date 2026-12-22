@@ -11,13 +11,14 @@ Which model (Gemini, Claude, OpenAI ...) is set in .env; talking to it is in llm
 no provider and is tested with a fake model.
 """
 
+import contextvars
 import inspect
 import logging
 import re
 import threading
 from dataclasses import dataclass, field
 from functools import partial
-from typing import Any, Protocol
+from typing import Any, Callable, Protocol, cast
 
 from app.ai import contexts, intent, judge, llm, numbers, plain, tools
 from app.ai.intent import wants
@@ -25,7 +26,7 @@ from app.ai.llm import LLMModel, ModelBusy, ModelQuota, ModelTimeout, ModelUnava
 from app.ai.plain import FOR_THE_MODEL
 from app.ai.tools import data as data_tools
 from app.ai.tools import tables
-from app.ai.tools.context import agrees, asks_bar_stack, mentioned, words
+from app.ai.tools.context import agrees, agrees_now, asks_bar_stack, mentioned, words
 from app.core import pricing, tracing
 from app.core.types import JsonDict
 from app.integrations import metabase as m
@@ -697,6 +698,14 @@ def _list_titles(text: str) -> list[str]:
     return out
 
 
+def takes_offer(ctx: Any) -> bool:
+    """The message takes up what the assistant offered or planned (a yes, or picks from it), as the AI reads it; "ok
+    thanks" takes nothing. Asked only when there is an offer to take (the read is waited for then)."""
+    return wants(ctx, "agrees", lambda: True) and (
+        wants(ctx, "change", lambda: True) or wants(ctx, "build", lambda: True)
+    )
+
+
 def plan_items(last_reply: str, said: str, names: list[str] | None = None) -> list[str]:
     """Titles of the plan (or the offered charts) the user is agreeing to now; [] when they are not saying yes to
     one. Only the ones they picked, when they pick ("yes, 1 and 3"). A list of the dashboard's own charts (names)
@@ -1153,30 +1162,48 @@ _ADD_IT = re.compile(
 )
 
 
+def _names_one(said: str, charts: list[JsonDict]) -> bool:
+    """The message names a chart of the dashboard: it says what it means."""
+    return any(str(c.get("name", "")).lower() in (said or "").lower() for c in charts if c.get("name"))
+
+
 def context_reply(said: str, last_reply: str, history: list[JsonDict], pending: list[JsonDict],
-                  charts: list[JsonDict]) -> str | None:  # fmt: skip
+                  charts: list[JsonDict], ctx: Any = None) -> str | None:  # fmt: skip
     """Messages that only make sense against what happened, answered from it (no model call):
     - "undo what you just did" with nothing approved (BUG-109: pointed to Undo in History),
     - a bare "yes" when nothing waits for one (BUG-107: the rejected preview was proposed again),
     - "no not that one, the other one" with nothing to choose from (BUG-108: every chart was laid out again)."""
     approved = [p for p in history if p.get("status") == "applied"]
     newest = max(history, key=lambda p: p.get("created_at") or 0, default={})
-    if _UNDO.search(said or "") and not pending and newest.get("status") != "applied":
+    if (not pending and newest.get("status") != "applied" and wants(ctx, "undo", lambda: bool(_UNDO.search(said or "")))
+            and not wants(ctx, "other_one", lambda: False)):  # fmt: skip
         if not approved:
             return ("Nothing has been approved yet, so there is nothing to undo: a preview you reject never changes "
                     "the dashboard. Tell me what you would like to change.")  # fmt: skip
         return ("Your last preview was not approved, so it never changed the dashboard and there is nothing to undo "
                 "from it. To take back an earlier approved change, use Undo on it in History.")  # fmt: skip
     closed = newest.get("status") in ("rejected", "superseded", "expired", "stale")
-    if _BARE_YES.match(said or "") and _APP_PREVIEW.match(last_reply or "") and not pending and closed:
+    if (_APP_PREVIEW.match(last_reply or "") and not pending and closed
+            and wants(ctx, "agrees", lambda: bool(_BARE_YES.match(said or ""))) and not _names_one(said, charts)):  # fmt: skip
         how = "was rejected" if newest.get("status") == "rejected" else "is no longer open"
         return (f"That preview {how}, so nothing is waiting for a yes. Tell me what you would like to change, or ask "
                 "for it again.")  # fmt: skip
-    if _ADD_IT.match(said or "") and "?" not in (last_reply or "") and not pending:
+
+    def add_it() -> bool:
+        return bool(_ADD_IT.match(said or ""))
+
+    if ("?" not in (last_reply or "") and not pending and not _APP_PREVIEW.match(last_reply or "")
+            and wants(ctx, "agrees", add_it) and wants(ctx, "change", add_it)  # "ok thanks" asks for nothing
+            and not _names_one(said, charts)):  # fmt: skip
         # live: "yes add it" after an answer that offered nothing: older offers were looked up and built again
         return "Which chart would you like me to add? Tell me what it should show."
-    bare_other = _OTHER_ONE.search(said or "") and not _SAYS_WHAT.search(said or "") and len((said or "").split()) <= 8
-    if bare_other and not _HAS_CHOICES.search(last_reply or ""):
+
+    def bare_other() -> bool:
+        return (
+            bool(_OTHER_ONE.search(said or "")) and not _SAYS_WHAT.search(said or "") and len((said or "").split()) <= 8
+        )
+
+    if not _HAS_CHOICES.search(last_reply or "") and wants(ctx, "other_one", bare_other):
         named = [c for c in charts if str(c.get("name", "")).lower() in (said or "").lower()]
         if not named:
             return "Which one do you mean? Tell me the chart (or tab, or filter) by its name, and what to change."
@@ -1286,7 +1313,7 @@ def unasked_chart(ctx: Any, target: Any, said: str, charts: list[JsonDict]) -> s
     ):
         return None  # a word of its name, not in a question or a request for a new chart ("revenue only for 2017")
     last_reply, last_ask = getattr(ctx, "last_reply", "") or "", getattr(ctx, "last_ask", "") or ""
-    if (agrees(said) or "?" in last_reply) and (mentioned(name, last_reply) or mentioned(name, last_ask)):
+    if (agrees_now(ctx) or "?" in last_reply) and (mentioned(name, last_reply) or mentioned(name, last_ask)):
         return None  # "yes" to an offer naming this chart, or the answer to a question about it
     if re.search(r"\b(it|its|this|that|those|these|the chart)\b", said_l) and (
             mentioned(name, last_reply) or mentioned(name, last_ask)):  # fmt: skip
@@ -1315,7 +1342,9 @@ def off_intent(ctx: Any, call: str, args: JsonDict, said: str, charts: list[Json
             "as 'by segment', propose_query adding only that group_by). If it cannot be done, say why; do NOT offer "
             "a different change in its place."
         )
-    if _NEW_DASHBOARD.search(said) and call not in ("propose_new_dashboard", "propose_duplicate_dashboard"):
+    if call not in ("propose_new_dashboard", "propose_duplicate_dashboard") and wants(
+        ctx, "new_dashboard", lambda: bool(_NEW_DASHBOARD.search(said))
+    ):
         return (  # live (BUG-18 re-test): a new SQL chart was put on the open dashboard instead
             "The user asked for a NEW dashboard; this changes the dashboard that is open. Build the new dashboard "
             "with propose_new_dashboard from the charts that can be built without SQL, and say in business words which "
@@ -1491,6 +1520,33 @@ class Agent:
         self.model = model
         self.context_version = context_version  # None: CONTEXT_VERSION from .env
 
+    @staticmethod
+    def _first(ctx: Any, call: Callable[[], Turn]) -> Callable[[], Turn]:
+        """The first model call. While the message's intent is read (intent.py) it starts at once beside it, so the
+        checks that wait for that read ("undo", a bare "yes") add no wait; its answer is dropped when one of them
+        answers the message itself."""
+        if getattr(ctx, "intent", None) is None:
+            return call
+        box: dict[str, Any] = {}
+        run = contextvars.copy_context().run  # the call's trace stays under this turn
+
+        def go() -> None:
+            try:
+                box["turn"] = run(call)
+            except Exception as e:  # raised where the answer is needed
+                box["error"] = e
+
+        thread = threading.Thread(target=go, daemon=True, name="first-call")
+        thread.start()
+
+        def result() -> Turn:
+            thread.join()
+            if "error" in box:
+                raise box["error"]
+            return cast(Turn, box["turn"])
+
+        return result
+
     def handle(
         self, service: Service, user_id: int, dashboard_id: int, message: str, spent: JsonDict | None = None
     ) -> JsonDict:
@@ -1543,27 +1599,29 @@ class Agent:
 
         model_name = getattr(self.model, "model", None)
 
+        lock = threading.Lock()  # calls may run side by side (the message's intent is read beside the first call)
+
         def ask(call: Any, sent: Any) -> Turn:
             """One Gemini call, traced: what it was sent, what it answered, its tokens and cost."""
             with tracing.span("gemini", tracing.LLM, {"input.value": sent, "input.mime_type": "application/json"}) as s:
                 turn = call()
                 u = turn.usage or {}
                 cost = pricing.cost_usd(model_name, u.get("input"), u.get("output"), u.get("cached"))
-                if cost is not None:  # added up per call, at the price of the model that made it
-                    usage["cost_usd"] = usage.get("cost_usd", 0.0) + cost
+                with lock:
+                    if cost is not None:  # added up per call, at the price of the model that made it
+                        usage["cost_usd"] = usage.get("cost_usd", 0.0) + cost
+                    counted(turn)
                 tracing.attrs(s, tracing.llm_values(model_name, u, cost))
                 tracing.attrs(
                     s,
                     {"output.value": {"text": turn.text, "calls": turn.calls}, "output.mime_type": "application/json"},
                 )
-            return counted(turn)
+            return turn
 
         session = self.model.start(built.system, built.history, built.declarations)
         traced = tracing.enabled()  # the whole context is only put together for the trace when someone reads it
         steps: list[JsonDict] = []  # every tool call, for evals and traces
         if isinstance(self.model, LLMModel):  # questions of meaning go to the AI, never to word lists (judge.py)
-
-            lock = threading.Lock()  # the message's intent is read in the background (intent.py)
 
             def judged(u: JsonDict) -> None:
                 with lock:
@@ -1576,11 +1634,14 @@ class Agent:
             ctx.intent = intent.read(ctx.judge, message, ctx.last_reply)  # beside the first call: little extra wait
         elif hasattr(self.model, "make_judge"):  # a scripted stand-in (tests, eval replays) gives its own answers
             ctx.judge = self.model.make_judge()
-            if hasattr(self.model, "make_intent"):
-                ctx.intent = intent.Intent(answer=self.model.make_intent())
+            read = getattr(self.model, "make_intent", lambda: None)()
+            if read is not None:
+                ctx.intent = intent.Intent(answer=read)
         names = [contexts.clean(c["name"]) for c in charts]
         chart_names = " ".join(names)  # figures in chart titles ("Top 10 ...") may be named
         plan = plan_items(ctx.last_reply, message, names)  # the plan the user just said yes to (else [])
+        if plan and not takes_offer(ctx):  # live: "ok thanks" after an offer built the offered chart
+            plan = []
         listed = [] if plan else listed_items(message)  # charts the request itself lists (BUG-18)
         if not listed and not plan and agrees(message):  # a "yes" agrees to the charts the user listed just before
             earlier = [t for role, t in reversed(built.history[:-1]) if role == "user"][:2]
@@ -1693,14 +1754,16 @@ class Agent:
             prepared.clear()  # not all of them went through: the model builds them, told why
         last_change = max(service.store.history(user_id, dashboard_id, 20), key=lambda p: p.get("created_at") or 0,
                           default=None)  # fmt: skip
-        if last_change and asks_redo(message):  # "the same as last time": the last change's words count as said
+        first = self._first(ctx, lambda: ask(session.first, {"system": built.system, "history": built.history}
+                                             if traced else None))  # fmt: skip
+        if last_change and wants(ctx, "redo", lambda: asks_redo(message)):  # the last change's words count as said
             ctx.said = f"{message} ({public(last_change)['summary']})"
         settled = context_reply(message, ctx.last_reply, service.store.history(user_id, dashboard_id, 20),
-                                service.store.pending_for(user_id, dashboard_id), charts)  # fmt: skip
+                                service.store.pending_for(user_id, dashboard_id), charts, ctx)  # fmt: skip
         if settled:  # BUG-107 to 109 (live): answered from what happened, never a guess at a change
             steps.append({"tool": "answered_from_history", "args": {}, "error": None})
             return done(reply=settled, proposal=None)
-        turn = ask(session.first, {"system": built.system, "history": built.history} if traced else None)
+        turn = first()
 
         for step in range(MAX_STEPS):
             if (not turn.calls and not prepared and not data_asked and step < MAX_STEPS - 1 and hasattr(session, "say")

@@ -87,6 +87,14 @@ def agrees(said: str) -> bool:
     return bool(_AGREES.search(said or ""))
 
 
+def agrees_now(ctx: Any) -> bool:
+    """The user's message only says yes to what the assistant last offered: the AI's reading (intent.py), else the
+    older check."""
+    from app.ai.intent import wants
+
+    return wants(ctx, "agrees", lambda: agrees(getattr(ctx, "said", "")))
+
+
 # names put on the dashboard (tabs, filters) come from the user. These words leave the naming to the assistant ...
 _LEAVES_NAMING = re.compile(
     r"\b(you (choose|pick|decide|name)|any names?|whatever( name)?|(name|call) (it|them) yourself|default names?|"

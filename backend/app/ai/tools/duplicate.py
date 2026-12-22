@@ -4,6 +4,7 @@ import json
 import re
 import uuid
 
+from app.ai.intent import wants
 from app.ai.tools import tables as _tables
 from app.ai.tools.context import Context
 from app.ai.tools.sql import QB_NEW_CHART, _sql_twin, engine_of, sql_rules
@@ -130,7 +131,11 @@ def propose_duplicate_dashboard(
 ) -> ToolResult:
     if dashboard_id is None or dashboard_id not in ctx.dashboard_ids:
         return {"error": "The user does not have access to that dashboard."}
-    if EMPTY_ASK.search(ctx.said or "") and not re.search(r"\b(cop(y|ies)|duplicate|clone)\b", ctx.said or "", re.I):
+    said = ctx.said or ""
+    empty = wants(ctx, "empty_dashboard", lambda: bool(EMPTY_ASK.search(said)))
+    if empty and not wants(
+        ctx, "copy_dashboard", lambda: bool(re.search(r"\b(cop(y|ies)|duplicate|clone)\b", said, re.I))
+    ):
         return {"error": "The user asked for a new EMPTY dashboard, not a copy of this one: use propose_new_dashboard "
                 "with charts []."}  # fmt: skip  # BUG-125 (live): "a new empty dashboard" became a full copy
     dash = ctx.dashboard(dashboard_id)

@@ -17,13 +17,26 @@ QUESTIONS: dict[str, str] = {
     "build": "they ask to add or build one or more particular new charts now (named by what each shows), not for "
     "ideas and not for a whole new dashboard",
     "ideas": "they only ask for ideas or suggestions of charts and ask for no change yet",
-    "change": "they ask for any change to the dashboard (a chart, filter, tab, layout, colour, title ...)",
+    "change": "they ask for any change to the dashboard (a chart, filter, tab, layout, colour, title ...), a yes to "
+    "an offered change included",
     "data_question": "they ask about figures or facts in the data (how much, how many, which is most ...) and ask "
     "for no change to the dashboard",
     "why": "they ask why, or complain about, what the assistant did, and ask for no new change",
     "redo": "they ask for the same change as last time again",
     "type_only": "they ask only to change the chart type (bar, line, pie ...) of a chart already on the dashboard, "
     "and nothing else",
+    "undo": "they ask to undo, revert or put back an earlier change (saying it picked the wrong one is not undo)",
+    "agrees": "they say yes to (or ask to go ahead with, add or build) what the assistant last offered or asked, "
+    "naming nothing new themselves (a thank-you or 'ok' that only closes the talk is not a yes)",
+    "other_one": 'they say the assistant picked the wrong thing ("the other one", "wrong one") without saying which '
+    "one they mean",
+    "new_dashboard": "they ask for a whole new, separate dashboard (not a tab on this one)",
+    "empty_dashboard": "they ask for a new dashboard with no charts in it",
+    "copy_dashboard": "they ask to copy or duplicate this dashboard",
+    "moves_charts": "they ask to move or group charts already on the dashboard (into a tab or another place)",
+    "one_chart_moved": "they ask to move exactly one chart",
+    "another_copy": "they ask for a chart like one already on the dashboard again (a second one, a copy, another "
+    "version)",
 }
 WAIT_SECONDS = 20.0  # the guards wait this long at most; then their older check decides
 

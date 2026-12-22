@@ -10,8 +10,9 @@ import re
 import uuid
 from typing import Any
 
+from app.ai.intent import wants
 from app.ai.tools import tables as _tables
-from app.ai.tools.context import Context, agrees, ask_for_names, mentioned, named_by_user
+from app.ai.tools.context import Context, agrees_now, ask_for_names, mentioned, named_by_user
 from app.ai.tools.duplicate import EMPTY_ASK
 from app.ai.tools.sql import engine_of
 from app.ai.tools.values import match_values
@@ -177,7 +178,7 @@ def list_table_sum(ctx: Context, dashboard_id: int, base: JsonDict, spec: JsonDi
     of its numbers under a sales word is the wrong measure. Order tables that point to customers are not caught."""
     # a chart the user asked for by its own name (or said yes to) is not a stand-in (live: "yes" to three suggested
     # charts; revenue was refused, then "Order Status Breakdown" was blocked as if it replaced revenue)
-    asked = f"{ctx.said} {ctx.last_reply if agrees(ctx.said) else ''}"
+    asked = f"{ctx.said} {ctx.last_reply if agrees_now(ctx) else ''}"
     if ctx.refused_measure and not re.search(rf"\b{re.escape(ctx.refused_measure)}", title, re.I) and not (
             title and mentioned(title, asked)):  # fmt: skip
         return (  # live re-test: "revenue" refused, then "Quantity sold" proposed under the user's request
@@ -781,7 +782,7 @@ _MOVE_WORDS = re.compile(r"\b(move|moving|moved|shift|transfer|relocate|take .{0
 def _tab_intent(ctx: Context) -> str | None:
     """ "keep" (same charts there as well) or "move", from what the user said (a "yes" agrees to the last reply);
     None when it is not clear or outside a chat."""
-    reply = ctx.last_reply if agrees(ctx.said) else ""
+    reply = ctx.last_reply if agrees_now(ctx) else ""
     # in the assistant's own reply only clear words count: "also" / "too" are everywhere there (live: "You can also
     # tell me what to change" turned a yes to moving charts into "the SAME charts")
     keep = bool(_KEEP_WORDS.search(ctx.said) or _KEEP_CLEAR.search(reply))
@@ -900,22 +901,32 @@ _THE_CHART = re.compile(r"\b(?:the|this|that|a|one)\s+(?:[\w&'-]+\s+){0,5}(?:cha
 _SEVERAL = re.compile(r"\b(charts|graphs|all|every|both|these|those|them|everything|related)\b", re.I)
 
 
+def _new_dashboard_words(said: str) -> bool:
+    return bool(re.search(r"\bnew\b.{0,30}\bdashboards?\b", said, re.I)) and not re.search(r"\btabs?\b", said, re.I)
+
+
 def _unasked_moves(ctx: Context, dash: JsonDict, ids: list[int], new_tab: bool) -> str | None:
     """BUG-126 (live, 523): "add a new tab called Payments" moved 4 payment charts into it, and "move the payment
     mode chart to a payments tab" moved 4. Charts move only when the user asks, and "the ... chart" is one chart.
     A "yes" to a plan is that plan's own moves."""
     said = ctx.said or ""
     # live re-test: "create a new empty dashboard" became a new tab on this one
-    if new_tab and re.search(r"\bnew\b.{0,30}\bdashboards?\b", said, re.I) and not re.search(r"\btabs?\b", said, re.I):
+    if new_tab and wants(ctx, "new_dashboard", lambda: _new_dashboard_words(said)):
         return ("The user asked for a new DASHBOARD, not a tab on this one: use propose_new_dashboard (charts [] when "
                 "they asked for an empty one).")  # fmt: skip
-    if not ids or not said.strip() or agrees(said):
+    if not ids or not said.strip() or agrees_now(ctx):
         return None
+
     # this message only: an earlier "move the payment mode chart" in the chat is not this request (live re-test)
-    if new_tab and not _ASKS_MOVE.search(said) and not re.search(r"\btabs\b", said, re.I) and not two_tab_names(said):
+    def moves() -> bool:
+        return bool(_ASKS_MOVE.search(said) or re.search(r"\btabs\b", said, re.I) or two_tab_names(said))
+
+    if new_tab and not wants(ctx, "moves_charts", moves):
         return ("The user asked only for a new tab, not to move charts into it: add it empty (chart_ids []). You may "
                 "offer afterwards to move the charts that fit it.")  # fmt: skip
-    if len(ids) > 1 and _THE_CHART.search(said) and not _SEVERAL.search(said):
+    if len(ids) > 1 and wants(
+        ctx, "one_chart_moved", lambda: bool(_THE_CHART.search(said) and not _SEVERAL.search(said))
+    ):
         from app.ai.tools.layout import charts_named
 
         named = [f"{n} ({c})" for c, n in charts_named(dash, said) if c in ids]
@@ -1617,7 +1628,7 @@ def _chart_spec(ctx: Context, dashboard_id: int, item: Any, here: bool = True) -
     if bad:
         return f'"{title}": {bad}'
     # `here`: the chart goes on this dashboard (a new dashboard may well hold charts like this one's)
-    asked_another = _ANOTHER.search(f"{ctx.said} {item.get('explain') or ''}")
+    asked_another = wants(ctx, "another_copy", lambda: bool(_ANOTHER.search(f"{ctx.said} {item.get('explain') or ''}")))
     shown = _already_shown(ctx, dashboard_id, t, spec) if here and not asked_another else None
     if shown:
         return f'"{title}": {shown}'
@@ -1767,7 +1778,7 @@ def propose_new_dashboard(
     if not name:
         return {"error": "The new dashboard needs a name."}
     charts = charts or []
-    empty = bool(EMPTY_ASK.search(ctx.said or ""))  # BUG-125: "a new empty dashboard" got a chart
+    empty = wants(ctx, "empty_dashboard", lambda: bool(EMPTY_ASK.search(ctx.said or "")))  # BUG-125
     if empty and charts:
         return {"error": "The user asked for an EMPTY dashboard: call again with charts: [] (no charts). Charts can "
                          "be added afterwards when they ask."}  # fmt: skip
@@ -1801,7 +1812,7 @@ def propose_new_dashboard(
         label = (f.get("label") if isinstance(f, dict) else None) or col["name"].replace("_", " ").capitalize()
         # what the user asked in this request (and the plan a "yes" agreed to); not an earlier, finished request's
         # filters (live: three rejected filter previews became filters on the next new dashboard)
-        said = f"{ctx.said} {ctx.thread} {ctx.last_reply if agrees(ctx.said) else ''}"
+        said = f"{ctx.said} {ctx.thread} {ctx.last_reply if agrees_now(ctx) else ''}"
         if ctx.said and not (_FILTER_WORD.search(said) and (mentioned(col["name"], said) or mentioned(label, said))):
             return {"error": f'The user did not ask for a "{label}" filter (it is not in their request or the plan '
                              "they approved). Leave it out; offer it afterwards if it would help."}  # fmt: skip

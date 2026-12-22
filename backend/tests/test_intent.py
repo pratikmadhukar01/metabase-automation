@@ -6,6 +6,7 @@ import time
 from app.ai import agent as A
 from app.ai import intent
 from app.ai.agent import Turn
+from app.ai.tools import build
 from app.ai.tools.context import Context
 from tests.helpers import run_agent
 from tests.test_bundle import calls
@@ -87,3 +88,92 @@ def test_a_complaint_in_any_words_gets_an_answer_not_a_change(svc, store, mb, al
     res, model = run_agent(svc, store, alice, 4, [change, Turn(text="I changed its colour; Undo in History.")],
                            "who told you to touch my pie??", intent=said(why=True))  # fmt: skip
     assert "asking WHY" in model.results[0][0]["response"]["error"] and res["proposal"] is None
+
+
+# ---------------------------------------------------------------- step 2: undo, yes, the other one, dashboards, moves
+PREVIEW = "I've prepared a preview. {}. Compare Before and After, then Approve or Reject."
+
+
+def reading(said: str, **yes) -> Context:
+    ctx = Context(1, [4])
+    ctx.said = said
+    ctx.intent = intent.Intent(answer=dict(NO_CHANGE, **yes))
+    return ctx
+
+
+def test_undo_in_any_words_is_answered_from_what_happened(svc, store, mb, alice):
+    """ "take that back pls" has no word the old rule knew. The first call ran beside the reading and is dropped."""
+    res, _ = run_agent(svc, store, alice, 4, [Turn(text="unused")], "take that back pls", intent=said(undo=True))
+    assert res["reply"].startswith("Nothing has been approved yet") and "answered_from_history" in str(res["steps"])
+    assert not A.context_reply("take that back pls", "", [], [], [])  # the old rule did not see it
+
+
+def test_a_yes_in_any_words_after_a_rejected_preview(svc, store, mb, alice):
+    p = svc.propose(alice, 4, 41, "display", "bar", "make it a bar")
+    store.add_message(alice, 4, "user", "make it a bar")
+    store.add_message(alice, 4, "assistant", PREVIEW.format("Revenue: chart type line -> bar"))
+    svc.reject(alice, p["id"])
+    res, _ = run_agent(svc, store, alice, 4, [Turn(text="unused")], "go on then", intent=said(agrees=True))
+    assert res["reply"].startswith("That preview was rejected") and res["proposal"] is None
+
+
+def test_ok_thanks_after_an_answer_asks_for_nothing(svc, store, mb, alice):
+    """A yes that asks for no change ("ok thanks") is never met with "which chart would you like me to add?"."""
+    store.add_message(alice, 4, "user", "how much did Pune make?")
+    store.add_message(alice, 4, "assistant", "Pune made ₹9.5L.")
+    res, _ = run_agent(svc, store, alice, 4, [Turn(text="You're welcome!")], "ok thanks", intent=said(agrees=True))
+    assert res["reply"] == "You're welcome!"
+    store.add_message(alice, 4, "assistant", "Pune made ₹9.5L.")
+    res, _ = run_agent(svc, store, alice, 4, [Turn(text="unused")], "sure, stick it on",
+                       intent=said(agrees=True, change=True))  # fmt: skip
+    assert res["reply"].startswith("Which chart would you like me to add?")
+
+
+def test_the_other_one_in_any_words(svc, store, mb, alice):
+    res, _ = run_agent(svc, store, alice, 4, [Turn(text="unused")], "wrong one mate", intent=said(other_one=True))
+    assert res["reply"].startswith("Which one do you mean?")
+
+
+def test_a_new_dashboard_in_any_words_is_never_built_on_this_one(svc, store, mb, alice):
+    new = calls(("propose_new_chart", {"title": "Revenue", "display": "scalar", "table": "orders",
+                                       "query": {"metric": "sum", "column": "amount"}}))  # fmt: skip
+    res, model = run_agent(svc, store, alice, 4, [new, Turn(text="Which charts should it have?")],
+                           "spin up a fresh board for payments", intent=said(new_dashboard=True, change=True))  # fmt: skip
+    assert "NEW dashboard" in model.results[0][0]["response"]["error"] and not mb.created
+
+
+def test_an_empty_dashboard_in_any_words(mb):
+    ctx = reading("a fresh board, nothing on it yet", new_dashboard=True, empty_dashboard=True)
+    chart = {"title": "Total Orders", "display": "scalar", "table": "orders", "query": {"metric": "count"}}
+    assert "EMPTY dashboard" in build.propose_new_dashboard(ctx, 4, "Fresh", [chart])["error"]
+    assert build.propose_new_dashboard(ctx, 4, "Fresh", [])["status"] == "proposal_saved"
+
+
+def test_moves_are_the_readings_not_the_words(mb):
+    """ "a Payments tab with the payment stuff in it" moves charts though no move word is there; "the revenue one
+    goes to Payments" moves one chart."""
+    ctx = reading("a Payments tab, nothing in it", change=True)
+    assert "only for a new tab" in build.propose_add_tab(ctx, 4, "Payments", [41, 42])["error"]
+    ctx = reading("a Payments tab with the payment stuff in it", change=True, moves_charts=True)
+    assert build.propose_add_tab(ctx, 4, "Payments", [41, 42])["status"] == "proposal_saved"
+    ctx = reading("revenue one goes to a new Payments tab", change=True, moves_charts=True, one_chart_moved=True)
+    assert "ONE chart" in build.propose_add_tab(ctx, 4, "Payments", [41, 42])["error"]
+
+
+def test_ok_thanks_after_an_offer_builds_nothing(svc, store, mb, alice):
+    """Live: "ok thanks" after "Would you like me to add it?" built the offered chart: "ok" was a yes by keyword."""
+    look = Turn(calls=[{"name": "ask_data", "args": {"table": "orders", "title": "Revenue in Pune", "query": PUNE}}])
+    res, _ = run_agent(svc, store, alice, 4, [look, Turn(text="Pune brought in ₹9.5L.")], "how much did Pune make?")
+    store.add_message(alice, 4, "assistant", res["reply"])
+    assert svc.offered_specs(alice, 4)
+    res, _ = run_agent(svc, store, alice, 4, [Turn(text="You're welcome!")], "ok thanks", intent=said())
+    assert res["proposal"] is None and res["reply"] == "You're welcome!"
+    res, _ = run_agent(svc, store, alice, 4, [Turn(text="unused")], "ok go on", intent=said(agrees=True, change=True))
+    assert res["proposal"] and res["proposal"]["kind"] == "new_chart"
+
+
+def test_the_wrong_one_is_never_taken_for_undo(svc, store, mb, alice):
+    """Live: "wrong one mate" was read as undo too and got "nothing to undo"; picking the wrong one is asked about."""
+    res, _ = run_agent(svc, store, alice, 4, [Turn(text="unused")], "wrong one mate",
+                       intent=said(undo=True, other_one=True))  # fmt: skip
+    assert res["reply"].startswith("Which one do you mean?")

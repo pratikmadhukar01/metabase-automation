@@ -1557,16 +1557,32 @@ def offer_charts(ctx: Context, dashboard_id: int | None = None, charts: list[Any
         spec = _chart_spec(ctx, dashboard_id, item)
         if isinstance(spec, str):
             cannot.append({"title": title, "why": spec})
+            continue
+        shows = plain_words(spec["words"], spec.get("table"))
+        data = _offer_data(spec)
+        twin = next((o for o in ctx.offered if o["title"].lower() != title.lower() and o.get("data") == data), None)
+        if twin:  # BUG-129 (live, 523): two offers showed "Number of customers by Customer City"
+            cannot.append({"title": title, "why": f'it shows the same data as "{twin["title"]}" ({shows}); offer a '
+                           "chart that shows something different, or drop it"})  # fmt: skip
         elif all(o["title"].lower() != title.lower() for o in ctx.offered):
             ctx.offered.append(
                 {
                     "title": title,
                     "display": display,
-                    "explain": plain_words(spec["words"], spec.get("table")),
+                    "explain": shows,
+                    "data": data,
                     "spec": {k: item[k] for k in ("title", "display", "table", "query") if k in item},
                 }
             )
             can.append(title)
+    for title, why in _misnamed(ctx, can):  # BUG-129: "Orders by Customer City" counted customers
+        can.remove(title)
+        ctx.offered[:] = [o for o in ctx.offered if o["title"] != title]
+        cannot.append({"title": title, "why": why})
+    asked = _asked_count(ctx)
+    short = (f" The user asked for {asked} charts and {len(ctx.offered)} can be offered: offer {asked - len(ctx.offered)} "
+             "more now, each showing different data from these (another measure, split or table). If the data "
+             "cannot show more, say so in one sentence.") if asked and len(ctx.offered) < asked else ""  # fmt: skip
     return {
         "can_build": can,
         "cannot_build": cannot,
@@ -1578,8 +1594,54 @@ def offer_charts(ctx: Context, dashboard_id: int | None = None, charts: list[Any
             "cannot show."
             if cannot
             else ""
-        ),
+        )
+        + short,
     }
+
+
+def _offer_data(spec: JsonDict) -> str:
+    """What an offered chart shows, however many rows it keeps: "top 10 cities" and "top 5 cities" are one idea
+    (live, BUG-129 re-test), the lowest ones another."""
+    from app.ai.tools.data import _shape
+
+    query = spec["query"]
+    lowest = bool(query.get("limit")) and (query.get("sort") or {}).get("direction") == "asc"
+    return f"{spec['table_id']}|{'lowest' if lowest else ''}|{_shape(query)}"
+
+
+def _misnamed(ctx: Context, titles: list[str]) -> list[tuple[str, str]]:
+    """[(title, why)] for offered charts whose title says something their data does not show, as the AI reads them
+    (one question for the whole offer). No judge: none."""
+    from app.ai import judge
+
+    items = [o for o in ctx.offered if o["title"] in titles]
+    if not items:
+        return []
+    listed = "\n".join(f'{i}. "{o["title"]}": shows {o["explain"]}' for i, o in enumerate(items, 1))
+    verdict = judge.ask(ctx, (
+        f"Charts about to be offered to a business user, each with what its data really shows:\n{listed}\nWhich titles "
+        "say something the data does not show (another measure, count or split)? Answer {\"misnamed\": [<numbers>]} "
+        "([] when every title fits)."
+    ))  # fmt: skip
+    got = (verdict or {}).get("misnamed")
+    numbers = [n for n in got if isinstance(n, int) and 1 <= n <= len(items)] if isinstance(got, list) else []
+    return [(items[n - 1]["title"], f'its title does not say what it shows ({items[n - 1]["explain"]}): give it a '
+             "title that does, or drop it") for n in dict.fromkeys(numbers)]  # fmt: skip
+
+
+def _asked_count(ctx: Context) -> int | None:
+    """How many charts the user asked for ("suggest 3 charts"), as the AI reads it, once per message; None when they
+    named no number (BUG-131: 3 asked, 2 offered without a word)."""
+    from app.ai import judge
+
+    if ctx.asked_count is None:
+        verdict = judge.ask(ctx, (
+            f'The user wrote: "{ctx.said}". How many charts do they ask for? Answer {{"count": <number>}} or '
+            '{"count": null} when they name no number.'
+        ))  # fmt: skip
+        n = (verdict or {}).get("count")
+        ctx.asked_count = n if isinstance(n, int) and 1 <= n <= 12 else 0
+    return ctx.asked_count or None
 
 
 _ANOTHER = re.compile(r"\b(another|second|copy|duplicate|again|separate|extra|one more|also as|version)\b", re.I)

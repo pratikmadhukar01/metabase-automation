@@ -711,12 +711,18 @@ def may_take_offer(ctx: Any) -> bool:
     return any(wants(ctx, k, lambda: False) for k in ("agrees", "change", "build"))
 
 
-def picked_by_ai(ctx: Any, offered: list[str], said: str) -> list[str] | None:
+def picked_by_ai(ctx: Any, offered: list[str], said: str, names: list[str] | None = None) -> list[str] | None:
     """The offered charts the user takes ("yes, 1 and 3", "the payment one", "all but the last"), as the AI reads
-    their words; None when there is no reading. Only numbers of the list are kept."""
+    their words; None when there is no reading. Only numbers of the list are kept. `names`: the dashboard's own
+    charts (live: "make Payment Modes Share a bar chart" after an offer built the offered "Payment Value by Type",
+    as the question did not say that chart is already there)."""
+    own = "; ".join(n for n in names or [] if n)
+    there = f"Charts already on the dashboard (none of them is on the list above): {own}.\n" if own else ""
     listed = "\n".join(f"{i}. {t}" for i, t in enumerate(offered, 1))
     verdict = judge.ask(ctx, (
-        f'The assistant offered these charts:\n{listed}\nThe user answered: "{said}". Which do they want built? '
+        f'The assistant offered these new charts:\n{listed}\n{there}The user now writes: "{said}". Which of the '
+        "offered charts do they ask to add? A request about a chart already on the dashboard (its type, colour, place, "
+        "name ...) or for something not on the list picks none. "
         'Answer {"picked": [<numbers from the list>]} (every number when they take them all without choosing; [] '
         "when they take none, e.g. a thank-you or another request)."
     ))  # fmt: skip
@@ -1205,6 +1211,17 @@ def context_reply(said: str, last_reply: str, history: list[JsonDict], pending: 
                     "the dashboard. Tell me what you would like to change.")  # fmt: skip
         return ("Your last preview was not approved, so it never changed the dashboard and there is nothing to undo "
                 "from it. To take back an earlier approved change, use Undo on it in History.")  # fmt: skip
+    not_approved = newest.get("status") in ("rejected", "superseded", "expired", "stale")
+    if not pending and not_approved and wants(ctx, "why", lambda: asks_why(said or "")):
+        # BUG-130 (live, 523): "who told you to change my pie??" after rejected previews got "I mixed up which chart".
+        # Said only from the record: with no preview on record the model answers (it may have been changed elsewhere)
+        head = f"Your last preview ({public(newest)['summary'].rstrip('. ')}) was not approved, so it changed nothing."
+        if not approved:
+            return (f"{head} No change from this chat has been approved; History lists every approved change, with "
+                    "Undo for each.")  # fmt: skip
+        last = max(approved, key=lambda p: p.get("created_at") or 0)
+        return (f"{head} The last change you approved was: {public(last)['summary'].rstrip('. ')}. To take it back, "
+                "use Undo on it in History.")  # fmt: skip
     closed = newest.get("status") in ("rejected", "superseded", "expired", "stale")
     if (_APP_PREVIEW.match(last_reply or "") and not pending and closed
             and wants(ctx, "agrees", lambda: bool(_BARE_YES.match(said or ""))) and not _names_one(said, charts)):  # fmt: skip
@@ -1665,7 +1682,7 @@ class Agent:
         plan = plan_items(ctx.last_reply, message, names)  # the plan the user just said yes to (else [])
         on_offer = [] if (ctx.last_reply or "").startswith(PLAN_START) else offered_items(ctx.last_reply, names)
         if on_offer and ctx.intent is not None:  # which offered charts they take, as the AI reads it (none: none)
-            chosen = picked_by_ai(ctx, on_offer, message) if may_take_offer(ctx) else []  # "ok thanks": none
+            chosen = picked_by_ai(ctx, on_offer, message, names) if may_take_offer(ctx) else []  # "ok thanks": none
             plan = plan if chosen is None else chosen  # no reading: the older pick
         elif plan and not takes_offer(ctx):  # live: "ok thanks" after an offer built the offered chart
             plan = []
@@ -1878,6 +1895,9 @@ class Agent:
                 text = with_source(text, ctx)  # an answer from data says where it came from, above any offer
                 if ctx.offered:  # the app lists only the suggested charts that can really be built, and keeps the
                     text = with_offer(text, ctx.offered, steps, names)  # rest of the answer (never a lost tab plan)
+                    if ctx.asked_count and len(ctx.offered) < ctx.asked_count:  # BUG-131: 3 asked, 2 offered, no word
+                        text = (f"You asked for {ctx.asked_count}; I found {len(ctx.offered)} that each show something different."
+                                f"\n\n{text}")  # fmt: skip
                     service.remember_offer(user_id, dashboard_id, ctx.offered)  # a yes builds exactly these
                 reply = (honest_reply(text, steps, message) or stopped_reason(steps)
                          or "Sorry, I did not catch that. Could you say it another way?")  # fmt: skip

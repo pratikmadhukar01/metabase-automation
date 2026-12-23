@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Any, Callable, Protocol, cast
 
-from app.ai import contexts, intent, judge, llm, numbers, plain, tools
+from app.ai import contexts, intent, judge, llm, numbers, plain, replies, tools
 from app.ai.intent import wants
 from app.ai.llm import LLMModel, ModelBusy, ModelQuota, ModelTimeout, ModelUnavailable, classify  # noqa: F401
 from app.ai.plain import FOR_THE_MODEL
@@ -106,10 +106,11 @@ _ASKS_TO_BUILD = re.compile(
 )
 
 
-def refuses_for_a_rejection(said: str, text: str, ctx: Any = None) -> bool:
+def refuses_for_a_rejection(said: str, text: str, ctx: Any = None, read: replies.Read | None = None) -> bool:
     """The user asked for a change in so many words and the reply turns it down because an earlier preview of it
     was rejected (only suggesting it again unasked is wrong)."""
-    if not _CITES_REJECTION.search(text or ""):
+    read = read or replies.Read(None, said, text)
+    if not read.says("cites_rejection", lambda: bool(_CITES_REJECTION.search(text or ""))):
         return False
     return wants(ctx, "change", lambda: bool(_ASKS_TO_BUILD.search(said or "")))
 
@@ -153,6 +154,11 @@ _CLAIMS_CHANGE = re.compile(
 )
 
 
+def claims_change(text: str) -> bool:
+    """The older check, used when the AI's reading of the reply is not there."""
+    return bool(_CLAIMS_CHANGE.search(text or ""))
+
+
 _SQL_WORDS = re.compile(
     r"\b(CASE\s+WHEN|SELECT\s+\S+.*?\bFROM|GROUP\s+BY|ORDER\s+BY|LEFT\s+JOIN|INNER\s+JOIN|DATEDIFF|DATE_PART|"
     r"COALESCE|EXTRACT\s*\(|INTERVAL\s+'|WHERE\s+\w+\s*[=<>])",
@@ -182,17 +188,28 @@ def technical(said: str) -> bool:
     return bool(_SQL_WORDS.search(said or "") or _TECH_WORDS.search(said or ""))
 
 
-def sql_jargon(reply: str, said: str) -> bool:
+def sql_jargon(reply: str, said: str, ctx: Any = None, read: replies.Read | None = None) -> bool:
     """The reply uses SQL or other technical words while the user did not (BUG-26: "CASE WHEN ..." to a director;
     "the query builder cannot ... shall I build a SQL chart?" to a business user)."""
     reply = re.sub(r'"[^"\n]{0,200}"', "", reply or "")  # a chart's own title, in quotes, is its name
-    return bool(_SQL_WORDS.search(reply) or _TECH_WORDS.search(reply)) and not technical(said)
+    read = read or replies.Read(None, said, reply)
+    return read.says("jargon", lambda: bool(_SQL_WORDS.search(reply) or _TECH_WORDS.search(reply))) and not wants(
+        ctx, "technical", lambda: technical(said)
+    )
 
 
-def no_false_yes(text: str) -> str:
+def no_false_yes(text: str, read: replies.Read | None = None) -> str:
     """BUG-26: "Yes, I can!" and then why it cannot: the opening yes goes, the honest rest stays."""
     head = _YES_FIRST.match(text or "")
-    if head and _CANNOT.search(text[head.end() :]) and not _CANNOT.search(head.group(0)):
+
+    def older() -> bool:
+        return bool(head and _CANNOT.search(text[head.end() :]) and not _CANNOT.search(head.group(0)))
+
+    if (read or replies.Read(None, "", text)).says("yes_then_no", older):
+        head = head or re.match(r"[^.!?\n]*[.!?]\s*", text or "")  # its first sentence, whatever the "yes" is called
+    else:
+        head = None
+    if head:
         rest = text[head.end() :].lstrip()
         return rest[:1].upper() + rest[1:] if rest else text
     return text
@@ -382,16 +399,26 @@ def with_chips_note(reply: str, said: str) -> str:
     return f"{reply.rstrip()}\n\n{CHIPS_NOTE}"
 
 
-def honest_reply(text: str, steps: list[JsonDict], said: str = "") -> str:
+def honest_reply(
+    text: str, steps: list[JsonDict], said: str = "", ctx: Any = None, read: replies.Read | None = None
+) -> str:
     """Output guardrail: nothing was prepared this turn, so a reply saying a preview is ready (or a change is done)
     is not true. Say so instead, with the real reason when one is known, so the user is never left looking for a
     preview that does not exist. A QUESTION keeps its answer: only the untrue sentences go (BUG-92: "why didn't you
     add it?" got "nothing was prepared ... say once more what to change")."""
-    if not _CLAIMS_CHANGE.search(text or ""):
+    read = read or replies.Read(None, said, text)
+
+    def claims(x: str) -> bool:
+        return read.is_one(x, "claims_change", lambda: bool(_CLAIMS_CHANGE.search(x) or _POINTS_TO_PREVIEW.search(x)))
+
+    if read.lines("claims_change") is None:
+        if not _CLAIMS_CHANGE.search(text or ""):
+            return text
+    elif not any(claims(x) for x in replies.sentences(text)):  # (what the app wrote itself is no claim)
         return text
-    if is_question(said):
+    if not wants(ctx, "change", lambda: not is_question(said)):
         parts = re.split(r"(?<=[.!?])\s+", (text or "").strip())
-        kept = " ".join(x for x in parts if x and not _CLAIMS_CHANGE.search(x) and not _POINTS_TO_PREVIEW.search(x))
+        kept = " ".join(x for x in parts if x and not claims(x))
         if len(re.sub(r"\W", "", kept)) >= 30:
             return kept.strip()
     return stopped_reply(steps)
@@ -441,9 +468,11 @@ _OFFERS_INSTEAD = re.compile(
 )
 
 
-def offers_instead(text: str) -> bool:
+def offers_instead(text: str, read: replies.Read | None = None) -> bool:
     """A reply that asks to build what was asked for, rather than building it."""
-    return bool(_OFFERS_INSTEAD.search(text or ""))
+    return (read or replies.Read(None, "", text)).says(
+        "offers_instead", lambda: bool(_OFFERS_INSTEAD.search(text or ""))
+    )
 
 
 _DIRECT_ASK = re.compile(
@@ -1141,7 +1170,7 @@ def unread_in_reply(said: str, text: str, ctx: Any, names: str = "") -> list[str
     return numbers.unread_figures(text, ctx.figures, said, names) if ctx.figures else []
 
 
-def needs_data(said: str, text: str, ctx: Any, before: str = "") -> bool:
+def needs_data(said: str, text: str, ctx: Any, before: str = "", read: replies.Read | None = None) -> bool:
     """A data question answered without reading the data: a result named, an amount ("₹0", "32%") that is not in
     the conversation (live: "Mumbai made ₹0 last week" with nothing read), or "I can't see the numbers"."""
     if ctx.figures:
@@ -1149,7 +1178,11 @@ def needs_data(said: str, text: str, ctx: Any, before: str = "") -> bool:
     if numbers.unread_amounts(text, said, before):  # live re-test: "whats revenue in bangalore" -> a made-up ₹85.6L
         return True  # an amount nothing read is never said, whatever the question's wording
     asked = wants(ctx, "data_question", lambda: bool(_DATA_QUESTION.search(said or "")))
-    return asked and bool(_NAMES_A_RESULT.search(text or "") or _CANT_SEE.search(text or ""))
+    read = read or replies.Read(None, said, text)
+    return asked and (
+        read.has("names_result", lambda: bool(_NAMES_A_RESULT.search(text or "")))
+        or read.has("cannot_look", lambda: bool(_CANT_SEE.search(text or "")))
+    )
 
 
 def names_a_result(said: str, text: str) -> bool:
@@ -1157,13 +1190,19 @@ def names_a_result(said: str, text: str) -> bool:
     return bool(_DATA_QUESTION.search(said or "")) and bool(_NAMES_A_RESULT.search(text or ""))
 
 
-def without_results(text: str, bad: list[str] | None = None) -> str:
+def without_results(text: str, bad: list[str] | None = None, read: replies.Read | None = None) -> str:
     """The reply without its sentences that name a result it did not read (or the given figures); the fixed reply
     when nothing is left."""
     parts = re.split(r"(?<=[.!?])\s+", (text or "").strip())
 
+    read = read or replies.Read(None, "", text)
+
     def wrong(x: str) -> bool:
-        return any(b in x for b in bad) if bad else bool(_NAMES_A_RESULT.search(x) or _CANT_SEE.search(x))
+        if bad:
+            return any(b in x for b in bad)
+        return read.is_one(x, "names_result", lambda: bool(_NAMES_A_RESULT.search(x))) or read.is_one(
+            x, "cannot_look", lambda: bool(_CANT_SEE.search(x))
+        )
 
     kept = " ".join(x for x in parts if x and not wrong(x)).strip()
     return kept if len(re.sub(r"\W", "", kept)) >= (10 if bad else 30) else NO_NUMBERS_REPLY
@@ -1302,11 +1341,13 @@ def redo_mismatch(made: JsonDict, last: JsonDict | None) -> str | None:
     )
 
 
-def says_no_data(text: str) -> bool:
+def says_no_data(text: str, read: replies.Read | None = None) -> bool:
     """The reply says some data is not there ("there is no cost column", "I can't see the delivery dates"): the app
     then has it checked against every table (check_data) before the user hears it. Not a refusal about access rights,
     nor "I can't see the numbers themselves"."""
-    return bool(_SAYS_NO_DATA.search(_NOT_ABOUT_DATA.sub("", text or "")))
+    return (read or replies.Read(None, "", text)).says(
+        "says_no_data", lambda: bool(_SAYS_NO_DATA.search(_NOT_ABOUT_DATA.sub("", text or "")))
+    )
 
 
 _NEW_DASHBOARD = re.compile(
@@ -1349,7 +1390,8 @@ def unasked_chart(ctx: Any, target: Any, said: str, charts: list[JsonDict]) -> s
             or re.search(r"\b(all|every)\b.{0,20}\b(charts?|graphs?)\b", said_l)):  # fmt: skip
         return None
     if (mentioned(name, said) or _stems(name) & _stems(said)) and not (
-        _ASKS_NEW.search(said) or _ASKS_INFO.search(said)
+        wants(ctx, "build", lambda: bool(_ASKS_NEW.search(said) or _ASKS_INFO.search(said)))
+        or wants(ctx, "data_question", lambda: False)
     ):
         return None  # a word of its name, not in a question or a request for a new chart ("revenue only for 2017")
     last_reply, last_ask = getattr(ctx, "last_reply", "") or "", getattr(ctx, "last_ask", "") or ""
@@ -1374,7 +1416,7 @@ def off_intent(ctx: Any, call: str, args: JsonDict, said: str, charts: list[Json
     chart the user never named."""
     if call not in PROPOSERS:
         return None
-    if asks_bar_stack(said) and (
+    if wants(ctx, "stacked_bars", lambda: asks_bar_stack(said)) and (
         call not in STACK_TOOLS or (call == "propose_chart_format" and args.get("stacked") in (None, ""))
     ):
         return (
@@ -1514,9 +1556,11 @@ def asks_data_change(message: str) -> bool:
     return any(not _DASHBOARD_THING.search(mt.group(0)) for mt in _DATA_CHANGE.finditer(message))
 
 
-def with_data_note(message: str, reply: str) -> str:
+def with_data_note(message: str, reply: str, ctx: Any = None, read: replies.Read | None = None) -> str:
     """The reply always says so when part of the request was to change the data (Gemini sometimes skips it)."""
-    if asks_data_change(message) and not _SAYS_NO.search(reply):
+    if not wants(ctx, "data_change", lambda: asks_data_change(message)):
+        return reply
+    if not (read or replies.Read(None, message, reply)).says("refuses", lambda: bool(_SAYS_NO.search(reply))):
         return f"{reply} {DATA_NOTE}".strip()
     return reply
 
@@ -1629,9 +1673,14 @@ class Agent:
                 usage[k + "_tokens"] += (turn.usage or {}).get(k, 0)
             return turn
 
+        read: replies.Read | None = None  # the AI's reading of the latest reply in words
+
         def done(**out: Any) -> JsonDict:
-            out["reply"] = to_you(with_data_note(message, out.get("reply") or ""))
-            if not technical(message):  # business words only: never how it is built or a column's code name
+            shown = None if out.get("proposal") else read  # a preview's text is the app's own
+            out["reply"] = to_you(with_data_note(message, out.get("reply") or "", ctx, shown))
+            if not wants(
+                ctx, "technical", lambda: technical(message)
+            ):  # business words only: never how it is built or a column's code name
                 out["reply"] = plain.say(out["reply"])
             if not out.get("proposal"):  # where the figures came from
                 out["reply"] = with_source(out["reply"], ctx)
@@ -1671,12 +1720,14 @@ class Agent:
                         usage["cost_usd"] = usage.get("cost_usd", 0.0) + cost
 
             ctx.judge = judge.make(self.model, judged, steps)
+            ctx.reads_replies = True
             ctx.intent = intent.read(ctx.judge, message, ctx.last_reply)  # beside the first call: little extra wait
         elif hasattr(self.model, "make_judge"):  # a scripted stand-in (tests, eval replays) gives its own answers
             ctx.judge = self.model.make_judge()
-            read = getattr(self.model, "make_intent", lambda: None)()
-            if read is not None:
-                ctx.intent = intent.Intent(answer=read)
+            meant = getattr(self.model, "make_intent", lambda: None)()
+            if meant is not None:
+                ctx.intent = intent.Intent(answer=meant)
+            ctx.reply_reads = getattr(self.model, "make_reply_reads", lambda: None)()
         names = [contexts.clean(c["name"]) for c in charts]
         chart_names = " ".join(names)  # figures in chart titles ("Top 10 ...") may be named
         plan = plan_items(ctx.last_reply, message, names)  # the plan the user just said yes to (else [])
@@ -1698,6 +1749,7 @@ class Agent:
 
         def preview(text: str | None) -> JsonDict:
             """Preview what was prepared; the reply says what to look at (plus Gemini's own words, e.g. a question)."""
+            m.forget_reads()  # the preview starts from the dashboard as it is now
             try:
                 with tracing.span("preview", tracing.CHAIN, {"input.value": [i.get("tool") for i in prepared]}):
                     p = service.start_changes(user_id, dashboard_id, prepared, message,
@@ -1750,6 +1802,7 @@ class Agent:
         def final_answer(pending: list[JsonDict] | None) -> str | None:
             """One more answer from the model, in words, when nothing was prepared: the real reason or question.
             `pending`: the last round's tool results, still owed to the model (else the note goes as a message)."""
+            nonlocal read
             try:
                 if pending:
                     sent = [dict(r, response=dict(r["response"], app_note=FINAL_NOTE)) for r in pending]
@@ -1762,7 +1815,31 @@ class Agent:
                 return None
             text = scrub_reply(last.text, charts)
             steps.append({"tool": "final_answer", "args": {"text": text[:300]}, "error": None})  # seen in the trace
-            return text if text and not _CLAIMS_CHANGE.search(text) else None
+            if not text:
+                return None
+            fresh = replies.Read(ctx, message, text)
+            if fresh.has("claims_change", lambda: bool(_CLAIMS_CHANGE.search(text))):
+                return None
+            read = fresh
+            return text
+
+        def offer_text(text: str) -> str:
+            text = with_offer(text, ctx.offered, steps, names)
+            if ctx.asked_count and len(ctx.offered) < ctx.asked_count:  # BUG-131: 3 asked, 2 offered, no word
+                found = f"I found {len(ctx.offered)} that each show something different."
+                text = f"You asked for {ctx.asked_count}; {found}\n\n{text}"
+            service.remember_offer(user_id, dashboard_id, ctx.offered)  # a yes builds exactly these
+            return text
+
+        def offer_is_ready(calls: list[JsonDict]) -> bool:
+            """Only ideas were asked for and enough checked charts are in: the app's own list is the whole answer, so
+            no more calls to the AI (live: 7 or 8 calls, 25 to 31 seconds)."""
+            if not ctx.offered or prepared or {c["name"] for c in calls} != {"offer_charts"}:
+                return False
+            if ctx.intent is None or ctx.intent.wants("ideas") is not True:
+                return False
+            rounds = sum(1 for s in steps if s.get("tool") == "offer_charts")
+            return len(ctx.offered) >= (ctx.asked_count or 2) or rounds >= 3
 
         failed_once = lambda: any(st.get("error") for st in steps)  # noqa: E731
 
@@ -1774,6 +1851,8 @@ class Agent:
         data_asked = False  # sent back once to check_data before saying some data is not there
         build_asked = False  # sent back once to build what the user asks for, rejected before or not (BUG-91)
         numbers_asked = False  # sent back once after naming a result it cannot see (BUG-100)
+        plain_read: replies.Read | None = None
+        listed_read: replies.Read | None = None
         plain_reply = ""  # the answer before it was asked again in plain words
         listed_reply = ""  # the reply that listed charts, before it was sent back to be checked
 
@@ -1810,8 +1889,10 @@ class Agent:
         turn = first()
 
         for step in range(MAX_STEPS):
+            if not turn.calls and not prepared:
+                read = replies.Read(ctx, message, turn.text or "")
             if (not turn.calls and not prepared and not data_asked and step < MAX_STEPS - 1 and hasattr(session, "say")
-                    and says_no_data(turn.text or "")
+                    and says_no_data(turn.text or "", read)
                     and not any(st.get("tool") == "check_data" for st in steps)):  # fmt: skip
                 data_asked = True  # "that data is not there" is checked against every table first, in code
                 steps.append({"tool": "check_data_first", "args": {}, "error": None})
@@ -1820,9 +1901,9 @@ class Agent:
             not_read = [] if turn.calls or prepared else unread_in_reply(message, turn.text or "", ctx, chart_names)
             if (not turn.calls and not prepared and step < MAX_STEPS - 1 and hasattr(session, "say")
                     and (not ctx.offered or ctx.figures)
-                    and (not_read or needs_data(message, turn.text or "", ctx, ctx.earlier))):  # fmt: skip
+                    and (not_read or needs_data(message, turn.text or "", ctx, ctx.earlier, read))):  # fmt: skip
                 if numbers_asked:  # said again: the sentences with figures it did not read go
-                    turn = Turn(text=without_results(turn.text or "", not_read), calls=[], usage=turn.usage)
+                    turn = Turn(text=without_results(turn.text or "", not_read, read), calls=[], usage=turn.usage)
                 else:  # BUG-100: never a figure it did not read; answers from data are read first
                     numbers_asked = True
                     note = figures_note(not_read, ctx.figures) if not_read else NUMBERS_NOTE
@@ -1833,13 +1914,13 @@ class Agent:
                     continue
             if (not turn.calls and not prepared and not build_asked and not plan and step < MAX_STEPS - 1
                     and hasattr(session, "say") and wants(ctx, "build", lambda: asks_for_chart(message))
-                    and offers_instead(turn.text or "")):  # fmt: skip
+                    and offers_instead(turn.text or "", read)):  # fmt: skip
                 build_asked = True  # BUG-102 (live): "can I see orders by weekday" got a one-chart plan to say yes to
                 steps.append({"tool": "build_asked", "args": {}, "error": None})
                 turn = ask(partial(session.say, BUILD_NOT_OFFER), BUILD_NOT_OFFER if traced else None)
                 continue
             if (not turn.calls and not prepared and not build_asked and step < MAX_STEPS - 1 and hasattr(session, "say")
-                    and refuses_for_a_rejection(message, turn.text or "", ctx)):  # fmt: skip
+                    and refuses_for_a_rejection(message, turn.text or "", ctx, read)):  # fmt: skip
                 build_asked = True
                 steps.append({"tool": "build_asked", "args": {}, "error": None})
                 turn = ask(partial(session.say, REJECTED_NOTE), REJECTED_NOTE if traced else None)
@@ -1870,36 +1951,48 @@ class Agent:
                     except ServiceError as e:
                         return done(reply=f"Sorry, I could not prepare those changes: {e.message}", proposal=None)
                 text = scrub_reply(turn.text, charts)
-                if (not text or _CLAIMS_CHANGE.search(text)) and failed_once():  # no true answer: ask for the reason
+                said_so = text
+                if (
+                    not text or cast(replies.Read, read).has("claims_change", partial(claims_change, said_so))
+                ) and failed_once():  # no true answer: ask for the reason
                     text = final_answer(None) or text
-                if offers_sql(text) and not can_make_sql(ctx, dashboard_id):  # live: offered, then "cannot be done";
+                if cast(replies.Read, read).says("offers_sql", partial(offers_sql, said_so)) and not can_make_sql(
+                    ctx, dashboard_id
+                ):  # live: offered, then "cannot be done";
                     text = without_sql_offer(text)  # decided before the offer is put in plain words (they hide it)
                 if not text and plain_reply:
-                    text = plain_reply  # nothing after "say it in plain words": the first answer, cleaned in done()
-                if not plain_asked and step < MAX_STEPS - 1 and hasattr(session, "say") and sql_jargon(text, message):
+                    text, read = (
+                        plain_reply,
+                        plain_read,
+                    )  # nothing after "say it in plain words": the first answer, cleaned in done()
+                if (
+                    not plain_asked
+                    and step < MAX_STEPS - 1
+                    and hasattr(session, "say")
+                    and sql_jargon(text, message, ctx, read)
+                ):
                     plain_asked = True  # BUG-26: "CASE WHEN ..." to a business user: once more, in plain words
-                    plain_reply = text
+                    plain_reply, plain_read = text, read
                     steps.append({"tool": "plain_words", "args": {}, "error": None})
                     turn = ask(partial(session.say, PLAIN_NOTE), PLAIN_NOTE if traced else None)
                     continue
                 if (not offer_asked and not ctx.offered and step < MAX_STEPS - 1 and hasattr(session, "say")
                         and unchecked_offer(text, steps, names)):  # fmt: skip
                     offer_asked = True  # charts suggested in words only: checked against the tables first
-                    listed_reply = text  # kept if the model then drops its list without checking it
+                    listed_reply, listed_read = text, read  # kept if the model then drops its list without checking it
                     steps.append({"tool": "check_offer", "args": {}, "error": None})
                     turn = ask(partial(session.say, OFFER_NOTE), OFFER_NOTE if traced else None)
                     continue
                 if offer_asked and not ctx.offered and listed_reply and len(_list_titles(text)) < 2:
-                    text = listed_reply  # the list the user needs to answer, never a bare "Shall I ...?"
-                text = no_false_yes(text)
+                    text, read = (
+                        listed_reply,
+                        listed_read,
+                    )  # the list the user needs to answer, never a bare "Shall I ...?"
+                text = no_false_yes(text, read)
                 text = with_source(text, ctx)  # an answer from data says where it came from, above any offer
                 if ctx.offered:  # the app lists only the suggested charts that can really be built, and keeps the
-                    text = with_offer(text, ctx.offered, steps, names)  # rest of the answer (never a lost tab plan)
-                    if ctx.asked_count and len(ctx.offered) < ctx.asked_count:  # BUG-131: 3 asked, 2 offered, no word
-                        text = (f"You asked for {ctx.asked_count}; I found {len(ctx.offered)} that each show something different."
-                                f"\n\n{text}")  # fmt: skip
-                    service.remember_offer(user_id, dashboard_id, ctx.offered)  # a yes builds exactly these
-                reply = (honest_reply(text, steps, message) or stopped_reason(steps)
+                    text = offer_text(text)  # rest of the answer (never a lost tab plan)
+                reply = (honest_reply(text, steps, message, ctx, read) or stopped_reason(steps)
                          or "Sorry, I did not catch that. Could you say it another way?")  # fmt: skip
                 return done(reply=with_chips_note(reply, message), proposal=None)
             results, failed, read_ids = [], False, set()
@@ -1978,6 +2071,8 @@ class Agent:
                     failed = True  # tell Gemini why, so it can fix it or ask the user
                 steps.append({"tool": call["name"], "args": args, "error": response.get("error")})
                 results.append({"name": call["name"], "response": response})
+            if offer_is_ready(turn.calls):
+                return done(reply=with_chips_note(offer_text(""), message), proposal=None)
             # Gemini looked something up in this reply but proposed nothing for it yet: it has not seen the answer,
             # so send it back instead of previewing half of the request ("top 5 there, and a bar chart here")
             unread = (
@@ -2104,6 +2199,7 @@ def _spent(runs: list[JsonDict]) -> JsonDict:
     return total
 
 
+@m.read_once()
 def handle(service: Service, user_id: int, dashboard_id: int, message: str) -> JsonDict:
     """Never raises: failures become a friendly reply, with the real error kept for the trace."""
     model = llm.model_setting()

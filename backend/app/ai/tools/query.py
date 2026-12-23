@@ -5,6 +5,7 @@ Gemini never sees or writes Metabase's own query format; app/integrations/mbql.p
 
 import uuid
 
+from app.ai.intent import wants
 from app.ai.tools import tables as _tables
 from app.ai.tools.build import (
     chart_period_error,
@@ -103,7 +104,7 @@ def propose_query(ctx: Context, chart_id: int, query: dict | None, explain: str 
     )
     if wrong:
         return {"error": wrong}
-    if asks_bar_stack(ctx.said):
+    if wants(ctx, "stacked_bars", lambda: asks_bar_stack(ctx.said)):
         stack = stack_split_error(ctx.said, old, new)
         if stack:
             return {"error": stack}

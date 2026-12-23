@@ -4,6 +4,7 @@ import re
 from collections.abc import Iterable
 from typing import Any
 
+from app.ai.intent import wants
 from app.core.types import JsonDict, Proposal
 from app.integrations import metabase as m
 
@@ -30,6 +31,8 @@ class Context:
         self.renamed: dict[str, str] = {}
         self.judge: Any = None  # judge.make(...): short AI questions of meaning, set by the agent in a chat
         self.intent: Any = None  # the AI's reading of the message (app/ai/intent.py)
+        self.reads_replies = False  # a real AI reads each reply before it is shown (app/ai/replies.py)
+        self.reply_reads: list[Any] | None = None  # scripted readings (tests, eval replays)
         self.asked_count: int | None = None  # charts the user asked for, as the AI read it (0: no number)
         self.placed: dict[Any, Any] = {}  # where the AI read that the user puts a chart, per message and chart
         self.figures: set[str] = set()  # figures read from charts this turn: the only ones a reply may name
@@ -92,8 +95,6 @@ def agrees(said: str) -> bool:
 def agrees_now(ctx: Any) -> bool:
     """The user's message only says yes to what the assistant last offered: the AI's reading (intent.py), else the
     older check."""
-    from app.ai.intent import wants
-
     return wants(ctx, "agrees", lambda: agrees(getattr(ctx, "said", "")))
 
 
@@ -182,7 +183,9 @@ def only_match(target: JsonDict, charts: Any, said: str) -> bool:
 def unclear_chart(ctx: "Context", dashboard_id: int, chart_id: Any) -> str | None:
     """'make it a line chart' with no chart named now or before: Gemini must ask, not pick one."""
     charts = ctx.charts_on(dashboard_id) if ctx.said else {}
-    if len(charts) < 2 or not _POINTER.search(ctx.said) or _EVERY.search(ctx.said):
+    if len(charts) < 2 or not wants(
+        ctx, "unnamed_chart", lambda: bool(_POINTER.search(ctx.said)) and not _EVERY.search(ctx.said)
+    ):
         return None
     if any(mentioned(c["name"], ctx.said) or (c.get("display") and f"{c['display']} chart" in ctx.said.lower())
            for c in charts.values()):  # fmt: skip

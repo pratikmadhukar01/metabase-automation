@@ -39,13 +39,23 @@ QUESTIONS: dict[str, str] = {
     "arrange_all": "they ask to rearrange every chart (the whole dashboard, all rows), not one row or chart",
     "another_copy": "they ask for a chart like one already on the dashboard again (a second one, a copy, another "
     "version)",
+    "unnamed_chart": "they point to a chart only as 'it', 'this', 'that chart' ..., and nothing in the message says "
+    "which chart (not when they mean every chart)",
+    "stacked_bars": "they want a chart's bars stacked on top of each other (not charts placed under each other)",
+    "data_change": "they ask to delete, add or change the stored data itself (rows, records, tables), not what the "
+    "dashboard shows",
+    "technical": "they use technical database words themselves (SQL, query builder, joins, code names of columns)",
+}
+# asked in the same read: a number, or null
+NUMBERS: dict[str, str] = {
+    "count": "how many charts they ask for (null when they name no number)",
 }
 WAIT_SECONDS = 20.0  # the guards wait this long at most; then their older check decides
 
 
 def question(message: str, last_reply: str) -> str:
-    keys = ", ".join(f'"{k}": true|false' for k in QUESTIONS)
-    meaning = "\n".join(f"- {k}: {v}" for k, v in QUESTIONS.items())
+    keys = ", ".join([f'"{k}": true|false' for k in QUESTIONS] + [f'"{k}": <number>|null' for k in NUMBERS])
+    meaning = "\n".join(f"- {k}: {v}" for k, v in {**QUESTIONS, **NUMBERS}.items())
     return (
         f'The assistant last said: "{(last_reply or "")[:600]}"\nThe user now writes: "{message}"\n'
         f"What does the user's message ask for? Read it by meaning, in any wording or language:\n{meaning}\n"
@@ -78,6 +88,13 @@ class Intent:
             return None
         got = (self._answer or {}).get(key)
         return got if isinstance(got, bool) else None
+
+    def number(self, key: str) -> int | None:
+        """The number read (0: they named none), or None when unknown."""
+        if not self._done.wait(WAIT_SECONDS) or key not in (self._answer or {}):
+            return None
+        got = (self._answer or {})[key]
+        return got if isinstance(got, int) and not isinstance(got, bool) else 0
 
 
 def read(judge: Callable[[str], JsonDict | None] | None, message: str, last_reply: str) -> Intent:

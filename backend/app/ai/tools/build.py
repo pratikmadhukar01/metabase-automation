@@ -1554,6 +1554,7 @@ def offer_charts(ctx: Context, dashboard_id: int | None = None, charts: list[Any
             continue
         # the same checks as building it (data, and meaning: a calculation the user named is kept whole): what is
         # offered is what a "yes" builds (live: "Sales Value by Product Category" offered as a sum of quantity)
+        item = _completed(ctx, dashboard_id, item)  # kept complete: a "yes" builds exactly this
         spec = _chart_spec(ctx, dashboard_id, item)
         if isinstance(spec, str):
             cannot.append({"title": title, "why": spec})
@@ -1580,6 +1581,9 @@ def offer_charts(ctx: Context, dashboard_id: int | None = None, charts: list[Any
         ctx.offered[:] = [o for o in ctx.offered if o["title"] != title]
         cannot.append({"title": title, "why": why})
     asked = _asked_count(ctx)
+    if asked and len(ctx.offered) > asked:  # spare ones were sent in case some fail: only what was asked for is shown
+        ctx.offered[:] = ctx.offered[:asked]
+        can = [t for t in can if any(o["title"] == t for o in ctx.offered)]
     short = (f" The user asked for {asked} charts and {len(ctx.offered)} can be offered: offer {asked - len(ctx.offered)} "
              "more now, each showing different data from these (another measure, split or table). If the data "
              "cannot show more, say so in one sentence.") if asked and len(ctx.offered) < asked else ""  # fmt: skip
@@ -1634,6 +1638,9 @@ def _asked_count(ctx: Context) -> int | None:
     named no number (BUG-131: 3 asked, 2 offered without a word)."""
     from app.ai import judge
 
+    if ctx.asked_count is None and ctx.intent is not None:  # read with the message itself: no call of its own
+        read = ctx.intent.number("count")
+        ctx.asked_count = read if read is None or 0 <= read <= 12 else 0
     if ctx.asked_count is None:
         verdict = judge.ask(ctx, (
             f'The user wrote: "{ctx.said}". How many charts do they ask for? Answer {{"count": <number>}} or '
@@ -1660,11 +1667,58 @@ def _already_shown(ctx: Context, dashboard_id: int, t: JsonDict, spec: JsonDict)
             "another or a copy.")  # fmt: skip
 
 
+def _named_number(t: JsonDict, text: Any) -> str | None:
+    """The table's one number column whose whole name the text says ("Payment Value by Type": payment_value); None
+    when there is none, or more than one ("unit price" wins over the "price" inside it)."""
+
+    def plain(x: Any) -> str:
+        return f" {' '.join(re.findall(r'[^\W_]+', str(x or '').lower()))} "
+
+    said = plain(text)
+    hits: dict[str, str] = {}
+    for f in t.get("fields") or []:
+        kind = f"{f.get('base_type') or ''} {f.get('effective_type') or ''}"
+        if not re.search(r"Integer|Float|Decimal|Number", kind) or str(f.get("semantic_type")) in (
+            "type/PK",
+            "type/FK",
+        ):
+            continue
+        for name in (f.get("name"), f.get("display_name")):
+            if plain(name).strip() and plain(name) in said:
+                hits[str(f["name"])] = max(hits.get(str(f["name"]), ""), plain(name), key=len)
+    best = max(hits, key=lambda k: len(hits[k]), default=None)
+    return best if best and all(hits[k] in hits[best] for k in hits) else None
+
+
+def _completed(ctx: Context, dashboard_id: int, item: JsonDict) -> JsonDict:
+    """What the model left out but said elsewhere is filled in from the real tables (each cost a whole round live):
+    a bare table name two schemas share is the one this dashboard uses, and a sum or average with no column takes
+    the number column its own title or explanation names. Anything unclear is left as it is, and refused as before."""
+    t = _find_table(ctx, dashboard_id, item.get("table"))
+    if isinstance(t, str):
+        return item
+    query = item.get("query")
+    if "." not in str(item.get("table") or "") and _twin_in_use(ctx, dashboard_id, t, json.dumps(query or {})):
+        same = [u for u in dashboard_table_list(ctx, dashboard_id)
+                if u["database_id"] == t["database_id"] and _tables.plain_name(u) == _tables.plain_name(t)]  # fmt: skip
+        if len(same) == 1:
+            item, t = dict(item, table=same[0]["name"]), same[0]
+    if (
+        isinstance(query, dict)
+        and query.get("metric") in ("sum", "avg")
+        and not (query.get("column") or query.get("formula"))
+    ):
+        column = _named_number(t, item.get("title")) or _named_number(t, item.get("explain"))
+        if column:
+            item = dict(item, query=dict(query, column=column))
+    return item
+
+
 def _chart_spec(ctx: Context, dashboard_id: int, item: Any, here: bool = True) -> JsonDict | str:
     """A checked {title, display, database_id, table_id, query} or an error text."""
     if not isinstance(item, dict):
         return "Each chart must be an object with title, display, table and query."
-    item = _tidy_chart(item)
+    item = _completed(ctx, dashboard_id, _tidy_chart(item))
     t = _find_table(ctx, dashboard_id, item.get("table"))
     if isinstance(t, str):
         return t
@@ -1994,7 +2048,9 @@ DECLARATIONS = [
                 "dashboard_id": _DASH,
                 "charts": {
                     "type": "array",
-                    "description": "Up to 6 charts, each {title, display, table, query (as for propose_new_chart), "
+                    "description": "Up to 6 charts: when the user names a number send 2 more than that, else 4, all "
+                    "different (the app shows as many as asked for, so one that fails costs nothing). Each {title, "
+                    "display, table, query (as for propose_new_chart: a sum or average always names its column), "
                     "explain: one short sentence in business words on what it shows}. A chart the query builder "
                     "cannot make (two columns compared, days between dates): sql (one read-only SELECT, as for "
                     "propose_new_sql_chart) instead of table and query. The user only reads title and explain.",

@@ -6,6 +6,7 @@ few things only an admin may do (turning embedding on), the app's API key: see a
 
 import contextvars
 import hashlib
+import json
 import logging
 import os
 import time
@@ -93,7 +94,54 @@ def set_session(token: str | None, user_id: int | None = None) -> None:
     _owner.set(user_id if token else None)
 
 
+# What this chat message already read: (who, path, params) -> the answer as text. None: nothing is remembered.
+_reads: contextvars.ContextVar[dict[Any, str] | None] = contextvars.ContextVar("mb_reads", default=None)
+
+
+@contextmanager
+def read_once() -> Iterator[None]:
+    """Inside, each thing is read from Metabase once (live: checking two suggested charts read this dashboard's
+    charts again and again, 177 calls, 18 seconds). For one chat message only, and for one person at a time; any
+    write forgets it all."""
+    mark = _reads.set({})
+    try:
+        yield
+    finally:
+        _reads.reset(mark)
+
+
+def forget_reads() -> None:
+    """The next reads are fresh (before a preview is made, and after any write)."""
+    seen = _reads.get()
+    if seen is not None:
+        seen.clear()
+
+
+def _only_reads(method: str, path: str) -> bool:
+    return method == "GET" or (method == "POST" and (path == "/api/dataset" or path.endswith("/query")))
+
+
 def mb(method: str, path: str, **kw: Any) -> Any:
+    seen = _reads.get()
+    if seen is None:
+        return _call(method, path, **kw)[0]
+    if method != "GET":
+        try:
+            return _call(method, path, **kw)[0]
+        finally:  # also after a failed write: it may have happened
+            if not _only_reads(method, path):
+                seen.clear()
+    key = (identity(), path, repr(sorted(kw.items())))
+    if key in seen:
+        return json.loads(seen[key])  # a fresh copy each time: callers may change what they get
+    out, text = _call(method, path, **kw)
+    if text is not None:
+        seen[key] = text
+    return out
+
+
+def _call(method: str, path: str, **kw: Any) -> tuple[Any, str | None]:
+    """One request: (the answer, its text when it was JSON)."""
     started = time.perf_counter()
     token = _session.get()
     headers = {"X-Metabase-Session": token} if token else {"x-api-key": API_KEY}
@@ -112,9 +160,9 @@ def mb(method: str, path: str, **kw: Any) -> Any:
             raise NotAllowed(f"{method} {path} -> HTTP 403: {r.text[:400]}")
         raise MetabaseError(f"{method} {path} -> HTTP {r.status_code}: {r.text[:400]}")
     try:
-        return r.json()
+        return r.json(), r.text
     except ValueError:
-        return {}
+        return {}, None
 
 
 # ---------------------------------------------------------------- signing in, and what a user may see

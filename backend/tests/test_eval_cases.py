@@ -89,7 +89,8 @@ def replay(case, version, monkeypatch, answer=None):
         script = [Turn(calls=calls, text=ideal.get("reply")), Turn(text=ideal.get("reply") or "Done.")]
     else:
         script = [Turn(text=ideal["reply"])]
-    return R.run_case(FakeModel(script, judge=ideal.get("judge"), intent=ideal.get("intent")), case, version)
+    model = FakeModel(script, judge=ideal.get("judge"), intent=ideal.get("intent"), replies=ideal.get("replies"))
+    return R.run_case(model, case, version)
 
 
 @pytest.mark.parametrize("version", sorted(contexts.VERSIONS))
